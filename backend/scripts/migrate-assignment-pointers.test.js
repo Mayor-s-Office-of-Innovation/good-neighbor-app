@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { ScanCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  ScanCommand,
+  TransactGetCommand,
+  TransactWriteCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { migrateAssignmentPointers } from "./migrate-assignment-pointers.mjs";
 
 beforeEach(() => vi.stubEnv("DYNAMO_TABLE", "test"));
@@ -20,11 +24,25 @@ const pointer = (site, user, program = "p") => ({
   userId: user,
   siteId: site,
 });
+const id = ({ pk, sk }) => `${pk}|${sk}`;
+const canceled = (codes) =>
+  Object.assign(new Error("transaction canceled"), {
+    name: "TransactionCanceledException",
+    CancellationReasons: codes.map((Code) => ({ Code })),
+  });
 
-/** Two scan pages, so pagination is covered. @param {any[]} rows */
-function fixture(rows) {
+/**
+ * Two scan pages can represent a stale/inconsistent scan. Transaction reads see
+ * current records, and hooks model application writes between read and repair.
+ * @param {any[]} rows @param {any[]} [currentRows]
+ */
+function fixture(rows, currentRows = rows) {
+  const records = new Map(currentRows.map((row) => [id(row), { ...row }]));
   const half = Math.ceil(rows.length / 2);
-  const send = vi.fn(async (/** @type {any} */ command) => {
+  const beforeRead = vi.fn();
+  const beforeWrite = vi.fn();
+  const written = [];
+  const send = vi.fn(async (command) => {
     if (command instanceof ScanCommand)
       return command.input.ExclusiveStartKey
         ? { Items: rows.slice(half) }
@@ -32,15 +50,51 @@ function fixture(rows) {
             Items: rows.slice(0, half),
             LastEvaluatedKey: { pk: "x", sk: "y" },
           };
+    if (command instanceof TransactGetCommand) {
+      beforeRead();
+      return {
+        Responses: command.input.TransactItems.map(({ Get }) => ({
+          Item: structuredClone(records.get(id(Get.Key))),
+        })),
+      };
+    }
+    if (!(command instanceof TransactWriteCommand))
+      throw new Error("unexpected command");
+    beforeWrite();
+    const items = command.input.TransactItems;
+    const reasons = items.map(({ ConditionCheck, Put }) => {
+      if (ConditionCheck) {
+        const row = records.get(id(ConditionCheck.Key));
+        const program = ConditionCheck.ExpressionAttributeValues[":program"];
+        const matches = row?.programId === program;
+        const valid =
+          ConditionCheck.ConditionExpression === "programId = :program"
+            ? matches
+            : ConditionCheck.ConditionExpression ===
+                "attribute_not_exists(programId) OR programId <> :program" &&
+              !matches;
+        return valid ? "None" : "ConditionalCheckFailed";
+      }
+      return Put?.ConditionExpression === "attribute_not_exists(pk)" &&
+        records.has(id(Put.Item))
+        ? "ConditionalCheckFailed"
+        : "None";
+    });
+    if (reasons.some((code) => code !== "None")) throw canceled(reasons);
+    for (const item of items) {
+      if (item.Put)
+        records.set(id(item.Put.Item), structuredClone(item.Put.Item));
+      if (item.Delete) records.delete(id(item.Delete.Key));
+    }
+    written.push(...items);
     return {};
   });
   return {
     client: { send },
-    /** @returns {any[]} every transaction item written */
-    written: () =>
-      send.mock.calls
-        .filter(([command]) => command instanceof TransactWriteCommand)
-        .flatMap(([command]) => command.input.TransactItems),
+    records,
+    beforeRead,
+    beforeWrite,
+    written: () => written,
   };
 }
 
@@ -69,36 +123,64 @@ it("reports missing and orphaned pointers without writing in dry-run mode", asyn
   expect(f.written()).toEqual([]);
 });
 
-it("writes missing pointers and removes orphaned ones with --apply", async () => {
+it("guards each repair with the current assignment in the same transaction", async () => {
   const f = fixture(rows());
+  const now = "2026-11-25T00:00:00.000Z";
   const report = await migrateAssignmentPointers({
     apply: true,
     client: f.client,
-    now: "2026-11-25T00:00:00.000Z",
+    now,
   });
   expect(report).toMatchObject({ mode: "apply", missing: 1, orphaned: 1 });
-  expect(f.written()).toEqual([
-    {
-      Put: {
-        TableName: "test",
-        Item: {
-          pk: "PROGRAM#p",
-          sk: "USER_SITE#u1#b",
-          type: "programUserSitePointer",
-          programId: "p",
-          userId: "u1",
-          siteId: "b",
-          createdAt: "2026-11-25T00:00:00.000Z",
+  expect(f.records.get(id(pointer("b", "u1")))).toEqual({
+    ...pointer("b", "u1"),
+    type: "programUserSitePointer",
+    createdAt: now,
+  });
+  expect(f.records.has(id(pointer("gone", "u2")))).toBe(false);
+  const transactions = f.client.send.mock.calls
+    .filter(([command]) => command instanceof TransactWriteCommand)
+    .map(([command]) => command.input.TransactItems);
+  expect(transactions).toEqual([
+    [
+      {
+        ConditionCheck: {
+          TableName: "test",
+          Key: { pk: "SITE#b", sk: "ASSIGNED_USER#u1" },
+          ConditionExpression: "programId = :program",
+          ExpressionAttributeValues: { ":program": "p" },
         },
       },
-    },
-    {
-      Delete: {
-        TableName: "test",
-        Key: { pk: "PROGRAM#p", sk: "USER_SITE#u2#gone" },
+      {
+        Put: {
+          TableName: "test",
+          Item: f.records.get(id(pointer("b", "u1"))),
+          ConditionExpression: "attribute_not_exists(pk)",
+        },
       },
-    },
+    ],
+    [
+      {
+        ConditionCheck: {
+          TableName: "test",
+          Key: { pk: "SITE#gone", sk: "ASSIGNED_USER#u2" },
+          ConditionExpression:
+            "attribute_not_exists(programId) OR programId <> :program",
+          ExpressionAttributeValues: { ":program": "p" },
+        },
+      },
+      {
+        Delete: {
+          TableName: "test",
+          Key: { pk: "PROGRAM#p", sk: "USER_SITE#u2#gone" },
+        },
+      },
+    ],
   ]);
+  const verified = await migrateAssignmentPointers({
+    client: fixture([...f.records.values()]).client,
+  });
+  expect(verified).toMatchObject({ missing: 0, orphaned: 0 });
 });
 
 it("does nothing when every assignment already has its pointer", async () => {
@@ -111,12 +193,125 @@ it("does nothing when every assignment already has its pointer", async () => {
   expect(f.written()).toEqual([]);
 });
 
-it("writes in transactions of at most 25 items", async () => {
-  const many = Array.from({ length: 30 }, (_, i) => assignment(`s${i}`, "u1"));
-  const f = fixture(many);
+it.each([false, true])(
+  "ignores scan mismatches when the live pair is consistent (apply=%s)",
+  async (apply) => {
+    const livePointer = { ...pointer("a", "u1"), createdAt: "original" };
+    const f = fixture(
+      [pointer("a", "u1"), assignment("gone", "u2")],
+      [assignment("a", "u1"), livePointer],
+    );
+    const report = await migrateAssignmentPointers({ apply, client: f.client });
+    expect(report).toMatchObject({ missing: 0, orphaned: 0 });
+    expect(f.written()).toEqual([]);
+    expect(f.records.get(id(livePointer))).toEqual(livePointer);
+  },
+);
+
+it("does not delete a pointer when its assignment is added after the transactional read", async () => {
+  const p = pointer("a", "u1");
+  const f = fixture([p]);
+  f.beforeWrite.mockImplementationOnce(() =>
+    f.records.set(id(assignment("a", "u1")), assignment("a", "u1")),
+  );
   await migrateAssignmentPointers({ apply: true, client: f.client });
-  const sizes = f.client.send.mock.calls
-    .filter(([command]) => command instanceof TransactWriteCommand)
-    .map(([command]) => command.input.TransactItems.length);
-  expect(sizes).toEqual([25, 5]);
+  expect(f.beforeRead).toHaveBeenCalledTimes(2);
+  expect(f.written()).toEqual([]);
+  expect(f.records.get(id(p))).toEqual(p);
+});
+
+it("does not recreate a pointer when its assignment is removed after the transactional read", async () => {
+  const a = assignment("a", "u1");
+  const f = fixture([a]);
+  f.beforeWrite.mockImplementationOnce(() => f.records.delete(id(a)));
+  await migrateAssignmentPointers({ apply: true, client: f.client });
+  expect(f.beforeRead).toHaveBeenCalledTimes(2);
+  expect(f.written()).toEqual([]);
+  expect(f.records.has(id(pointer("a", "u1")))).toBe(false);
+});
+
+it("preserves a pointer created by a concurrent writer", async () => {
+  const a = assignment("a", "u1");
+  const livePointer = { ...pointer("a", "u1"), createdAt: "original" };
+  const f = fixture([a]);
+  f.beforeWrite.mockImplementationOnce(() =>
+    f.records.set(id(livePointer), livePointer),
+  );
+  await migrateAssignmentPointers({ apply: true, client: f.client });
+  expect(f.beforeRead).toHaveBeenCalledTimes(2);
+  expect(f.records.get(id(livePointer))).toEqual(livePointer);
+  expect(f.written()).toEqual([]);
+});
+
+it("reconsiders the repair when an assignment changes programs during a retry", async () => {
+  const a = assignment("a", "u1");
+  const oldPointer = pointer("a", "u1");
+  const nextPointer = pointer("a", "u1", "next");
+  const f = fixture([a]);
+  f.beforeWrite.mockImplementationOnce(() => {
+    f.records.set(id(a), assignment("a", "u1", "next"));
+    f.records.set(id(oldPointer), oldPointer);
+    f.records.set(id(nextPointer), nextPointer);
+  });
+  await migrateAssignmentPointers({ apply: true, client: f.client });
+  expect(f.beforeRead).toHaveBeenCalledTimes(2);
+  expect(f.records.has(id(oldPointer))).toBe(false);
+  expect(f.records.get(id(nextPointer))).toEqual(nextPointer);
+});
+
+it("derives historical pointer identities from their keys", async () => {
+  const p = { pk: "PROGRAM#p", sk: "USER_SITE#u1#a" };
+  const f = fixture([p]);
+  await migrateAssignmentPointers({ apply: true, client: f.client });
+  expect(f.records.has(id(p))).toBe(false);
+});
+
+it("handles multiple program pointers for the same assignment in separate transactions", async () => {
+  const a = assignment("a", "u1", "new");
+  const f = fixture([a, pointer("a", "u1", "old")]);
+  await migrateAssignmentPointers({ apply: true, client: f.client });
+  expect(f.records.has(id(pointer("a", "u1", "old")))).toBe(false);
+  expect(f.records.has(id(pointer("a", "u1", "new")))).toBe(true);
+});
+
+it.each(["read", "write"])(
+  "retries transaction conflicts during %s",
+  async (operation) => {
+    const f = fixture([assignment("a", "u1")]);
+    const hook = operation === "read" ? f.beforeRead : f.beforeWrite;
+    hook.mockImplementationOnce(() => {
+      throw canceled(["TransactionConflict", "None"]);
+    });
+    await migrateAssignmentPointers({ apply: true, client: f.client });
+    expect(f.records.has(id(pointer("a", "u1")))).toBe(true);
+  },
+);
+
+it("stops after bounded retries without an unguarded fallback", async () => {
+  const f = fixture([assignment("a", "u1")]);
+  f.beforeWrite.mockImplementation(() => {
+    throw canceled(["ConditionalCheckFailed", "None"]);
+  });
+  await expect(
+    migrateAssignmentPointers({ apply: true, client: f.client }),
+  ).rejects.toThrow("transaction canceled");
+  expect(f.beforeWrite).toHaveBeenCalledTimes(5);
+  expect(f.written()).toEqual([]);
+});
+
+it.each([
+  new Error("unexpected service failure"),
+  canceled(["ConditionalCheckFailed", "ValidationError"]),
+  Object.assign(new Error("missing reasons"), {
+    name: "TransactionCanceledException",
+  }),
+])("propagates non-concurrency errors without retrying (%s)", async (error) => {
+  const f = fixture([assignment("a", "u1")]);
+  f.beforeWrite.mockImplementation(() => {
+    throw error;
+  });
+  await expect(
+    migrateAssignmentPointers({ apply: true, client: f.client }),
+  ).rejects.toBe(error);
+  expect(f.beforeWrite).toHaveBeenCalledTimes(1);
 });
