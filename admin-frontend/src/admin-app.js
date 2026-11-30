@@ -524,11 +524,11 @@ export class AdminApp extends HTMLElement {
           this.state.hasToken
             ? ""
             : `
-              <section class="panel">
-                <h2>Sign in</h2>
-                <p class="muted">Use the City-managed admin sign-in to continue.</p>
-                <button class="btn-primary" id="sign-in" type="button" ${this.state.authBusy ? "disabled" : ""}>
-                  ${this.state.authBusy ? "Opening sign in..." : "Sign in with Cognito"}
+              <section class="panel auth-panel">
+                <h2>${escapeHtml(t("admin.signIn.title"))}</h2>
+                <p class="muted">${escapeHtml(t("admin.signIn.help"))}</p>
+                <button class="btn-primary auth-panel__signin" id="sign-in" type="button" ${this.state.authBusy ? "disabled" : ""}>
+                  ${escapeHtml(t(this.state.authBusy ? "admin.signIn.opening" : "admin.signIn.title"))}
                 </button>
                 ${
                   !this.state.authConfig.cognitoDomain ||
