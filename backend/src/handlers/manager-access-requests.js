@@ -296,10 +296,13 @@ async function issueGrant(tableName, site, membership, now) {
           Key: { pk: replaced.pk, sk: replaced.sk },
           UpdateExpression:
             "SET #status = :replaced, replacedAt = :now, replacedByGrantId = :grantId",
-          ConditionExpression: "#status = :pending",
+          // A cancelled grant can outlive failed pointer cleanup. The pointer
+          // swap in this transaction still rejects a newer recovery grant.
+          ConditionExpression: "#status = :pending OR #status = :cancelled",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
             ":pending": "pending",
+            ":cancelled": "cancelled",
             ":replaced": "replaced",
             ":now": nowIso,
             ":grantId": grantId,

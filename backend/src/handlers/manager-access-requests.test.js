@@ -164,6 +164,78 @@ describe("public Manager access recovery", () => {
     );
   });
 
+  it.each([false, true])(
+    "replaces a cancelled recovery grant only if its pointer is unchanged (conflict=%s)",
+    async (conflict) => {
+      const old = {
+        grantId: "cancelled-recovery",
+        grantPk: "SITE#site-1",
+        grantSk: "MANAGER_GRANT#old#cancelled-recovery",
+        tokenHash: "synthetic-cancelled-verifier",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      };
+      mocks.send
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({
+          Items: [{ siteId: "site-1", membershipId: "membership-1" }],
+        })
+        .mockResolvedValueOnce({
+          Item: { siteId: "site-1", name: "Site One", status: "active" },
+        })
+        .mockResolvedValueOnce({
+          Item: {
+            membershipId: "membership-1",
+            name: "Synthetic Manager",
+            email: "manager@example.test",
+            emailHash: await verifier("manager@example.test"),
+            status: "active",
+          },
+        })
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValueOnce({ Item: old })
+        .mockImplementationOnce(async () => {
+          if (conflict) throw cancellation("ConditionalCheckFailed", "None");
+          return {};
+        })
+        .mockResolvedValue({});
+      mocks.sendEmail.mockResolvedValue({
+        provider: "ses",
+        messageId: "synthetic-message",
+      });
+
+      const response = await call("manager@example.test");
+      expect(response.statusCode).toBe(202);
+      expect(JSON.parse(String(response.body))).toEqual(generic);
+      expect(mocks.sendEmail).toHaveBeenCalledTimes(conflict ? 0 : 1);
+      const writes = mocks.send.mock.calls[6][0].input.TransactItems;
+      const grant = writes[0].Put.Item;
+      expect(grant.grantId).not.toBe(old.grantId);
+      expect(writes[2].Put).toMatchObject({
+        Item: {
+          sk: "MANAGER_RECOVERY_GRANT_CURRENT#membership-1",
+          grantId: grant.grantId,
+        },
+        ConditionExpression:
+          "attribute_not_exists(pk) OR grantId = :replacedGrantId",
+        ExpressionAttributeValues: { ":replacedGrantId": old.grantId },
+      });
+      expect(writes[4].Update).toMatchObject({
+        Key: { pk: old.grantPk, sk: old.grantSk },
+        ConditionExpression: "#status = :pending OR #status = :cancelled",
+        ExpressionAttributeValues: {
+          ":pending": "pending",
+          ":cancelled": "cancelled",
+          ":replaced": "replaced",
+          ":grantId": grant.grantId,
+        },
+      });
+      expect(writes[5].Delete.Key).toEqual({
+        pk: `ENROLLMENT_TOKEN#${old.tokenHash}`,
+        sk: "#META",
+      });
+    },
+  );
+
   it("acquires the existing hourly and cooldown guards in one transaction", async () => {
     mocks.send.mockResolvedValue({ Items: [] });
     await call("alex@example.org");
