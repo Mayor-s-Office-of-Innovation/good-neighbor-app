@@ -281,11 +281,12 @@ test("an invitation still sending blocks leaving, then stays put", async () => {
   assert.match(toastText(), new RegExp(t("admin.toast.invitationSent")));
 });
 
-test("opening Manage users reads only the session and the user list", async () => {
+test("opening Manage users reads only the session, account profile and user list", async () => {
   const { api } = await openUsers();
   // Supervisors open this page often; it must not wait for the Site, Provider and Program directories.
   assert.deepEqual(api.requests.map((request) => request.path).sort(), [
     "admin-users",
+    "profile",
     "session",
   ]);
 });

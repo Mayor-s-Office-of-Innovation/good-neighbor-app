@@ -39,12 +39,23 @@ export function myProfileView(state) {
   </section>`;
 }
 
-export function adminSettingsMenu(canManageUsers, canImportSites) {
+/** @param {boolean} canManageUsers @param {boolean} canImportSites @param {{ name: string, role: string, initials: string } | null} [account] */
+export function adminSettingsMenu(
+  canManageUsers,
+  canImportSites,
+  account = null,
+) {
   return `<div class="admin-settings-wrap">
-    <button class="admin-settings" type="button" popovertarget="admin-settings-menu" aria-label="Settings" aria-haspopup="menu">
-      <wa-icon name="gear" aria-hidden="true"></wa-icon>
+    <button class="btn-icon admin-settings ${account ? "admin-settings--account" : ""}" type="button" popovertarget="admin-settings-menu" aria-label="${escapeHtml(t("today.settings.aria"))}" aria-haspopup="menu">
+      ${
+        account
+          ? `<span class="admin-nav__avatar" aria-hidden="true">${escapeHtml(account.initials)}</span>
+      <span class="admin-nav__account-text" aria-hidden="true"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>
+      <wa-icon name="chevron-up" aria-hidden="true"></wa-icon>`
+          : '<wa-icon name="gear" aria-hidden="true"></wa-icon>'
+      }
     </button>
-    <div class="admin-settings-menu" id="admin-settings-menu" popover role="menu" aria-label="Settings">
+    <div class="admin-settings-menu" id="admin-settings-menu" popover role="menu" aria-label="${escapeHtml(t("today.settings.aria"))}">
       <a href="/profile" data-route role="menuitem"><wa-icon name="user" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.profile.title"))}</span></a>
       ${canManageUsers ? '<a href="/administrators" data-route role="menuitem"><wa-icon name="people-group" aria-hidden="true"></wa-icon><span>User management</span></a>' : ""}
       ${canImportSites ? '<a href="/sites/import" data-route role="menuitem"><wa-icon name="file-import" aria-hidden="true"></wa-icon><span>Import</span></a>' : ""}

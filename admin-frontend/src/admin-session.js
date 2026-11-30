@@ -35,11 +35,16 @@ export function createAdminSession() {
       // Set before the profile read, so a failed read still knows the role.
       role = session.role || "";
       capabilities = session.capabilities || {};
-      if (role !== "compliance-manager") {
+      if (!role) {
         profile = null;
         return;
       }
-      const { profile: next } = await adminApi.getMyProfile();
+      const request = adminApi.getMyProfile();
+      // Managers need their profile for compliance work. A supervisor's account
+      // chip can fall back to Settings when that optional display read fails.
+      const { profile: next } = await (role === "compliance-manager"
+        ? request
+        : request.catch(() => ({ profile: null })));
       if (started === generation) profile = next;
     },
     /** @param {any | null} next */

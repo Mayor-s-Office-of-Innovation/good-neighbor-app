@@ -1,4 +1,4 @@
-// HTML for the directory tabs and lists. The Program and Site manager pages
+// HTML for the directory headings and lists. The Program and Site manager pages
 // reuse entityList and siteLabel from here, so changes show there too.
 import { providerManagerPath } from "../../provider-manager-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -41,11 +41,16 @@ export function directoryView(state, route) {
     department: params.get("department") || "",
     system: params.get("system") || "",
   };
+  const sectionTitles = {
+    sites: t("admin.directory.sites"),
+    managers: t("admin.directory.managers"),
+    "provider-managers": t("admin.providerManagers.title"),
+    providers: t("admin.directory.providersPrograms"),
+  };
   return `<section class="directory" aria-labelledby="directory-title">
     <div class="page-head">
       <div>
-        <h1 id="directory-title" tabindex="-1">${escapeHtml(t("admin.breadcrumb.admin"))}</h1>
-        <p class="muted">Manage providers, programs, sites, enrollment, and devices.</p>
+        <h1 id="directory-title" tabindex="-1">${escapeHtml(sectionTitles[section])}</h1>
       </div>
     </div>
     <form id="directory-search" class="directory-search" role="search">
@@ -56,16 +61,6 @@ export function directoryView(state, route) {
       </div>
     </form>
     <div id="directory-results">
-    ${
-      !search
-        ? `<nav class="entity-tabs" aria-label="${escapeHtml(t("admin.directory.sections"))}">
-      ${directoryTab("sites", "Sites", section, search)}
-      ${directoryTab("managers", "Site managers", section, search)}
-      ${state.capabilities?.manageProviderManagers ? directoryTab("provider-managers", escapeHtml(t("admin.providerManagers.title")), section, search) : ""}
-      ${directoryTab("providers", "Providers & Programs", section, search)}
-    </nav>`
-        : ""
-    }
     ${search && section === "sites" && state.capabilities?.createEntities === true ? batch311Header() : ""}
     ${search && section !== "provider-managers" ? globalDirectorySearch(state, search) : ""}
     ${section === "provider-managers" ? providerManagerDirectoryView(state, search) : ""}
@@ -74,12 +69,6 @@ export function directoryView(state, route) {
     ${!search && section === "managers" ? siteManagerDirectory(state, { program: params.get("program") || "", site: params.get("site") || "" }, search) : ""}
     </div>
   </section>`;
-}
-
-/** @param {string} kind @param {string} label @param {string} current @param {string} search */
-function directoryTab(kind, label, current, search) {
-  const query = search ? `?q=${encodeURIComponent(search)}` : "";
-  return `<a href="/${kind}${query}" data-route ${kind === current ? 'aria-current="page"' : ""}>${label}</a>`;
 }
 
 /** @param {AdminState} state @param {{ manager: string, department: string, system: string }} selected */
