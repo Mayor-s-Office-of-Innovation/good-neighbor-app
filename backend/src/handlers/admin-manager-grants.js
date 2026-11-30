@@ -172,6 +172,8 @@ export const createManagerGrant = (event) =>
       entityType: "ENROLLMENT_GRANT",
       grantId,
       membershipId,
+      membershipGeneration: Number(membership.generation ?? 0),
+      siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
       siteId,
       accessLevel: "manager",
       tokenHash,
@@ -258,10 +260,14 @@ export const createManagerGrant = (event) =>
             Key: { pk: replaced.pk, sk: replaced.sk },
             UpdateExpression:
               "SET #status = :replaced, replacedAt = :now, replacedByGrantId = :grantId",
-            ConditionExpression: "#status = :pending",
+            // Revocation may cancel the grant before its current pointer is
+            // cleared. Replace that stale grant atomically with the pointer;
+            // redeemed/replaced grants still fail, as does a newer pointer.
+            ConditionExpression: "#status = :pending OR #status = :cancelled",
             ExpressionAttributeNames: { "#status": "status" },
             ExpressionAttributeValues: {
               ":pending": "pending",
+              ":cancelled": "cancelled",
               ":replaced": "replaced",
               ":now": nowIso,
               ":grantId": grantId,

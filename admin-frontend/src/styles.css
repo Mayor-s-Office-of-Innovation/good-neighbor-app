@@ -14,6 +14,7 @@
   --on-ink: #ffffff;
   --focus: #005ea8;
   --danger: #a40000;
+  /* Shared with the Cognito hosted sign-in customization. */
   --brand-blue: #2a60af;
   --brand-blue-hover: #234f91;
   --brand-navy: #001d4e;
@@ -521,7 +522,8 @@ body {
   text-decoration: none;
 }
 
-.entity-tabs a[aria-current="page"] {
+.entity-tabs a[aria-current="page"],
+.entity-tabs a[aria-current="true"] {
   border-block-end-color: var(--ink);
   color: var(--text);
 }
@@ -935,6 +937,18 @@ h3 {
   border: 1px solid var(--line);
   background: transparent;
   color: var(--text);
+}
+
+/* No frame of its own, for toggles and tips whose container draws the shape. */
+.btn-plain {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
 }
 
 .perimeter-description {
@@ -1599,6 +1613,36 @@ button,
   color: #a40000;
 }
 
+/* Signed-out card: centered and narrow, matching the hosted sign-in steps
+   that follow it, with the journey's blue on the one action. */
+.auth-panel {
+  width: min(100%, 25rem);
+  margin: 12vh auto 0;
+  padding: 24px;
+}
+
+.auth-panel h2 {
+  margin: 0;
+}
+
+.auth-panel .muted {
+  margin: 0;
+}
+
+.auth-panel__signin {
+  min-height: 48px;
+  border-radius: 12px;
+  background: var(--brand-blue);
+  border-color: var(--brand-blue);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.auth-panel__signin:hover:not(:disabled) {
+  background: var(--brand-blue-hover);
+  border-color: var(--brand-blue-hover);
+}
+
 button:disabled,
 .btn-primary:disabled,
 .btn-secondary:disabled,
@@ -1861,73 +1905,6 @@ button:disabled,
   color: #17613a;
 }
 
-.admin__nav a {
-  color: var(--muted);
-  font-size: 0.9375rem;
-}
-
-.freshness {
-  margin: 0;
-  font-size: 0.875rem;
-}
-
-.analytics {
-  display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.catalog__group h3 {
-  margin: 0 0 6px;
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.catalog .list button[aria-current="true"] {
-  background: var(--ink);
-  color: var(--on-ink);
-  border-color: var(--ink);
-}
-
-.query {
-  min-width: 0;
-}
-
-.query__head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.query__description {
-  margin: -8px 0 0;
-  font-size: 0.9375rem;
-  max-width: 720px;
-}
-
-.badge {
-  font-size: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 2px 8px;
-  color: var(--muted);
-}
-
-.query-params {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: end;
-}
-
-.query-params label {
-  min-width: 160px;
-}
-
 select {
   min-height: 40px;
   border: 1px solid var(--line);
@@ -1935,18 +1912,6 @@ select {
   padding: 8px 10px;
   font: inherit;
   background: var(--surface);
-}
-
-.result-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.result-meta p {
-  margin: 0;
-  font-size: 0.8125rem;
 }
 
 .table-wrap {
@@ -1989,37 +1954,6 @@ th {
 
 tbody tr:last-child td {
   border-bottom: none;
-}
-
-.advanced summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.advanced p {
-  font-size: 0.875rem;
-}
-
-.advanced__form {
-  display: grid;
-  gap: 12px;
-  justify-items: start;
-}
-
-.advanced__form textarea {
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 0.8125rem;
-  resize: vertical;
-}
-
-@media (max-width: 800px) {
-  .analytics {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 640px) {
@@ -2438,6 +2372,7 @@ app-toasts {
 
 .site-311-help__hint {
   position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline;
   width: min(28rem, calc(100vw - 2rem));
   margin: 4px 0 0;
   padding: 12px 14px;

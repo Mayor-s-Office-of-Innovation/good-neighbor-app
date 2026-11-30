@@ -95,6 +95,21 @@ data "aws_iam_policy_document" "support" {
   statement {
     actions   = ["kms:Decrypt"]
     resources = [aws_kms_key.app.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["lambda.${data.aws_region.current.name}.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "ReadSupportOriginSecret"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.support_origin.arn]
+  }
+  statement {
+    sid       = "DecryptSupportOriginSecret"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.support_origin.arn]
   }
 }
 
@@ -122,9 +137,11 @@ resource "aws_lambda_function" "support" {
   kms_key_arn                    = aws_kms_key.app.arn
   environment {
     variables = {
-      SUPPORT_ENABLED      = tostring(var.enable_support_chat)
-      SUPPORT_MODEL_ID     = var.support_model_id
-      SUPPORT_ORIGIN_TOKEN = aws_secretsmanager_secret_version.support_origin.secret_string
+      SUPPORT_ENABLED                 = tostring(var.enable_support_chat)
+      SUPPORT_MODEL_ID                = var.support_model_id
+      SUPPORT_ORIGIN_TOKEN_SECRET_ARN = aws_secretsmanager_secret.support_origin.arn
+      # Not secret: see SHORT_CODE_ORIGIN_TOKEN_VERSION in lambda.tf.
+      SUPPORT_ORIGIN_TOKEN_VERSION = aws_secretsmanager_secret_version.support_origin.version_id
     }
   }
   depends_on = [aws_cloudwatch_log_group.support, aws_iam_role_policy.support]

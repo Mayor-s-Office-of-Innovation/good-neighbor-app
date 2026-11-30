@@ -53,11 +53,6 @@ output "cognito_user_pool_id" {
   value       = aws_cognito_user_pool.users.id
 }
 
-output "cognito_client_id" {
-  description = "Cognito app client id."
-  value       = aws_cognito_user_pool_client.web.id
-}
-
 output "admin_cognito_client_id" {
   description = "Cognito app client id for the central admin console."
   value       = aws_cognito_user_pool_client.admin.id
@@ -131,4 +126,9 @@ output "cloudwatch_omni_sign_in_url" {
 output "cloudwatch_omni_space_id" {
   description = "CloudWatch Omni space id for this environment; null until enable_cloudwatch_omni is set."
   value       = var.enable_cloudwatch_omni ? aws_cloudformation_stack.omni[0].outputs["SpaceId"] : null
+}
+
+output "terraform_plan_role_arn" {
+  description = "Read-only role for the plan-only workflow; null where it isn't enabled. Goes in the dev-plan GitHub Environment as AWS_PLAN_ROLE_ARN."
+  value       = local.plan_role_enabled ? aws_iam_role.plan[0].arn : null
 }
