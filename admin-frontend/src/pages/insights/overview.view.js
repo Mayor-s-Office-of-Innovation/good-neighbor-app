@@ -90,7 +90,10 @@ class InsightsOverview extends HTMLElement {
     const admin = /** @type {any} */ (this.closest("admin-insights-page"))
       ?.session;
     // Only a manager linked to the directory can be a Site's manager.
-    this.me = admin?.profile?.directoryUserId ?? "";
+    this.me =
+      admin?.role === "compliance-manager"
+        ? (admin.profile?.directoryUserId ?? "")
+        : "";
     this.innerHTML = `
       <div data-region="freshness">${freshnessView(null)}</div>
       <div data-region="filters">${filtersView(this.state, NO_OPTIONS, this.me)}</div>

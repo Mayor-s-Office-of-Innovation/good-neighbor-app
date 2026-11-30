@@ -15,7 +15,7 @@ test("an admin moves between Manage and Insights pages and back", async ({
   await expect(heading(page)).toHaveText(t("admin.insights.overview"));
   await expect(page.locator("[data-site-row]").first()).toBeVisible();
   // So opening Insights never waits on Manage's Site and record reads; it
-  // reads only the shared lists that name its filters.
+  // reads only the account profile and shared lists that name its filters.
   await settle(page);
   // Sorted: the reads go out together and can arrive in any order.
   expect(
@@ -25,7 +25,13 @@ test("an admin moves between Manage and Insights pages and back", async ({
       )
       .map((c) => c.path + c.search)
       .sort(),
-  ).toEqual(["oversight-options", "program-managers", "programs", "providers"]);
+  ).toEqual([
+    "oversight-options",
+    "profile",
+    "program-managers",
+    "programs",
+    "providers",
+  ]);
   await page.locator('#insights-nav a[data-insights-nav="trends"]').click();
   await expect(heading(page)).toHaveText(t("admin.insights.trends"));
   await tab(page, "manage").click();

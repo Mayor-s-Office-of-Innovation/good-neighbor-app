@@ -150,6 +150,10 @@ describe("retry while items wait", () => {
 
   it("tries waiting items again after a minute, once per minute", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Let wall time tick between reads without advancing the timeout clock.
+    // A fallback delay must not shrink when consecutive Date.now() calls differ.
+    let now = 1_000_000;
+    const wallClock = vi.spyOn(Date, "now").mockImplementation(() => now++);
     try {
       const { queue, analyze } = await freshQueue();
       held.finished = [finishedCheck("a", [waiting("1")])];
@@ -157,11 +161,14 @@ describe("retry while items wait", () => {
       await queue.resumeCheckSubmissions({ uploads: false });
       expect(analyze).toHaveBeenCalledTimes(1);
 
-      await vi.advanceTimersByTimeAsync(queue.WAITING_RETRY_MS - 1);
-      expect(analyze).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(analyze).toHaveBeenCalledTimes(2);
+      for (let attempts = 1; attempts <= 3; attempts++) {
+        await vi.advanceTimersByTimeAsync(queue.WAITING_RETRY_MS - 1);
+        expect(analyze).toHaveBeenCalledTimes(attempts);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(analyze).toHaveBeenCalledTimes(attempts + 1);
+      }
     } finally {
+      wallClock.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -191,6 +198,36 @@ describe("retry while items wait", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    [5_000, 5_000],
+    [-5_000, 1_000],
+    [120_000, 60_000],
+  ])(
+    "retries a finalization deadline %i ms away after %i ms",
+    async (untilDeadline, retryDelay) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const { queue, analyze } = await freshQueue();
+        held.finished = [
+          finishedCheck("a", [waiting("1")], {
+            finalizationRecovery: {
+              state: "scheduled",
+              nextAttemptAt: Date.now() + untilDeadline,
+            },
+          }),
+        ];
+        await queue.resumeCheckSubmissions();
+        expect(analyze).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(retryDelay - 1);
+        expect(analyze).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(analyze).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("stops retrying once nothing is waiting", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

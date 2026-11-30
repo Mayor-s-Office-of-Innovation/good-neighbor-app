@@ -26,8 +26,8 @@ export async function mountAdmin(path = "/sites", options = {}) {
   return { app, api };
 }
 
-// CSS class: back links share the brand link's href and data-route.
-export const brandLink = "a.brand";
+// The shell's home link stays distinct from page-specific Back links.
+export const brandLink = "[data-shell-home]";
 
 /** Text of every alert on the page, such as a failed action's notice. */
 export function alertText() {

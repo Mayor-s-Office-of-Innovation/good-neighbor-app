@@ -327,6 +327,45 @@ test("the settings menu links a Supervisor to every admin page", async () => {
   assert.ok(!missing("#profile-title"));
 });
 
+test("the shell navigation opens each directory and keeps its active section on record pages", async () => {
+  await mountAdmin("/sites");
+  const nav = `nav[aria-label="${t("admin.directory.sections")}"]`;
+  for (const [path, key] of [
+    ["managers", "admin.directory.managers"],
+    ["providers", "admin.directory.providersPrograms"],
+    ["provider-managers", "admin.providerManagers.title"],
+    ["sites", "admin.directory.sites"],
+  ]) {
+    await click(`${nav} a[href="/${path}"]`);
+    assert.equal(url(), `/${path}`);
+    assert.equal($("#directory-title").textContent, t(key));
+    assert.equal(
+      $(`${nav} a[aria-current="page"]`).getAttribute("href"),
+      `/${path}`,
+    );
+  }
+  await routeTo("/sites/s1");
+  assert.equal(
+    $(`${nav} a[aria-current="page"]`).getAttribute("href"),
+    "/sites",
+  );
+  await routeTo("/programs/p1");
+  assert.equal(
+    $(`${nav} a[aria-current="page"]`).getAttribute("href"),
+    "/providers",
+  );
+});
+
+test("a supervisor can navigate and open Settings when the account profile is unavailable", async () => {
+  const { api } = await mountAdmin("/sites", {
+    setup: (api) => api.fail("GET", /^profile$/),
+  });
+  assert.equal(api.calls("GET", /^profile$/).length, 1);
+  assert.equal(pageError(), "");
+  await click('#admin-settings-menu a[href="/administrators"]');
+  assert.ok(!missing("#administrators-title"));
+});
+
 test("signing out clears the session and leaves through the logout page", async () => {
   const loads = stubPageLoads();
   await mountAdmin("/sites");

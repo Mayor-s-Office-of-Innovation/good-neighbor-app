@@ -174,7 +174,11 @@ resource "aws_kms_key" "app" {
         Resource = "*"
         Condition = {
           ArnLike = {
-            "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:*"
+            "kms:EncryptionContext:aws:logs:arn" = [
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${local.name_prefix}-*",
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/apigateway/${local.name_prefix}-*",
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/ses/mail-manager/${local.name_prefix}",
+            ]
           }
         }
       },
@@ -220,6 +224,7 @@ resource "aws_s3_bucket" "admin_frontend" {
 
 resource "aws_s3_bucket" "access_logs" {
   #checkov:skip=CKV_AWS_18:Access-log buckets are not access-logged to avoid recursive logging.
+  #checkov:skip=CKV_AWS_145:S3 server-access-log destinations require SSE-S3 rather than SSE-KMS.
   bucket_prefix = "${local.bucket_name_prefix}-access-logs-"
   force_destroy = false
 }
@@ -245,10 +250,61 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
 
   rule {
     apply_server_side_encryption_by_default {
-      kms_master_key_id = aws_kms_key.app.arn
-      sse_algorithm     = "aws:kms"
+      sse_algorithm = "AES256"
     }
   }
+}
+
+resource "aws_s3_bucket_policy" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AllowS3LogDelivery"
+        Effect    = "Allow"
+        Principal = { Service = "logging.s3.amazonaws.com" }
+        Action    = "s3:PutObject"
+        Resource = [
+          "${aws_s3_bucket.access_logs.arn}/frontend/*",
+          "${aws_s3_bucket.access_logs.arn}/admin-frontend/*",
+          "${aws_s3_bucket.access_logs.arn}/compliance-letters/*",
+          "${aws_s3_bucket.access_logs.arn}/analytics-lake/*",
+        ]
+        Condition = {
+          ArnLike = {
+            "aws:SourceArn" = [
+              aws_s3_bucket.frontend.arn,
+              aws_s3_bucket.admin_frontend.arn,
+              aws_s3_bucket.compliance_letters.arn,
+              aws_s3_bucket.analytics_lake.arn,
+            ]
+          }
+          StringEquals = {
+            "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.access_logs.arn,
+          "${aws_s3_bucket.access_logs.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "access_logs" {
@@ -304,6 +360,8 @@ resource "aws_s3_bucket_logging" "frontend" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "frontend/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "frontend" {
@@ -359,6 +417,8 @@ resource "aws_s3_bucket_logging" "admin_frontend" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "admin-frontend/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "admin_frontend" {
@@ -839,6 +899,8 @@ resource "aws_s3_bucket_logging" "compliance_letters" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "compliance-letters/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "compliance_letters" {
@@ -887,10 +949,11 @@ resource "aws_dynamodb_table" "app" {
   # Single-table store (data-model doc). pk/sk carry every entity; sparse GSIs
   # index only the item types that set their keys, so each listing is a clean
   # query with no filtering.
-  name         = "${local.name_prefix}-app"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = "sk"
+  name                        = "${local.name_prefix}-app"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = true
 
   attribute {
     name = "pk"
@@ -1057,6 +1120,10 @@ resource "aws_cognito_user_pool" "users" {
 
   auto_verified_attributes = ["email"]
 
+  user_attribute_update_settings {
+    attributes_require_verification_before_update = ["email"]
+  }
+
   dynamic "lambda_config" {
     for_each = var.enable_cognito_custom_email_sender ? [1] : []
     content {
@@ -1131,27 +1198,16 @@ resource "aws_cognito_user_pool" "users" {
   tags       = var.tags
 }
 
-resource "aws_cognito_user_pool_client" "web" {
-  name         = "${local.name_prefix}-web"
-  user_pool_id = aws_cognito_user_pool.users.id
-
-  explicit_auth_flows = [
-    "ALLOW_REFRESH_TOKEN_AUTH",
-    "ALLOW_USER_SRP_AUTH"
-  ]
-
-  prevent_user_existence_errors = "ENABLED"
-}
-
 resource "aws_cognito_user_pool_client" "admin" {
-  # Persist login for one week while keeping API credentials short-lived.
-  access_token_validity   = 1
-  id_token_validity       = 1
+  # Persist login for one week while keeping stateless JWTs short-lived (15 min)
+  # so role demotions and suspensions take effect quickly.
+  access_token_validity   = 15
+  id_token_validity       = 15
   refresh_token_validity  = 7
   enable_token_revocation = true
   token_validity_units {
-    access_token  = "hours"
-    id_token      = "hours"
+    access_token  = "minutes"
+    id_token      = "minutes"
     refresh_token = "days"
   }
 
@@ -1164,6 +1220,10 @@ resource "aws_cognito_user_pool_client" "admin" {
   ]
 
   prevent_user_existence_errors = "ENABLED"
+
+  # Prevent signed-in users from changing their own email or custom attributes
+  # via Cognito user tokens; profile updates run server-side via Admin APIs.
+  write_attributes = ["given_name", "family_name", "name", "phone_number"]
 
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
@@ -1825,6 +1885,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1874,6 +1942,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1927,6 +2003,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1978,6 +2062,14 @@ resource "aws_wafv2_web_acl" "web" {
                 }
                 text_transformation {
                   priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
                   type     = "LOWERCASE"
                 }
               }
@@ -1991,6 +2083,14 @@ resource "aws_wafv2_web_acl" "web" {
                 }
                 text_transformation {
                   priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
                   type     = "LOWERCASE"
                 }
               }
@@ -2004,6 +2104,14 @@ resource "aws_wafv2_web_acl" "web" {
                 }
                 text_transformation {
                   priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
                   type     = "LOWERCASE"
                 }
               }
@@ -2058,6 +2166,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -2113,6 +2229,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -2123,6 +2247,28 @@ resource "aws_wafv2_web_acl" "web" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name_prefix}-client-events-rate"
+      sampled_requests_enabled   = false
+    }
+  }
+
+  rule {
+    name     = "AWSManagedRulesAmazonIpReputationList"
+    priority = 12
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        name        = "AWSManagedRulesAmazonIpReputationList"
+        vendor_name = "AWS"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${local.name_prefix}-ip-reputation"
       sampled_requests_enabled   = false
     }
   }

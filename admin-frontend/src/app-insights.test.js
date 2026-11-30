@@ -50,7 +50,7 @@ test("with Insights switched off, no tabs show and Insights links open Sites", a
   await mountAdmin("/insights/sites/s1");
   assert.equal(url(), "/sites");
   assert.ok(missing("#admin-modes"));
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
 });
 
 test("a session without Insights keeps it hidden even when switched on", async () => {
@@ -68,7 +68,7 @@ test("a session without Insights keeps it hidden even when switched on", async (
 
 test("with Insights on, the dashboard still opens on Sites under Manage", async () => {
   await mountAdmin("/sites", { insights: true });
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
   assert.equal(current(manageTab), "true");
   assert.equal(current(insightsTab), null);
   assert.equal(text(insightsTab), t("admin.modes.insights"));
@@ -89,13 +89,19 @@ test("opening Insights shows Overview with no Manage Site or record reads", asyn
     "page",
   );
   assert.ok(focused("#insights-title"));
-  // Only Manage's shared lists, for filter names; no Site or record reads.
+  // The account profile and shared lists for filter names; no Site or record reads.
   assert.deepEqual(
     api
       .calls("GET", /^(?!session$|reporting\/)/)
       .map((/** @type {any} */ c) => c.path + c.search)
       .sort(),
-    ["oversight-options", "program-managers", "programs", "providers"],
+    [
+      "oversight-options",
+      "profile",
+      "program-managers",
+      "programs",
+      "providers",
+    ],
   );
 });
 
@@ -178,7 +184,7 @@ test("browser Back from Insights returns to the Site list", async () => {
   window.history.back();
   await settle();
   assert.equal(url(), "/sites");
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
   assert.equal(current(manageTab), "true");
 });
 
@@ -233,7 +239,7 @@ test("an Insights page that fails to load offers Retry, and Manage still works",
   await click(manageTab);
   assert.equal(url(), "/sites");
   assert.equal(pageError(), "");
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
   assert.equal(reload.mock.calls.length, 0);
 });
 
@@ -430,7 +436,7 @@ test("with Insights off, an old Analytics link says so and leads to Manage", asy
   assert.ok(missing("#admin-modes"));
   await click("[data-insights-off-manage]");
   assert.equal(url(), "/sites");
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
 });
 
 const signInConfig = {
@@ -523,13 +529,13 @@ test("a stored return path that leaves Insights is ignored after sign-in", async
     storedPath: "https://evil.example/insights",
   });
   assert.equal(url(), "/auth/callback");
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
 });
 
 test("signing in from a Manage page still opens the Site list", async () => {
   await signInFrom("/programs/p1");
   assert.equal(url(), "/auth/callback");
-  assert.equal(heading(), t("admin.breadcrumb.admin"));
+  assert.equal(heading(), t("admin.directory.sites"));
 });
 
 test("a sign-in that fails stays on its error, not the Insights page", async () => {

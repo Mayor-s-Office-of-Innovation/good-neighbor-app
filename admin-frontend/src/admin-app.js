@@ -13,7 +13,7 @@ import { getAdminConfig } from "./config.js";
 import { escapeHtml } from "./dom.js";
 import { errorLineText } from "./admin-error-messages.js";
 import { currentRoute, matchRoute, navigate } from "./router.js";
-import { adminSettingsMenu } from "./pages/admin-user/admin-user.templates.js";
+import { shellNav } from "./shell-nav.js";
 import "./pages/admin-user/admin-users-page.js";
 import "./pages/directory/directory-page.js";
 import "./pages/program/program-page.js";
@@ -268,6 +268,7 @@ export class AdminApp extends HTMLElement {
   /** Pages redraw without <admin-app>, so they report which path they now show. @param {Event} event */
   pageRendered = (event) => {
     this.lastRenderedPath = /** @type {CustomEvent<string>} */ (event).detail;
+    this.renderNav();
   };
 
   /** @param {BeforeUnloadEvent} event */
@@ -505,30 +506,26 @@ export class AdminApp extends HTMLElement {
     this.shownPage = page;
     const capabilities = this.session.capabilities;
     const shell = `
-        <header class="admin__header">
+        ${
+          this.state.hasToken
+            ? ""
+            : `<header class="admin__header">
           <div class="site-title">
-            <a class="brand" href="/sites" data-route>${escapeHtml(t("admin.brand"))}</a>
+            <a class="brand" href="/sites" data-route data-shell-home>${escapeHtml(t("admin.brand"))}</a>
           </div>
-          ${
-            this.state.hasToken
-              ? adminSettingsMenu(
-                  capabilities.manageAdminUsers,
-                  capabilities.createEntities,
-                )
-              : ""
-          }
-        </header>
+        </header>`
+        }
         ${this.state.hasToken && insightsOn(this.session) ? modeNav(routeMode(route.name), (mode) => this.modes.href(mode)) : ""}
         ${localRoleEnabled(this.state.authConfig) ? `<div class="local-role-switch"><label for="local-role-switch">${escapeHtml(t("admin.localRole.label"))}</label><select id="local-role-switch"><option value="supervisor" ${getLocalRole() === "supervisor" ? "selected" : ""}>${escapeHtml(t("admin.localRole.supervisor"))}</option><option value="manager" ${getLocalRole() === "manager" ? "selected" : ""}>${escapeHtml(t("admin.localRole.manager"))}</option></select><p class="muted">${escapeHtml(t("admin.localRole.help"))}</p></div>` : ""}
         ${
           this.state.hasToken
             ? ""
             : `
-              <section class="panel">
-                <h2>Sign in</h2>
-                <p class="muted">Use the City-managed admin sign-in to continue.</p>
-                <button class="btn-primary" id="sign-in" type="button" ${this.state.authBusy ? "disabled" : ""}>
-                  ${this.state.authBusy ? "Opening sign in..." : "Sign in with Cognito"}
+              <section class="panel auth-panel">
+                <h2>${escapeHtml(t("admin.signIn.title"))}</h2>
+                <p class="muted">${escapeHtml(t("admin.signIn.help"))}</p>
+                <button class="btn-primary auth-panel__signin" id="sign-in" type="button" ${this.state.authBusy ? "disabled" : ""}>
+                  ${escapeHtml(t(this.state.authBusy ? "admin.signIn.opening" : "admin.signIn.title"))}
                 </button>
                 ${
                   !this.state.authConfig.cognitoDomain ||
@@ -569,13 +566,33 @@ export class AdminApp extends HTMLElement {
       page.before(fresh.content);
     } else {
       this.innerHTML = `
-      <main class="admin" id="main-content" tabindex="-1">${shell}</main>
+      <div class="admin-shell"><div class="admin-shell__content">
+        <main class="admin" id="main-content" tabindex="-1">${shell}</main>
+      </div></div>
     `;
       if (page)
         this.querySelector("template[data-page-slot]")?.replaceWith(page);
     }
+    this.renderNav();
     this.lastRenderedPath = window.location.pathname + window.location.search;
     this.lastRenderLoading = loading;
+  }
+
+  /** Update navigation without detaching the current page or replacing an unchanged account menu. */
+  renderNav() {
+    const frame = this.querySelector(".admin-shell");
+    if (!frame) return;
+    const nav = frame.querySelector(":scope > .admin-nav");
+    if (!this.state.hasToken) {
+      nav?.remove();
+      return;
+    }
+    const template = document.createElement("template");
+    template.innerHTML = shellNav(this.session, currentRoute().name);
+    const next = template.content.firstElementChild;
+    if (!next || nav?.isEqualNode(next)) return;
+    if (nav) nav.replaceWith(next);
+    else frame.prepend(next);
   }
 }
 

@@ -308,6 +308,63 @@ describe("City-issued Manager enrollment grants", () => {
     expect(sendManagerEnrollmentEmail).not.toHaveBeenCalled();
   });
 
+  it("replaces a cancelled invitation whose current pointer survived cleanup", async () => {
+    // The pointer has no status. Even if the query omits the cancelled row,
+    // the transaction must allow its current persisted status to be cancelled.
+    const old = {
+      grantId: "cancelled-grant",
+      grantPk: "SITE#site-1",
+      grantSk: "MANAGER_GRANT#old#cancelled-grant",
+      tokenHash: "synthetic-cancelled-verifier",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    send
+      .mockResolvedValueOnce({ Item: { siteId: "site-1", name: "Site One" } })
+      .mockResolvedValueOnce({
+        Item: {
+          membershipId: "membership-1",
+          status: "active",
+          name: "Synthetic Manager",
+          email: "manager@example.test",
+        },
+      })
+      .mockResolvedValueOnce({ Items: [] })
+      .mockResolvedValueOnce({ Item: old })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+
+    const response = await call(
+      createManagerGrant,
+      event({ membershipId: "membership-1" }, { siteId: "site-1" }),
+    );
+    expect(response.statusCode).toBe(201);
+    expect(sendManagerEnrollmentEmail).toHaveBeenCalledOnce();
+    const writes = send.mock.calls[4][0].input.TransactItems;
+    const grant = writes[0].Put.Item;
+    expect(grant.grantId).not.toBe(old.grantId);
+    expect(grant.status).toBe("pending");
+    expect(writes[3].Put).toMatchObject({
+      Item: { grantId: grant.grantId },
+      ConditionExpression:
+        "attribute_not_exists(pk) OR grantId = :replacedGrantId",
+      ExpressionAttributeValues: { ":replacedGrantId": old.grantId },
+    });
+    expect(writes[4].Update).toMatchObject({
+      Key: { pk: old.grantPk, sk: old.grantSk },
+      ConditionExpression: "#status = :pending OR #status = :cancelled",
+      ExpressionAttributeValues: {
+        ":pending": "pending",
+        ":cancelled": "cancelled",
+        ":replaced": "replaced",
+        ":grantId": grant.grantId,
+      },
+    });
+    expect(writes[5].Delete.Key).toEqual({
+      pk: `ENROLLMENT_TOKEN#${old.tokenHash}`,
+      sk: "#META",
+    });
+  });
+
   it("cancels a pending grant and removes its token lookup atomically", async () => {
     send
       .mockResolvedValueOnce({

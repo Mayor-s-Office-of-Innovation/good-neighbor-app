@@ -95,7 +95,7 @@ test("search lists matching Sites, Programs, Providers and managers", async () =
   );
 });
 
-test("search matches Sites by oversight names, and clearing it restores the tabs", async () => {
+test("search matches Sites by oversight names, and clearing it restores the Site list", async () => {
   await openDirectoryPage("/sites?q=harbor", {
     setup: (api) => {
       api.data.sites[0].oversight = {
@@ -108,7 +108,7 @@ test("search matches Sites by oversight names, and clearing it restores the tabs
   assert.ok(missing(tabs));
   await click("#clear-directory-search");
   assert.equal(query().has("q"), false);
-  assert.ok(!missing(tabs));
+  assert.ok(!missing("#sites-title"));
 });
 
 test("search reports a manager lookup failure and recovers on the next search", async () => {
@@ -185,11 +185,11 @@ test("a manager lookup that returns after the search is cleared does not redraw 
     setup: (api) => (held = holdPeople(api)),
   });
   await click("#clear-directory-search");
-  const nav = $(tabs);
+  const list = $("#sites-title");
   held.release();
   await settle();
   assert.equal(api.calls("GET", /^people$/).length, 1);
-  assert.ok($(tabs) === nav);
+  assert.ok($("#sites-title") === list);
   assert.ok(missing("#directory-results-title"));
 });
 
@@ -221,7 +221,7 @@ test("emptying the search returns to the Site list", async () => {
   assert.ok(!missing("#directory-results-title"));
   await searchFor("");
   assert.equal(query().has("q"), false);
-  assert.ok(!missing(tabs));
+  assert.ok(!missing("#sites-title"));
 });
 
 test("search waits for an input method to finish composing", async () => {

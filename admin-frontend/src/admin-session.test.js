@@ -25,13 +25,13 @@ afterEach(() => {
   adminSession.clear();
 });
 
-test("a supervisor's session sets the role and capabilities without a profile read", async () => {
+test("a supervisor's session reads the profile for the account menu", async () => {
   const profile = fakeSession("compliance-supervisor");
   await adminSession.load();
   assert.equal(adminSession.role, "compliance-supervisor");
   assert.deepEqual(adminSession.capabilities, { createEntities: true });
-  assert.equal(adminSession.profile, null);
-  assert.equal(profile.mock.calls.length, 0);
+  assert.deepEqual(adminSession.profile, { firstName: "Casey" });
+  assert.equal(profile.mock.calls.length, 1);
 });
 
 test("a compliance manager's session also reads their profile", async () => {
@@ -126,10 +126,22 @@ test("each created session keeps its own role", () => {
   assert.equal(adminSession.role, "");
 });
 
-test("a session that changes to a supervisor drops the manager's profile", async () => {
+test("a session that changes to a supervisor replaces the manager's profile", async () => {
   fakeSession("compliance-manager");
   await adminSession.load();
-  fakeSession("compliance-supervisor");
+  fakeSession("compliance-supervisor", async () => ({
+    profile: { firstName: "Sam" },
+  }));
   await adminSession.load();
+  assert.deepEqual(adminSession.profile, { firstName: "Sam" });
+});
+
+test("a failed supervisor profile read clears the previous account without blocking the session", async () => {
+  adminSession.seed({ profile: { firstName: "Previous" } });
+  fakeSession("compliance-supervisor", async () => {
+    throw new Error("profile_down");
+  });
+  await adminSession.load();
+  assert.equal(adminSession.role, "compliance-supervisor");
   assert.equal(adminSession.profile, null);
 });

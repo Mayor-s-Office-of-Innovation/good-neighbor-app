@@ -1,6 +1,7 @@
 /* Insights only: every rule starts at .insights, so Manage looks unchanged. */
 .insights {
-  --insights-warn: #b45f04;
+  /* Warning copy must meet AA on both white cards and the shell's gray canvas. */
+  --insights-warn: #a45503;
   --insights-blue: #6eb3ff;
   --insights-orange: #ef9d00;
   --insights-red: #f3676c;
