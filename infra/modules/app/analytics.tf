@@ -52,11 +52,40 @@ resource "aws_s3_bucket_versioning" "analytics_lake" {
   }
 }
 
+resource "aws_s3_bucket_policy" "analytics_lake" {
+  bucket = aws_s3_bucket.analytics_lake.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.analytics_lake.arn,
+          "${aws_s3_bucket.analytics_lake.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.analytics_lake]
+}
+
 resource "aws_s3_bucket_logging" "analytics_lake" {
   bucket = aws_s3_bucket.analytics_lake.id
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "analytics-lake/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "analytics_lake" {
@@ -210,6 +239,18 @@ data "aws_iam_policy_document" "analytics_export" {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
     resources = ["${aws_dynamodb_table.app.arn}"]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["ANALYTICS#EXPORT"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
   }
 
   statement {
@@ -452,11 +493,12 @@ resource "aws_s3_bucket_notification" "analytics_lake" {
 }
 
 resource "aws_lambda_permission" "analytics_lake_s3" {
-  statement_id  = "AllowS3InvokeConvert"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.analytics_convert.function_name
-  principal     = "s3.amazonaws.com"
-  source_arn    = aws_s3_bucket.analytics_lake.arn
+  statement_id   = "AllowS3InvokeConvert"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.analytics_convert.function_name
+  principal      = "s3.amazonaws.com"
+  source_arn     = aws_s3_bucket.analytics_lake.arn
+  source_account = data.aws_caller_identity.current.account_id
 }
 
 # ---- Report Lambda (DuckDB over the Parquet lake, scheduled) --------------------

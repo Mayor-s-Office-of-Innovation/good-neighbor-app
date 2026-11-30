@@ -1,3 +1,4 @@
+import { assignmentPointerPut } from "../lib/assignment-pointers.js";
 import { perimeterAttribution } from "../lib/perimeter-attribution.js";
 import { readSiteParts, boundedReads } from "../lib/admin-site-reads.js";
 import { loadAdminDirectory } from "./admin-users.js";
@@ -43,6 +44,7 @@ import {
   supervisorOnly,
   authorizeSiteChanges,
   adminPrincipal,
+  isComplianceSupervisor,
   ADMIN_GROUPS,
 } from "../lib/admin-auth.js";
 
@@ -290,7 +292,7 @@ export const getProvider = (event) =>
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2}
  */
 export const updateProvider = (event) =>
-  adminOnly(event, async (body) => {
+  supervisorOnly(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const name = String(body.name ?? "").trim();
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -552,6 +554,12 @@ export const createSite = (event) =>
               "attribute_not_exists(pk) AND attribute_not_exists(sk)",
           },
         },
+        assignmentPointerPut(tableName, {
+          programId: leadProgramId,
+          userId: primaryContactUserId,
+          siteId,
+          now,
+        }),
         {
           Update: {
             TableName: tableName,
@@ -639,14 +647,23 @@ export const getAdminSite = (event) =>
       status: ["LETTER_EMAIL#", "LETTER_JOB#"],
       letters: ["COMPLIANCE_TERMS#", "LETTER_JOB#"],
     };
+    if (view && !Object.hasOwn(prefixes, view)) {
+      return jsonResponse(400, { error: "invalid_view" });
+    }
+    // Never fall back to an unfiltered SITE# partition dump (which would expose
+    // DEVICE#, DEVICE_BINDING#, *GRANT#, CHECK#, TASK#, COMPLAINT#, and CARE_WORK#).
+    const defaultPrefixes = [
+      "ASSIGNED_USER#",
+      "MANAGER_MEMBERSHIP#",
+      "COMPLIANCE_MANAGER#",
+      "COMPLIANCE_TERMS#",
+      "LETTER_JOB#",
+    ];
     const res = {
-      Items:
-        view && prefixes[view]
-          ? await readSiteParts(siteId, prefixes[view])
-          : await queryAll({
-              KeyConditionExpression: "pk = :pk",
-              ExpressionAttributeValues: { ":pk": `SITE#${siteId}` },
-            }),
+      Items: await readSiteParts(
+        siteId,
+        view ? prefixes[view] : defaultPrefixes,
+      ),
     };
     let nextCursor = "";
     if (view === "letters" && res.Items.length) {
@@ -1557,6 +1574,7 @@ export const issueAdminSetupCode = (event) =>
       issuedTo: email,
       issuedBy: "central-admin",
       accessLevel,
+      siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
     });
     return jsonResponse(201, {
       setupCode: {
@@ -1626,11 +1644,12 @@ export const listDevices = (event) =>
         providerEmails.set(key, Item?.email || "");
       }
     }
+    const includePhysicalDeviceId = isComplianceSupervisor(event);
     /** @param {Record<string, any>} item */
     const describeDevice = (item) => {
       const grant = grants.get(item.enrolledByGrantId);
       return {
-        ...publicDevice(item),
+        ...publicDevice(item, { includePhysicalDeviceId }),
         managerEmail:
           item.authorityScope === "provider"
             ? providerEmails.get(
@@ -2150,13 +2169,18 @@ function slug(provided, fallback) {
   return value || randomUUID();
 }
 
-/** @param {Record<string, any>} item */
-function publicDevice(item) {
+/**
+ * @param {Record<string, any>} item
+ * @param {{ includePhysicalDeviceId?: boolean }} [options]
+ */
+function publicDevice(item, { includePhysicalDeviceId = true } = {}) {
   const bindingId = String(item.bindingId ?? item.deviceId ?? "");
   return {
     bindingId,
     deviceId: bindingId,
-    physicalDeviceId: item.physicalDeviceId,
+    ...(includePhysicalDeviceId
+      ? { physicalDeviceId: item.physicalDeviceId }
+      : {}),
     siteId: item.siteId,
     label: item.label,
     accessLevel: item.accessLevel === "admin" ? "manager" : item.accessLevel,
