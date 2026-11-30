@@ -1,6 +1,24 @@
 # Require TLS in transit on every SQS queue and SNS topic owned by this module.
 
 locals {
+  # Topic policies have a smaller action vocabulary than IAM identity policies.
+  # SNS rejects SNS:* here with "Policy statement action out of service scope".
+  # Publish covers both Publish and PublishBatch requests.
+  # https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-language-api-permissions-reference.html
+  sns_topic_policy_actions = [
+    "sns:AddPermission",
+    "sns:DeleteTopic",
+    "sns:GetDataProtectionPolicy",
+    "sns:GetTopicAttributes",
+    "sns:ListSubscriptionsByTopic",
+    "sns:ListTagsForResource",
+    "sns:Publish",
+    "sns:PutDataProtectionPolicy",
+    "sns:RemovePermission",
+    "sns:SetTopicAttributes",
+    "sns:Subscribe",
+  ]
+
   tls_enforced_sqs_queues = {
     submissions        = { id = aws_sqs_queue.submissions.id, arn = aws_sqs_queue.submissions.arn }
     submissions_dlq    = { id = aws_sqs_queue.submissions_dlq.id, arn = aws_sqs_queue.submissions_dlq.arn }
@@ -67,7 +85,7 @@ resource "aws_sns_topic_policy" "tls_only" {
           Sid       = "AllowAccountAccess"
           Effect    = "Allow"
           Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
-          Action    = "SNS:*"
+          Action    = local.sns_topic_policy_actions
           Resource  = each.value.arn
         },
         {
@@ -102,7 +120,7 @@ resource "aws_sns_topic_policy" "tls_only" {
           Sid       = "DenyInsecureTransport"
           Effect    = "Deny"
           Principal = "*"
-          Action    = "SNS:*"
+          Action    = local.sns_topic_policy_actions
           Resource  = each.value.arn
           Condition = {
             Bool = {
@@ -126,7 +144,7 @@ resource "aws_sns_topic_policy" "alarms_us_east_1_tls_only" {
         Sid       = "AllowAccountAccess"
         Effect    = "Allow"
         Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
-        Action    = "SNS:*"
+        Action    = local.sns_topic_policy_actions
         Resource  = aws_sns_topic.alarms_us_east_1.arn
       },
       {
@@ -145,7 +163,7 @@ resource "aws_sns_topic_policy" "alarms_us_east_1_tls_only" {
         Sid       = "DenyInsecureTransport"
         Effect    = "Deny"
         Principal = "*"
-        Action    = "SNS:*"
+        Action    = local.sns_topic_policy_actions
         Resource  = aws_sns_topic.alarms_us_east_1.arn
         Condition = {
           Bool = {
