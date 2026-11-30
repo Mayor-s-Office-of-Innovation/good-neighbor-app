@@ -220,7 +220,7 @@ run "storage_and_transport_hardening" {
         anytrue([
           for s in jsondecode(policy).Statement : (
             s.Effect == "Deny"
-            && s.Action == "SNS:*"
+            && s.Principal == "*"
             && s.Condition.Bool["aws:SecureTransport"] == "false"
           )
           if s.Sid == "DenyInsecureTransport"
@@ -237,6 +237,55 @@ run "storage_and_transport_hardening" {
       )
     ])
     error_message = "Every SNS topic policy must deny non-TLS transport while preserving CloudWatch Alarms publish permissions."
+  }
+
+  assert {
+    # SNS topic policies accept this documented action set, not SNS:* or
+    # identity-policy-only actions such as CreateTopic and Unsubscribe.
+    # Publish also covers PublishBatch; SNS:PublishBatch is not a policy action.
+    condition = alltrue([
+      for policy in concat(
+        [for p in values(aws_sns_topic_policy.tls_only) : p.policy],
+        [aws_sns_topic_policy.alarms_us_east_1_tls_only.policy],
+        ) : alltrue([
+          for sid in ["AllowAccountAccess", "DenyInsecureTransport"] : anytrue([
+            for s in jsondecode(policy).Statement : (
+              try(toset([for action in s.Action : lower(action)]), toset([])) == toset([
+                "sns:addpermission",
+                "sns:deletetopic",
+                "sns:getdataprotectionpolicy",
+                "sns:gettopicattributes",
+                "sns:listsubscriptionsbytopic",
+                "sns:listtagsforresource",
+                "sns:publish",
+                "sns:putdataprotectionpolicy",
+                "sns:removepermission",
+                "sns:settopicattributes",
+                "sns:subscribe",
+              ])
+            )
+            if s.Sid == sid
+          ])
+      ])
+    ])
+    error_message = "SNS account access and TLS denies must enumerate the supported topic-policy actions in both regions; service wildcards are rejected by SNS."
+  }
+
+  assert {
+    condition = alltrue([
+      for p in concat(
+        values(aws_sns_topic_policy.tls_only),
+        [aws_sns_topic_policy.alarms_us_east_1_tls_only],
+        ) : anytrue([
+          for s in jsondecode(p.policy).Statement : (
+            s.Effect == "Allow"
+            && s.Principal.AWS == "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+            && s.Resource == p.arn
+          )
+          if s.Sid == "AllowAccountAccess"
+      ])
+    ])
+    error_message = "SNS policies must preserve account IAM delegation scoped to each topic."
   }
 
   assert {
