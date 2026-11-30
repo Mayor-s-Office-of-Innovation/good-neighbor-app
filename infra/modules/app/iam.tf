@@ -159,6 +159,7 @@ data "aws_iam_policy_document" "api" {
       "cognito-idp:AdminResetUserPassword",
       "cognito-idp:AdminUpdateUserAttributes",
       "cognito-idp:AdminDeleteUserAttributes",
+      "cognito-idp:AdminUserGlobalSignOut",
       "cognito-idp:ListUsersInGroup",
       "cognito-idp:ListUsers",
     ]
@@ -250,6 +251,20 @@ data "aws_iam_policy_document" "api" {
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.sf311_basic_auth.arn]
+  }
+
+  statement {
+    sid       = "ReadSupportOriginSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.support_origin.arn]
+  }
+
+  statement {
+    sid       = "DecryptSupportOriginSecret"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.support_origin.arn]
   }
 
   statement {
@@ -363,6 +378,12 @@ data "aws_iam_policy_document" "authorizer" {
       test     = "ForAllValues:StringLike"
       variable = "dynamodb:LeadingKeys"
       values   = ["PROVIDER#*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
     }
   }
 

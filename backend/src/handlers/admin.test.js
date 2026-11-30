@@ -393,7 +393,7 @@ describe("provider and site management", () => {
 
     expect(res.statusCode).toBe(201);
     const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[3][0]);
-    expect(tx.input.TransactItems).toHaveLength(7);
+    expect(tx.input.TransactItems).toHaveLength(8);
     expect(tx.input.TransactItems?.[0]?.Put?.Item).toMatchObject({
       addressParts: { city: "San Francisco", state: "CA", zip: "94102" },
       publicContact: {
@@ -408,7 +408,11 @@ describe("provider and site management", () => {
       sk: "ASSIGNED_USER#user-one",
       programId: "program-one",
     });
-    expect(tx.input.TransactItems?.[5]?.Update).toMatchObject({
+    expect(tx.input.TransactItems?.[5]?.Put?.Item).toMatchObject({
+      pk: "PROGRAM#program-one",
+      sk: "USER_SITE#user-one#provider-one-main-site",
+    });
+    expect(tx.input.TransactItems?.[6]?.Update).toMatchObject({
       Key: { pk: "PROGRAM#program-one", sk: "USER#user-one" },
     });
   });
@@ -1092,6 +1096,14 @@ describe("provider and site management", () => {
     const transaction = /** @type {TransactWriteCommand} */ (
       send.mock.calls[1][0]
     );
+    // Its own close time, since later edits and term sweeps move updatedAt.
+    const meta = transaction.input.TransactItems?.find(
+      (item) => item.Update?.Key?.sk === "#META",
+    )?.Update;
+    expect(meta?.UpdateExpression).toContain("deactivatedAt = :now");
+    expect(JSON.parse(res.body).site.deactivatedAt).toBe(
+      meta?.ExpressionAttributeValues?.[":now"],
+    );
     expect(transaction.input.TransactItems).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1626,20 +1638,28 @@ function call(handler, evt) {
 }
 
 it("returns the current directory name to the dashboard site directory", async () => {
-  send.mockResolvedValueOnce({
-    Items: [
-      {
-        pk: "SITE#site-1",
-        sk: "#META",
-        oversight: {
-          cityProgramManagerId: "manager-1",
-          cityProgramManager: "Old Name",
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand && command.input.Key?.sk === "#META") {
+      return {
+        Item: {
+          pk: "SITE#site-1",
+          sk: "#META",
+          oversight: {
+            cityProgramManagerId: "manager-1",
+            cityProgramManager: "Old Name",
+          },
         },
-      },
-    ],
-  });
-  send.mockResolvedValueOnce({
-    Items: [{ userId: "manager-1", firstName: "New", lastName: "Name" }],
+      };
+    }
+    if (
+      command.input?.ExpressionAttributeValues?.[":pk"] ===
+      "ADMIN_DIRECTORY#PROGRAM_MANAGERS"
+    ) {
+      return {
+        Items: [{ userId: "manager-1", firstName: "New", lastName: "Name" }],
+      };
+    }
+    return { Items: [] };
   });
   const request = /** @type {any} */ ({
     pathParameters: { siteId: "site-1" },
@@ -1653,6 +1673,23 @@ it("returns the current directory name to the dashboard site directory", async (
   expect(JSON.parse(response.body).items[0].oversight.cityProgramManager).toBe(
     "New Name",
   );
+  // Default view must never issue an unfiltered SITE# partition scan.
+  expect(
+    send.mock.calls.some(
+      ([cmd]) =>
+        cmd.input?.KeyConditionExpression === "pk = :pk" &&
+        cmd.input?.ExpressionAttributeValues?.[":pk"] === "SITE#site-1",
+    ),
+  ).toBe(false);
+});
+
+it("rejects unknown ?view= values on GET /admin/v1/sites/{siteId}", async () => {
+  const request = event(undefined, "compliance-manager", { siteId: "s1" });
+  request.queryStringParameters = { view: "raw-dump" };
+  const response = await call(getAdminSite, request);
+  expect(response.statusCode).toBe(400);
+  expect(JSON.parse(String(response.body))).toEqual({ error: "invalid_view" });
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("loads every roster prefix page without querying the entire site history", async () => {
