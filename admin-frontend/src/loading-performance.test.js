@@ -75,6 +75,10 @@ test("opening Manage users loads session and users without any entity directorie
           capabilities: { manageAdminUsers: true },
         };
       },
+      getMyProfile: async () => {
+        calls.push("profile");
+        return { profile: { firstName: "Sam", lastName: "Supervisor" } };
+      },
       listAdminUsers: async () => {
         calls.push("users");
         return { users: [{ username: "one" }] };
@@ -83,7 +87,7 @@ test("opening Manage users loads session and users without any entity directorie
     "/administrators",
   );
   await app.bootstrap();
-  assert.deepEqual(calls, ["session", "users"]);
+  assert.deepEqual(calls, ["session", "profile", "users"]);
   assert.equal(app.state.adminUsers.length, 1);
 });
 test("site sections load only their data and reuse a recently loaded section", async () => {

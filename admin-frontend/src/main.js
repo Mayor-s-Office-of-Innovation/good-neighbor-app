@@ -510,8 +510,11 @@ class AdminApp extends HTMLElement {
     const session = await adminApi.getSession();
     this.state.role = session.role || "";
     this.state.capabilities = session.capabilities || {};
-    if (this.state.role === "compliance-manager")
-      this.state.profile = (await adminApi.getMyProfile()).profile;
+    if (this.state.role)
+      this.state.profile = await adminApi
+        .getMyProfile()
+        .then((result) => result.profile)
+        .catch(() => null);
     this.render(true);
     await this.openRoute();
   }
@@ -5900,10 +5903,10 @@ function shellNav(state) {
       <span class="admin-nav__brand-text"><strong>${escapeHtml(t("app.name"))}</strong><span>${escapeHtml(t("admin.breadcrumb.admin"))}</span></span>
     </a>
     <nav class="admin-nav__links" aria-label="${escapeHtml(t("admin.directory.sections"))}">
-      ${item("sites", "Sites", "house")}
-      ${item("managers", "Site managers", "user")}
+      ${item("sites", t("admin.directory.sites"), "house")}
+      ${item("managers", t("admin.directory.managers"), "user")}
       ${state.capabilities?.manageProviderManagers ? item("provider-managers", t("admin.providerManagers.title"), "users") : ""}
-      ${item("providers", "Providers & Programs", "building")}
+      ${item("providers", t("admin.directory.providersPrograms"), "building")}
     </nav>
     <div class="admin-nav__footer">${adminSettingsMenu(
       state.capabilities.manageAdminUsers,
@@ -6508,10 +6511,10 @@ function directoryView(state, route) {
     system: params.get("system") || "",
   };
   const sectionTitles = {
-    sites: "Sites",
-    managers: "Site managers",
+    sites: t("admin.directory.sites"),
+    managers: t("admin.directory.managers"),
     "provider-managers": t("admin.providerManagers.title"),
-    providers: "Providers & Programs",
+    providers: t("admin.directory.providersPrograms"),
   };
   return `<section class="directory" aria-labelledby="directory-title">
     <div class="page-head">

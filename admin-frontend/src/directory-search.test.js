@@ -88,16 +88,20 @@ test("no matches still hides navigation and reports zero results", () => {
 });
 
 test("removing only q restores the original section and its filters", () => {
-  for (const [section, title, filters] of [
-    ["sites", "Sites", "manager=m1&department=Health&system=Care"],
-    ["managers", "Site managers", "program=p1&site=s1"],
-    ["providers", "Providers &amp; Programs", ""],
+  for (const [section, titleKey, filters] of [
+    [
+      "sites",
+      "admin.directory.sites",
+      "manager=m1&department=Health&system=Care",
+    ],
+    ["managers", "admin.directory.managers", "program=p1&site=s1"],
+    ["providers", "admin.directory.providersPrograms", ""],
   ]) {
     const url = new URL(`https://admin.example/${section}?${filters}&q=Jane`);
     assert.doesNotMatch(directory(url.href)(state), /class="entity-tabs"/);
     url.searchParams.delete("q");
     const html = directory(url.href)(state);
-    assert.ok(html.includes(`>${title}</h1>`));
+    assert.ok(html.includes(`>${escapeHtml(t(titleKey))}</h1>`));
     for (const [key, value] of url.searchParams)
       assert.ok(html.includes(`"${key}":"${value}"`));
     assert.doesNotMatch(html, /id="directory-results-title"/);

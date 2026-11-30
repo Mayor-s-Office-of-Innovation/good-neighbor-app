@@ -10,7 +10,12 @@ import {
 export { create311Batch } from "./site-311-batch-state.js";
 
 export function batch311Header() {
-  return `<div id="site-311-batch"></div>`;
+  return `<div class="site-311-help">
+    <button class="btn-icon site-311-help__button" type="button" popovertarget="site-311-hint" aria-label="${escapeHtml(t("admin.batch311.helpLabel"))}">
+      <wa-icon name="circle-info" aria-hidden="true"></wa-icon>
+    </button>
+    <p id="site-311-hint" class="site-311-help__hint" popover>${escapeHtml(t("admin.batch311.hint"))}</p>
+  </div><div id="site-311-batch"></div>`;
 }
 
 export function batch311Checkbox(state, site) {

@@ -2413,6 +2413,42 @@ app-toasts {
   }
 }
 
+.site-311-help {
+  position: relative;
+  justify-self: start;
+}
+
+.site-311-help__button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.site-311-help__button:hover {
+  background: #f3f3f3;
+  color: var(--text);
+}
+
+.site-311-help__hint {
+  position-area: block-end span-inline-end;
+  width: min(28rem, calc(100vw - 2rem));
+  margin: 4px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 18%);
+  color: var(--text);
+  font-size: 0.9375rem;
+}
+
 .site-directory .panel__head {
   margin: 0;
 }
