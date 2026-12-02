@@ -62,6 +62,40 @@ Duplicate detection has its own queues and recovery semantics; use the
    known synthetic fixtures using supported app cleanup after the drill. Do not
    delete real evidence, empty shared DLQs, or shorten queue retention.
 
+### Stream failures in the submissions DLQ
+
+The worker also reads the application table's DynamoDB stream. That mapping
+forwards revocation, compliance-letter and 311 outbox rows to the queues,
+queues thumbnail jobs for new media, and updates the System status projection.
+
+A record that fails is retried 10 times, which takes minutes, and is then
+skipped so the records behind it keep moving. Nothing re-sends a skipped
+record on its own.
+
+- Each skip puts a message in `<prefix>-submissions-dlq`, so
+  `submissions-dlq-not-empty` fires. The message has a `DDBStreamBatchInfo`
+  block (stream ARN, shard id, start and end sequence numbers) and no job body.
+  It is a pointer, not a job: **do not redrive it**; the worker cannot process
+  it and it will return to the DLQ. Exclude it from any managed move task.
+- Many of these messages at once means the worker itself is failing (usually
+  a bad release), not one bad record. Fix or roll back the worker first; every
+  record that arrived while it was broken needs the steps below.
+- To find what was skipped, read the record from the stream within 24 hours of
+  the skip: get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER`
+  and the start sequence number, then get records up to the end sequence
+  number. Each record's keys name the row. The worker log group has the error
+  for the same sequence number (`level = "ERROR"`, `messageId`). After 24
+  hours the stream no longer has the record; look instead for outbox rows
+  still `pending` from that period.
+- A skipped outbox row stays `pending` in the table. Re-create the request
+  through the app (revoke again, re-issue the letter, tap "File 311 ticket"
+  again) or prepare a reviewed targeted operation. There is no tool that
+  re-sends a pending row yet.
+- `<prefix>-worker-stream-age` is a separate signal: the worker is more than 5
+  minutes behind the stream without having given up on anything, usually
+  because it is throttled or cannot keep up. Nothing is lost while that alarm
+  is the only symptom.
+
 ### SF311 closure recovery
 
 The 311 team confirmed that tickets owned by our agency (76) do not appear in

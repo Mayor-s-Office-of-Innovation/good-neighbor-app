@@ -98,6 +98,54 @@ locals {
   }
 }
 
+# ---- DynamoDB stream consumers ----------------------------------------------
+
+locals {
+  # Both read the application table's stream. IteratorAge is how far behind
+  # the newest record each consumer is; it climbs when the function is
+  # throttled or cannot keep up, and every record behind it on that shard
+  # waits. Neither mapping reports this any other way.
+  stream_age_alarms = {
+    # Revocation, compliance-letter and 311 outbox dispatch, and the
+    # system-status projection (the revocation_outbox mapping in lambda.tf).
+    worker = {
+      function = aws_lambda_function.worker.function_name
+      actions  = [aws_sns_topic.alarms.arn]
+    }
+    # Duplicate-detection dispatch (duplicates.tf). Disabled mappings emit no
+    # metric, which reads as not breaching.
+    "duplicate-dispatch" = {
+      function = aws_lambda_function.duplicate_dispatch.function_name
+      actions  = local.duplicate_alarm_actions
+    }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "stream_age" {
+  for_each = local.stream_age_alarms
+
+  alarm_name          = "${local.name_prefix}-${each.key}-stream-age"
+  alarm_description   = "The ${each.key} Lambda is more than 5 minutes behind the application table's stream. The function is throttled or cannot keep up; later records on the same shard are waiting. Check the function's throttles, errors and log group. See docs/runbooks/recovery.md."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 300000 # milliseconds
+  period              = 300
+  namespace           = "AWS/Lambda"
+  metric_name         = "IteratorAge"
+  statistic           = "Maximum"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = each.value.function
+  }
+
+  alarm_actions = each.value.actions
+  ok_actions    = each.value.actions
+
+  tags = var.tags
+}
+
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   for_each = local.lambda_error_alarms
 
@@ -374,6 +422,129 @@ resource "aws_cloudwatch_metric_alarm" "app_health_check" {
 
   dimensions = {
     HealthCheckId = aws_route53_health_check.app.id
+  }
+
+  alarm_actions = [aws_sns_topic.alarms_us_east_1.arn]
+  ok_actions    = [aws_sns_topic.alarms_us_east_1.arn]
+
+  tags = var.tags
+}
+
+# ---- Admin site uptime and CloudFront errors --------------------------------
+#
+# The app check above asks for /health, which CloudFront passes to the API. It
+# says nothing about the admin hostname (its own distribution, certificate and
+# DNS record) or about either distribution failing to serve pages. These two
+# close that gap; both metrics exist in us-east-1 only, like the app check.
+
+locals {
+  # Aliases are attached only when a certificate is configured (cloudfront.tf).
+  admin_public_host = var.admin_certificate_arn != "" && length(var.admin_domain_names) > 0 ? var.admin_domain_names[0] : aws_cloudfront_distribution.admin.domain_name
+
+  cloudfront_5xx_alarms = {
+    app = {
+      distribution = aws_cloudfront_distribution.frontend.id
+      serves       = "the field app and its API"
+    }
+    admin = {
+      distribution = aws_cloudfront_distribution.admin.id
+      serves       = "the admin site and its API"
+    }
+  }
+}
+
+# Asks for the page itself, not /health: the API is already probed through the
+# app hostname, and "/" also fails when the admin bucket stops serving.
+resource "aws_route53_health_check" "admin" {
+  fqdn              = local.admin_public_host
+  port              = 443
+  type              = "HTTPS"
+  resource_path     = "/"
+  request_interval  = 30
+  failure_threshold = 3
+  measure_latency   = false
+  enable_sni        = true
+
+  tags = merge(var.tags, { Name = "${local.name_prefix}-admin-health" })
+}
+
+resource "aws_cloudwatch_metric_alarm" "admin_health_check" {
+  provider = aws.us_east_1
+
+  alarm_name          = "${local.name_prefix}-admin-health-check"
+  alarm_description   = "Route53 health checkers cannot get a 2xx/3xx from https://${local.admin_public_host}/ for 3 consecutive minutes. Missing data is treated as unhealthy. Check the admin hostname's DNS record and certificate, then the admin CloudFront distribution and its bucket. See docs/runbooks/observability.md."
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  period              = 60
+  namespace           = "AWS/Route53"
+  metric_name         = "HealthCheckStatus"
+  statistic           = "Minimum"
+  treat_missing_data  = "breaching"
+
+  dimensions = {
+    HealthCheckId = aws_route53_health_check.admin.id
+  }
+
+  alarm_actions = [aws_sns_topic.alarms_us_east_1.arn]
+  ok_actions    = [aws_sns_topic.alarms_us_east_1.arn]
+
+  tags = var.tags
+}
+
+# CloudFront publishes an error rate, not a count. A rate alone would page on
+# one failed request in a quiet hour, so the alarm multiplies it by the request
+# count and uses the same bar as api-5xx: more than 5 in 5 minutes.
+#
+# API errors pass through these distributions, so an API fault trips this and
+# api-5xx together. This alarm alone means the fault is at the edge or the
+# bucket: an edge function failing, or an origin CloudFront cannot reach.
+resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
+  provider = aws.us_east_1
+  for_each = local.cloudfront_5xx_alarms
+
+  alarm_name          = "${local.name_prefix}-${each.key}-cloudfront-5xx"
+  alarm_description   = "CloudFront answered more than about 5 requests with a 5xx in 5 minutes on the distribution serving ${each.value.serves}. If api-5xx is also in alarm, start with the API. If not, check the distribution's edge functions and origins. See docs/runbooks/observability.md."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "errors"
+    expression  = "FILL(requests, 0) * FILL(rate, 0) / 100"
+    label       = "5xx responses (estimate)"
+    return_data = true
+  }
+
+  metric_query {
+    id = "requests"
+    metric {
+      namespace   = "AWS/CloudFront"
+      metric_name = "Requests"
+      period      = 300
+      stat        = "Sum"
+      dimensions = {
+        DistributionId = each.value.distribution
+        Region         = "Global"
+      }
+    }
+  }
+
+  metric_query {
+    id = "rate"
+    metric {
+      namespace   = "AWS/CloudFront"
+      metric_name = "5xxErrorRate"
+      period      = 300
+      stat        = "Average"
+      dimensions = {
+        DistributionId = each.value.distribution
+        Region         = "Global"
+      }
+    }
   }
 
   alarm_actions = [aws_sns_topic.alarms_us_east_1.arn]

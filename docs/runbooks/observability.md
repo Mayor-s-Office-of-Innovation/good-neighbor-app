@@ -95,7 +95,7 @@ topic** (two in total) and is silent until confirmed.
 | Topic                                      | Region    | Why it exists                                                                              |
 | ------------------------------------------ | --------- | ------------------------------------------------------------------------------------------ |
 | `good-neighbor-app-<env>-alarms`           | us-west-2 | immediate core-service alarms, API incident composite, and daily warning digests      |
-| `good-neighbor-app-<env>-alarms-us-east-1` | us-east-1 | metrics that only exist there: the Route53 uptime check and the CloudFront-scoped WAF rule |
+| `good-neighbor-app-<env>-alarms-us-east-1` | us-east-1 | metrics that only exist there: the Route53 uptime checks, CloudFront 5xx and the CloudFront-scoped WAF rule |
 
 Production response ownership is:
 
@@ -178,7 +178,7 @@ failed/retried/duplicate, failure rate) · pipeline (queue depth, in flight, dea
 oldest-message age; worker invocations, errors, throttles, concurrency, duration) · API
 Gateway and request-path Lambdas · uptime from Route53, the code-reported fault metrics,
 and CloudFront WAF allowed vs blocked. Alarm thresholds are drawn as red/orange lines on
-the widgets they guard. The two us-east-1 alarms (uptime, WAF rate limit) are not in the
+the widgets they guard. The us-east-1 alarms (both uptime checks, CloudFront 5xx, WAF rate limit) are not in the
 alarm-status widget, which is same-region only; their metrics are the bottom row.
 
 ## Platform alarms (`infra/modules/app/platform-alarms.tf`)
@@ -186,13 +186,16 @@ alarm-status widget, which is same-region only; their metrics are the bottom row
 | Alarm                       | Fires when                                                         | Look first                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `submissions-dlq-not-empty` | ≥ 1 message in the dead-letter queue                               | Inspect worker logs and job state, then follow [controlled recovery](recovery.md). Old 311 messages can remain here; console polling is not read-only. |
+| `<fn>-stream-age`           | worker or duplicate-dispatch > 5 min behind the table stream, 2 periods | The function is throttled or cannot keep up; later records on that shard wait. A record that keeps failing is skipped after 10 retries and shows up in the DLQ instead. See [stream failures](recovery.md#stream-failures-in-the-submissions-dlq). |
 | `submissions-queue-backlog` | oldest queued message > 10 min, 2 periods                          | `AnalyzerLatencyMs` p95 (slow analyzer) or `worker-lambda-errors` (redelivery churn).                                                                            |
-| `<fn>-lambda-errors`        | invocation errors on api / worker / authorizer / intake            | the function's log group: `Task timed out`, `Runtime exited`, or a `level = "ERROR"` line.                                                                       |
-| `<fn>-lambda-throttles`     | any throttle on api / authorizer / worker                          | api: reservation is 10 in `lambda.tf`. worker: the event-source cap should make this impossible.                                                                 |
+| `<fn>-lambda-errors`        | invocation errors on api / analysis / worker / 311-worker / authorizer / intake / client-events-consumer / analytics-projection / insights-jobs; the count per 5 min differs by function (`lambda_error_alarms`) | the function's log group: `Task timed out`, `Runtime exited`, or a `level = "ERROR"` line.                                                                       |
+| `<fn>-lambda-throttles`     | any throttle on api / authorizer / worker / 311-worker / analysis | api: no reservation; it uses the account's unreserved pool, so check account concurrency. worker: the event-source cap should make this impossible.                                                                 |
 | `worker-duration-high`      | worker p95 > 4 min (timeout 5 min)                                 | analyzer latency; a timeout is the next step.                                                                                                                    |
 | `api-5xx`                   | > 5 gateway 5xx in 5 min                                           | `api_gw` access-log group: filter `status >= 500`, read `integrationErr`.                                                                                        |
 | `dynamodb-throttles`        | any read/write throttle on the app table                           | a hot `SITE#` partition; Contributor Insights or the api logs at that minute.                                                                                    |
 | `app-health-check`          | `/health` unreachable from Route53 for 3 min (missing data counts) | CloudFront → API Gateway → api Lambda, in that order.                                                                                                            |
+| `admin-health-check` | the admin page unreachable from Route53 for 3 min (missing data counts) | the admin hostname's DNS record and certificate, then the admin distribution and its bucket. The API is not part of this check. |
+| `<app or admin>-cloudfront-5xx` | CloudFront answered more than about 5 requests with a 5xx in 5 min | if `api-5xx` is also firing, start with the API. Alone, it is the edge: an edge function failing or an origin CloudFront cannot reach. |
 
 ## 311 alarms and metrics
 

@@ -189,14 +189,16 @@ jobs:
         if: ${{ inputs.apply }}
         run: aws cloudfront create-invalidation --distribution-id "${{ steps.tf.outputs.admin_dist_id }}" --paths "/*"
 
-      # Confirms both sites still answer with a page. It does not prove the app
-      # boots; check on a phone as the rollback runbook describes.
-      - name: Check both sites answer
+      # Confirms each restored page and every script, stylesheet and manifest
+      # it references are served correctly. It does not run the page's
+      # JavaScript; also check on a phone as the rollback runbook describes.
+      - name: Check both restored pages are complete
         if: ${{ inputs.apply }}
+        working-directory: ${{ github.workspace }}
         env:
           FRONTEND_DOMAIN: ${{ steps.tf.outputs.domain }}
           ADMIN_DOMAIN: ${{ steps.tf.outputs.admin_domain }}
         run: |
           set -euo pipefail
-          curl -fsS -o /dev/null "https://$FRONTEND_DOMAIN/"
-          curl -fsS -o /dev/null "https://$ADMIN_DOMAIN/"
+          node scripts/check-web-shell.mjs --url "https://$FRONTEND_DOMAIN/" --require-script /sw.js
+          node scripts/check-web-shell.mjs --url "https://$ADMIN_DOMAIN/"

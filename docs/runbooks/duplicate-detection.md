@@ -287,10 +287,11 @@ job IDs, job kind, exception name and receive count, never exception messages,
 images, keys or narrative evidence.
 
 After CI deploys the corrected infrastructure and worker, dry-run recovery for
-each affected Site (including text reports with failed image candidates):
+each affected Site (including text reports with failed image candidates),
+signed in to the environment's AWS account (the example is DEV):
 
 ```bash
-AWS_PROFILE=nst-dev AWS_REGION=us-west-2 \
+AWS_REGION=us-west-2 \
 DYNAMO_TABLE=good-neighbor-app-dev-app \
 node backend/scripts/recover-duplicate-checks.mjs --site city-hall
 ```
