@@ -1,12 +1,17 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+// Component registrations outlive mock call history between tests.
+const components = new Map();
+
 beforeAll(() => {
   vi.stubGlobal("HTMLElement", class {});
   vi.stubGlobal("FileReader", { LOADING: 1 });
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", { addEventListener: vi.fn() });
   vi.stubGlobal("history", { pushState: vi.fn() });
-  vi.stubGlobal("customElements", { define: vi.fn() });
+  vi.stubGlobal("customElements", {
+    define: (name, constructor) => components.set(name, constructor),
+  });
 });
 
 describe("shouldResumeEvidenceItem", () => {
@@ -34,7 +39,7 @@ describe("shouldResumeEvidenceItem", () => {
     ).toBe(true);
   });
 
-  it("does not retry failed photos before upload succeeds", async () => {
+  it("recovers legacy failed photos through the bounded retry policy", async () => {
     const { shouldResumeEvidenceItem } = await import("./perimeter-check.js");
 
     expect(
@@ -43,16 +48,14 @@ describe("shouldResumeEvidenceItem", () => {
         upload: { status: "failed" },
         analysis: { status: "failed" },
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 
 describe("capture guidance cancellation", () => {
   it("aborts an outstanding guidance request when capture closes", async () => {
     await import("./perimeter-check.js");
-    const component = vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "perimeter-check")[1];
+    const component = components.get("perimeter-check");
     const abort = vi.fn();
     const stop = vi.fn();
     component.prototype.disconnectedCallback.call({

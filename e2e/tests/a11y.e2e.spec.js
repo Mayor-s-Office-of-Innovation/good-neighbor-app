@@ -2,9 +2,19 @@
 import { a11yMatrix, matrix, test } from "ramp-check/test";
 import { t } from "../helpers/i18n.js";
 import { expect, boundPage } from "../helpers/harness.js";
-import { addPhoto, startCheck, openHistoryWithTrays } from "../helpers/app.js";
+import {
+  addPhoto,
+  startCheck,
+  openHistoryWithTrays,
+  routeHomeLists,
+} from "../helpers/app.js";
 import { PHOTO_CLEAR } from "../helpers/fixtures.js";
-import { REPORT_DAY, openReports, stubReports } from "../helpers/reports.js";
+import {
+  REPORT_DAY,
+  TASKS_REPORT,
+  openReports,
+  stubReports,
+} from "../helpers/reports.js";
 
 /*
   Automated accessibility scans via ramp-check inside the existing e2e suite.
@@ -43,9 +53,8 @@ import { REPORT_DAY, openReports, stubReports } from "../helpers/reports.js";
   visible as warnings.
 
   Exceptions: e2e/a11y-allowlist.json (formerly KNOWN_VIOLATION_PREFIXES in
-  this file) — landmark-unique on .analysis-tray regions (the old filter's
-  prefix covered both new and history trays), and Web Awesome's OTP caret
-  blink looping under reduced motion inside its shadow root, each with a
+  this file) — Web Awesome's OTP caret blink looping under reduced motion
+  inside its shadow root and the compact report picker labels, each with a
   reason and an expiry; an expired entry fails the run by name. ramp-check
   also annotates allowlist entries that stopped matching anything, so a fixed
   product means the entry flags itself for removal.
@@ -95,7 +104,60 @@ matrix(
     boundA11y(
       "a11y: bound home",
       async (/** @type {BoundA11yFixtures} */ { page, a11y }) => {
+        // Always include two photo cards, even when this spec runs alone on
+        // an empty table. This exercises offscreen lightbox keyboard stops.
+        await stubReports(page);
+        // Other tests create real checks in the shared table. Keep their clear
+        // result cards out of this fixture, just as we isolate its task list.
+        // Earlier scenarios can leave unanswered guidance in the shared table.
+        // This fixture owns exactly two task cards, so isolate questions too.
+        let pendingGuidanceReads = 0;
+        await page.route("**/v1/guidance/pending*", (route) => {
+          pendingGuidanceReads++;
+          return route.fulfill({ json: { guidance: [], nextToken: null } });
+        });
+        await routeHomeLists(page, {
+          checks: [],
+          tasks: () =>
+            TASKS_REPORT.tasks.map((task) => ({
+              ...task,
+              status: "open",
+              createdAt: new Date().toISOString(),
+              appActionResults: [],
+              completionMethod: undefined,
+              latestUpdateLabel: undefined,
+            })),
+        });
+        await page.reload();
         await expect(page.locator("#start-check")).toBeVisible();
+        await expect.poll(() => pendingGuidanceReads).toBeGreaterThan(0);
+        await expect(page.locator("[data-answer-key]")).toHaveCount(0);
+        await expect(page.locator(".analysis-card")).toHaveCount(2);
+        // Evidence loads on intersection, enabling its lightbox button. Visit
+        // offscreen photos before ramp-check inventories keyboard stops so
+        // Tab scrolling doesn't introduce new controls midway through its audit.
+        await expect(
+          page.locator(".analysis-card__media--placeholder"),
+        ).toHaveCount(0);
+        await expect(page.locator("artifact-photo")).toHaveCount(2);
+        for (const photo of await page.locator("artifact-photo").all()) {
+          await photo.scrollIntoViewIfNeeded();
+          await expect
+            .poll(() =>
+              photo.evaluate((el) => {
+                const img = el.querySelector("img");
+                return (
+                  el.hasAttribute("data-unavailable") ||
+                  Boolean(img?.getAttribute("src") && img.complete)
+                );
+              }),
+            )
+            .toBe(true);
+        }
+        await expect(page.locator("[data-photo-lightbox]:enabled")).toHaveCount(
+          2,
+        );
+        await page.locator("#start-check").scrollIntoViewIfNeeded();
         await a11y.check("bound home");
       },
     );
@@ -211,11 +273,50 @@ matrix(
       },
     );
 
-    // Home's History tab with completed-issue trays. The only scanned
-    // state that renders .analysis-tray--history — required to catch
+    boundA11y(
+      "a11y: check trays with matching day and minute titles",
+      async (/** @type {BoundA11yFixtures} */ { page, a11y }) => {
+        await page.clock.setFixedTime(new Date("2026-11-16T20:00:00Z"));
+        const checks = [
+          "2026-11-16T19:00:55Z", // Recent clear check and two same-minute trays.
+          "2026-11-16T19:00:50Z",
+          "2026-11-16T19:00:20Z",
+          "2026-11-15T19:00:00Z", // Two checks with the same yesterday title.
+          "2026-11-15T18:00:00Z",
+        ].map((completedAt, index) => ({
+          checkId: `landmark-check-${index}`,
+          status: "completed",
+          startedAt: completedAt,
+          completedAt,
+          issueCount: index === 0 ? 0 : 1,
+        }));
+        const tasks = checks.slice(1).map((check, index) => ({
+          taskId: `landmark-task-${index}`,
+          checkId: check.checkId,
+          kind: "action",
+          category: "Litter",
+          ruleId: "LITTER-1",
+          status: "open",
+          createdAt: check.completedAt,
+        }));
+        await page.route("**/v1/guidance/pending*", (route) =>
+          route.fulfill({ json: { guidance: [], nextToken: null } }),
+        );
+        await routeHomeLists(page, {
+          checks,
+          tasks: (status) => (status === "open" ? tasks : []),
+        });
+        await page.goto("/today");
+        await expect(page.locator(".analysis-tray--recent")).toHaveCount(1);
+        await expect(page.locator(".analysis-tray--history")).toHaveCount(4);
+        await a11y.check("check trays with matching day and minute titles");
+      },
+    );
+
+    // Home's History tab with completed-issue trays — required to catch
     // theme-dependent styling on tray surfaces (a dark-mode title/background
     // contrast bug shipped because every other scanned state has no trays),
-    // and the state the landmark-unique allowlist entry scopes to.
+    // as well as landmark names for the compact History groups.
     boundA11y(
       "a11y: home history trays",
       async (/** @type {BoundA11yFixtures} */ { page, a11y }) => {

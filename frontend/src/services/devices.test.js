@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api-error.js";
 import {
+  registerDevice,
   redeemEnrollmentGrant,
   redeemHandoffGrant,
   refreshDeviceToken,
@@ -47,6 +48,17 @@ describe("refreshDeviceToken", () => {
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ refreshToken: "refresh-1" }),
+      }),
+    );
+  });
+
+  it("sends the durable attempt ID with the token", async () => {
+    const attemptId = "146508e3-44e6-4cdf-92a2-f45fca25010e";
+    await refreshDeviceToken("refresh-1", attemptId);
+    expect(fetch).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        body: JSON.stringify({ refreshToken: "refresh-1", attemptId }),
       }),
     );
   });
@@ -205,3 +217,44 @@ describe("redeemHandoffGrant", () => {
     });
   });
 });
+
+it("preserves registration throttling as a typed 429 even for a WAF response", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 429 }));
+  try {
+    await expect(registerDevice("ABC123")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 429,
+      body: { error: "code_attempts_limited" },
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["registration", "redemption", "refresh"])(
+  "preserves 429 and Retry-After for %s without retrying",
+  async (kind) => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "rate_limited" }), {
+        status: 429,
+        headers: { "Retry-After": "300" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const operation =
+        kind === "registration"
+          ? registerDevice("ABC123")
+          : kind === "redemption"
+            ? redeemEnrollmentGrant("synthetic-grant", "synthetic-token")
+            : refreshDeviceToken("synthetic-refresh");
+      await expect(operation).rejects.toMatchObject({
+        status: 429,
+        retryAfterMs: 300000,
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

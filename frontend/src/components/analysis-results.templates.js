@@ -1,3 +1,13 @@
+/// <reference types="vite/client" />
+import savedPhotoSvg from "../assets/saved-photo.svg?raw";
+const savedPhotoSrc = `data:image/svg+xml,${encodeURIComponent(savedPhotoSvg)}`;
+import {
+  canManuallyRetry,
+  removingEvidence,
+  connectionAvailable,
+} from "../services/evidence-recovery.js";
+import { capturePhoto } from "./capture-photo.templates.js";
+import { needsResolutionProof } from "../domain/home-tasks.js";
 import { artifactPhoto } from "./artifact-photo.templates.js";
 import { cardDescription } from "./card-description.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
@@ -92,6 +102,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 /**
  * @typedef {object} AnalysisState
  * @property {string} [status]
+ * @property {string} [evidenceArtifactId]
  * @property {string} [artifactId]
  * @property {string} [checkId]
  * @property {string} [georeferencedAddress]
@@ -104,14 +115,20 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
  * @property {boolean} [hideNoIssuesCard]
  * @property {string} [noIssuesDescription]
  * @property {string} [error]
+ * @property {string} [lastTriedAt]
+ * @property {boolean} [repairingRegistration]
+ * @property {boolean} [localSaveConfirmed]
+ * @property {any} [recovery]
+ * @property {number} [retryCount]
  * @property {AnalysisStages} [stages] progress checkpoints (uploaded / sent ISO stamps)
- * @property {{ leg?: string, uploaded?: boolean, enqueued?: boolean, waitedMs?: number, backendError?: boolean }} [failure]
+ * @property {{ leg?: string, uploaded?: boolean, enqueued?: boolean, waitedMs?: number, backendError?: boolean, code?: string }} [failure]
  */
 
 /**
  * @typedef {object} AnalysisItem
  * @property {string} [id]
  * @property {"photo" | "text" | string} [kind]
+ * @property {{key: string}} [media]
  * @property {string} [dataUrl]
  * @property {string} [text]
  * @property {string} [placeName] label under the evidence preview; legacy items
@@ -128,6 +145,8 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 
 /**
  * @typedef {object} TaskEvidence
+ * @property {"photo" | "text"} [kind]
+ * @property {string} [evidenceArtifactId]
  * @property {string} [artifactId]
  * @property {string} [placeName]
  * @property {string} [georeferencedAddress]
@@ -136,6 +155,9 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 
 /**
  * @typedef {object} HomeTask
+ * @property {string} [mediaState]
+ * @property {number} [mediaRetryAt]
+ * @property {number} [mediaExpiresAt]
  * @property {boolean} [duplicateHidden]
  * @property {any} [duplicate]
  * @property {number} [duplicateSeenCount]
@@ -194,6 +216,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 
 /**
  * @typedef {object} TrayOptions
+ * @property {string} [flowType]
  * @property {string} [id]
  * @property {string} [title]
  * @property {string} [ariaLabel]
@@ -294,6 +317,7 @@ export function analysisResultsTray(
     siteAddress = "",
     checkTime = "",
     extraCards = [],
+    flowType = "perimeter",
   } = {},
 ) {
   const summary = problemSummary(items);
@@ -304,6 +328,7 @@ export function analysisResultsTray(
   const cards = sortAnalysisCards([
     ...items.flatMap((item) =>
       analysisCardEntries(item, sessionCheckId, {
+        flowType,
         siteName,
         siteAddress,
       }).filter((card) => {
@@ -336,7 +361,7 @@ export function analysisResultsTray(
         ? html`<div class="analysis-tray__cards">
             ${checkTime
               ? html`<h2 class="analysis-tray__check-title">
-                    ${escapeHtml(recentCheckTitle(checkTime))}
+                    ${escapeHtml(recentCheckTitle(checkTime, flowType))}
                   </h2>
                   ${duplicateCountLabel({
                     newCount: cards.filter((c) => !c.isDuplicate && !c.isClear)
@@ -355,9 +380,17 @@ export function analysisResultsTray(
 
 /**
  * @param {string | Date} value date/time of the check
+ * @param {string} [flowType]
  * @returns {string}
  */
-export function recentCheckTitle(value) {
+export function recentCheckTitle(value, flowType = "perimeter") {
+  if (flowType === "single-problem")
+    return pacificDaysAgo(value) === null
+      ? t("analysis.reportTitle.fallback")
+      : t("analysis.reportTitle.dateTime", {
+          date: formatMonthDay(value),
+          time: formatTime(value),
+        });
   const daysAgo = pacificDaysAgo(value);
   if (daysAgo === null) return t("analysis.checkTitle.todayFallback");
   const time = formatTime(value);
@@ -397,7 +430,7 @@ export function historicalCheckTitle(value, now = new Date()) {
 /**
  * @param {AnalysisItem} item
  * @param {string} sessionCheckId
- * @param {{ siteName?: string, siteAddress?: string }} [options]
+ * @param {{ siteName?: string, siteAddress?: string, flowType?: string }} [options]
  * @returns {string[]}
  */
 export function analysisCards(item, sessionCheckId, options = {}) {
@@ -409,13 +442,28 @@ export function analysisCards(item, sessionCheckId, options = {}) {
 /**
  * @param {AnalysisItem} evidence
  * @param {string} sessionCheckId
- * @param {{ siteName?: string, siteAddress?: string }} [options]
+ * @param {{ siteName?: string, siteAddress?: string, flowType?: string }} [options]
  * @returns {AnalysisCardEntry[]}
  */
-function analysisCardEntries(
+function analysisCardEntries(evidence, sessionCheckId, options = {}) {
+  const entries = renderAnalysisCardEntries(evidence, sessionCheckId, options);
+  if (
+    !evidence.analysis?.repairingRegistration ||
+    evidence.analysis?.recovery?.state !== "working"
+  )
+    return entries;
+  return entries.map((entry) => ({
+    ...entry,
+    markup: entry.markup.replace("<article", '<article aria-busy="true" inert'),
+  }));
+}
+
+/** @param {AnalysisItem} evidence @param {string} sessionCheckId
+ * @param {{siteName?: string, siteAddress?: string, flowType?: string}} options */
+function renderAnalysisCardEntries(
   evidence,
   sessionCheckId,
-  { siteName = "", siteAddress = "" } = {},
+  { siteName = "", siteAddress = "", flowType = "perimeter" } = {},
 ) {
   const item = {
     ...evidence,
@@ -426,10 +474,50 @@ function analysisCardEntries(
       evidence.analysis?.georeferencedAddress ||
       "",
   };
+  // Keep existing results mounted visually while repairing their registration.
+  if (
+    item.analysis?.repairingRegistration &&
+    item.analysis?.recovery?.state === "working" &&
+    (item.analysis.tasks?.length ||
+      item.analysis.conditions?.length ||
+      item.analysis.sourceAnalysis)
+  )
+    item.analysis = {
+      ...item.analysis,
+      status: "analyzed",
+      recovery: undefined,
+    };
   const status = item.analysis?.status || "idle";
   const itemTime = item.uploadedAt || item.createdAt || "";
+  if (
+    !connectionAvailable() &&
+    ["failed", "waiting", "queued", "analyzing"].includes(status) &&
+    !(
+      status === "failed" &&
+      ["manual", "blocked"].includes(item.analysis?.recovery?.state)
+    )
+  )
+    return [{ markup: waitingCard(item, true), createdAt: itemTime }];
+  if (
+    item.analysis?.recovery?.state === "scheduled" ||
+    (item.analysis?.recovery?.state === "working" &&
+      item.analysis?.recovery?.attempts > 0)
+  )
+    return [
+      {
+        markup: ["start", "upload", "register"].includes(
+          item.analysis?.recovery?.stage,
+        )
+          ? pendingCard(item)
+          : recoveryCard(item, "retrying"),
+        createdAt: itemTime,
+      },
+    ];
   if (status === "failed") {
     return [{ markup: failedCard(item), createdAt: itemTime }];
+  }
+  if (status === "waiting") {
+    return [{ markup: waitingCard(item), createdAt: itemTime }];
   }
   if (status !== "analyzed") {
     return [{ markup: pendingCard(item), createdAt: itemTime }];
@@ -438,7 +526,9 @@ function analysisCardEntries(
     visibleProblemSelection(item);
   if (!visibleTasks.length && !visibleConditions.length) {
     if (hiddenConditionIds.size || item.analysis?.hideNoIssuesCard) return [];
-    return [{ markup: clearCheckCard(), createdAt: itemTime, isClear: true }];
+    return [
+      { markup: clearCheckCard(flowType), createdAt: itemTime, isClear: true },
+    ];
   }
   if (visibleTasks.length) {
     const taskConditionIds = new Set(
@@ -472,13 +562,14 @@ function analysisCardEntries(
               rulebookText(task.guidance) ||
               displayDescription(condition) ||
               t("card.description.fallback"),
+            editableDescription:
+              task.description || condition.description || "",
             action: taskButtonLabel(task) || actionLabel(task.kind),
             includeEditDelete: ![
               "in_progress",
               "completing",
               "resolving",
               "completed",
-              "cannot_do",
             ].includes(task.status),
             actionKind: task.kind || "",
             phoneNumber: task.phoneNumber || "",
@@ -531,8 +622,8 @@ function clearCheckCopy() {
     .join(link);
 }
 
-/** @returns {string} */
-export function clearCheckCard() {
+/** @param {string} [flowType] @returns {string} */
+export function clearCheckCard(flowType = "perimeter") {
   return html`
     <article class="analysis-card analysis-card--clear">
       <div class="analysis-card__panel">
@@ -543,9 +634,21 @@ export function clearCheckCard() {
             width="96"
             height="98"
           />
-          <h3>${escapeHtml(t("card.clear.title"))}</h3>
+          <h3>
+            ${escapeHtml(
+              t(
+                flowType === "single-problem"
+                  ? "card.clearReport.title"
+                  : "card.clear.title",
+              ),
+            )}
+          </h3>
         </div>
-        <p class="analysis-card__clear-copy">${clearCheckCopy()}</p>
+        <p class="analysis-card__clear-copy">
+          ${flowType === "single-problem"
+            ? escapeHtml(t("card.clearReport.copy"))
+            : clearCheckCopy()}
+        </p>
       </div>
     </article>
   `;
@@ -559,14 +662,13 @@ export function clearCheckCard() {
  */
 function conditionEvidenceCard(item, sessionCheckId, condition) {
   return completedEvidenceCard(item, sessionCheckId, {
-    title: condition.needsAnswer
-      ? t("card.title.moreDetails")
-      : displayCategory(condition) || t("card.title.fallback"),
+    title: displayCategory(condition) || t("card.title.fallback"),
     description:
       displayDescription(condition) || t("card.description.fallback"),
     action: "",
     actionKind: "",
     conditionId: condition.conditionId || "",
+    editableDescription: condition.description || "",
     question: condition.needsAnswer,
   });
 }
@@ -595,17 +697,16 @@ export function taskAnalysisCard({
 }) {
   if (duplicateUiEnabled() && task.duplicate?.compact)
     return duplicateCard(task);
-  if (history) return historyCard(task);
+  if (history) return historyCard(task, readOnly);
   includeControls =
     includeControls &&
-    ![
-      "in_progress",
-      "completing",
-      "resolving",
-      "completed",
-      "cannot_do",
-    ].includes(task.status);
+    !["in_progress", "completing", "resolving", "completed"].includes(
+      task.status,
+    );
   const mediaUrl = taskMediaUrl(task);
+  const mediaArtifactId = taskMediaArtifactId(task);
+  const unknownEvidence =
+    !task.evidence?.kind && !mediaUrl && Boolean(mediaArtifactId);
   // `positionDescriptor` is deliberately not a fallback: since ADR 0014 it is
   // a fixed literal, not a location.
   const placeName =
@@ -613,7 +714,11 @@ export function taskAnalysisCard({
   const evidenceText = task.evidence?.text || task.text || "";
   const pseudoItem = {
     id: task.taskId || "",
-    kind: mediaUrl || readOnly || action?.kind === "view311" ? "photo" : "text",
+    kind:
+      task.evidence?.kind ||
+      (mediaUrl || unknownEvidence || readOnly || action?.kind === "view311"
+        ? "photo"
+        : "text"),
     dataUrl: mediaUrl,
     fullDataUrl: task.mediaUrl || mediaUrl,
     text: evidenceText,
@@ -625,7 +730,7 @@ export function taskAnalysisCard({
     createdAt: task.createdAt || task.created_at || task.updatedAt || "",
     checkId: task.checkId || "",
     analysis: {
-      artifactId: taskMediaArtifactId(task),
+      artifactId: mediaArtifactId,
       assessment: {},
       sourceAnalysis: {},
     },
@@ -672,7 +777,11 @@ export function taskAnalysisCard({
           (task.updatedAt || task.ticketUpdatedAt)
         ? updatedCardTime(task.updatedAt || task.ticketUpdatedAt)
         : "",
-    mediaPlaceholder: (readOnly || action?.kind === "view311") && !mediaUrl,
+    mediaPlaceholder:
+      unknownEvidence ||
+      ((readOnly || action?.kind === "view311") &&
+        !mediaUrl &&
+        task.evidence?.kind !== "photo"),
     shortId: taskDisplayReference(task),
     filingNote: readOnly ? "" : filing311FailureMessage(task),
   });
@@ -727,6 +836,18 @@ function taskMetaLabel(task, isNew) {
 
 function pendingCard(item) {
   const place = cardPlace(item);
+  const stage = item.analysis?.recovery?.stage;
+  const title =
+    stage === "evaluate"
+      ? "card.recovery.guidance"
+      : item.kind === "photo" &&
+          item.analysis?.status !== "analyzing" &&
+          item.upload?.status !== "uploaded" &&
+          !item.analysis?.artifactId
+        ? item.upload?.status === "uploading"
+          ? "card.recovery.uploading"
+          : "card.recovery.queued"
+        : "card.pending.title";
   return html`
     <article class="analysis-card analysis-card--pending analysis-card--new">
       <div class="analysis-card__panel">
@@ -739,7 +860,7 @@ function pendingCard(item) {
             <p class="analysis-card__place">
               ${escapeHtml(place || t("card.place.placeholder"))}
             </p>
-            <h3>${escapeHtml(t("card.pending.title"))}${animatedEllipsis()}</h3>
+            <h3>${escapeHtml(t(title))}${animatedEllipsis()}</h3>
             <div class="analysis-card__skeleton-copy" aria-hidden="true">
               <span
                 class="analysis-card__skeleton analysis-card__skeleton--wide"
@@ -761,116 +882,132 @@ function pendingCard(item) {
 }
 
 /**
- * One progress row. The state is IN THE TEXT ("Done"/"In progress") so screen
- * readers hear it — the ✓/• glyph is decoration (aria-hidden) and never the
- * sole carrier.
- * @param {string} label
- * @param {string | undefined} stamp stage timestamp (set = done)
- * @param {boolean} reached has the pipeline reached this stage (vs skipped by an early failure)
+ * Saved on the device with no connection: not analyzing, not failed. The
+ * background sender (services/check-submissions.js) resumes it.
+ * @param {AnalysisItem} item
  * @returns {string}
  */
-function stageRow(label, stamp, reached) {
-  return html`
-    <li
-      class="analysis-card__stage ${stamp
-        ? "is-done"
-        : reached
-          ? "is-active"
-          : ""}"
-    >
-      <span class="analysis-card__stage-mark" aria-hidden="true"
-        >${stamp ? "✓" : "•"}</span
-      >
-      <span class="visually-hidden"
-        >${escapeHtml(
-          stamp ? t("card.stage.done") : t("card.stage.inProgress"),
+function waitingCard(item, offline = true) {
+  return html`<article
+    class="analysis-card analysis-card--waiting analysis-card--new"
+    data-item-id="${escapeAttr(item.id || "")}"
+  >
+    <div class="analysis-error__body">
+      <img
+        src="${escapeAttr(savedPhotoSrc)}"
+        alt=""
+        class="analysis-saved__illustration"
+      />
+      <h3>
+        ${escapeHtml(
+          t(
+            item.analysis?.localSaveConfirmed
+              ? "notice.savedOnPhone"
+              : "card.waiting.title",
+          ),
         )}
-      </span>
-      <span>${escapeHtml(label)}</span>
-    </li>
-  `;
+      </h3>
+      <p>
+        ${escapeHtml(
+          t(
+            item.analysis?.localSaveConfirmed
+              ? offline
+                ? "notice.savedHelp"
+                : "notice.savedRetryHelp"
+              : "notice.keepOpen",
+          ),
+        )}
+      </p>
+      ${evidencePreview(item)}
+      ${!offline
+        ? `<button type="button" class="btn-outline btn-outline--sm" data-analysis-action="retry">${escapeHtml(t("notice.retry"))}</button>`
+        : ""}
+    </div>
+    ${item.uploadedAt
+      ? `<p class="analysis-error__time">${escapeHtml(formatTime(item.uploadedAt))}</p>`
+      : ""}
+  </article>`;
 }
 
-/**
- * A failed card: what happened, what had already succeeded, how long we
- * waited, and a Try-again button. Un-uploaded photos also offer Remove.
+/** A failed upload or analysis keeps its evidence and offers recovery.
  * @param {AnalysisItem} item
  * @returns {string}
  */
 function failedCard(item) {
   const failure = item.analysis?.failure || {};
-  const stages = item.analysis?.stages || {};
-  const uploaded = Boolean(failure.uploaded || stages.uploaded);
-  const waited = formatWaited(failure.waitedMs);
-  const sent = uploaded && failure.leg !== "upload";
-  const reason = failureReasonLine(failure, item);
-  return html`
-    <article
-      class="analysis-card analysis-card--failed analysis-card--new"
-      data-item-id="${escapeAttr(item.id || "")}"
-    >
-      <div class="analysis-card__content">
-        <p class="analysis-card__meta">
-          <img
-            class="analysis-card__star"
-            src="/icons/star.svg"
-            alt=""
-            aria-hidden="true"
-          />
-          ${escapeHtml(t("card.failed.meta"))}
-        </p>
-        <h3>
-          ${escapeHtml(
-            failure.leg === "upload"
-              ? t("card.failed.uploadTitle")
-              : t("card.failed.analysisTitle"),
-          )}
-        </h3>
-        <ul class="analysis-card__stages">
-          ${stageRow(
-            item.kind === "text"
-              ? t("card.stage.noteSaved")
-              : t("card.stage.photoUploaded"),
-            uploaded ? new Date().toISOString() : "",
-            true,
-          )}
-          ${stageRow(
-            t("card.stage.sentToAnalyzer"),
-            sent ? new Date().toISOString() : "",
-            uploaded,
-          )}
-        </ul>
-        <p class="analysis-card__failure-reason">
-          ${escapeHtml(reason)}${waited
-            ? html` ${escapeHtml(
-                t("card.failed.waited", { duration: waited }),
-              )}`
-            : ""}
-        </p>
-        <div class="analysis-card__actions">
-          <button
-            class="analysis-card__primary wa-plain"
-            type="button"
-            data-analysis-action="retry"
-          >
-            <wa-icon name="arrow-rotate-right" aria-hidden="true"></wa-icon>
-            ${escapeHtml(t("common.retry"))}
-          </button>
-          ${item.kind === "photo" && !uploaded
-            ? html`<button
-                class="analysis-card__icon analysis-card__icon--danger wa-plain"
-                type="button"
-                aria-label="${escapeAttr(t("card.failed.removePhoto.aria"))}"
-                data-analysis-action="remove-item"
-              >
-                <wa-icon name="trash" aria-hidden="true"></wa-icon>
-              </button>`
-            : ""}
-        </div>
-      </div>
-      ${evidencePreview(item)}
-    </article>
-  `;
+  const upload = failure.leg === "upload";
+  const stamp = item.analysis?.lastTriedAt || item.uploadedAt;
+  const blocked = item.analysis?.recovery?.state === "blocked";
+  const deleteOffline =
+    Boolean(item.analysis?.artifactId || item.upload?.artifactId) &&
+    !connectionAvailable();
+  const deleting = removingEvidence.has(item.id);
+  const unreadable =
+    item.kind === "photo" && failure.code === "undecodable_input";
+  return html`<article
+    class="analysis-card analysis-card--failed analysis-card--new"
+    data-item-id="${escapeAttr(item.id || "")}"
+  >
+    <div class="analysis-error__header">
+      <wa-icon name="triangle-exclamation" aria-hidden="true"></wa-icon
+      ><strong>${escapeHtml(t("notice.error"))}</strong>
+      <button
+        class="btn-icon"
+        type="button"
+        data-analysis-action="delete-failed-item"
+        aria-label="${escapeAttr(t("card.failed.delete"))}"
+        ${deleteOffline || deleting ? "disabled" : ""}
+        ${deleteOffline
+          ? `title="${escapeAttr(t("card.failed.deleteOffline"))}"`
+          : ""}
+      >
+        <wa-icon name="xmark" aria-hidden="true"></wa-icon>
+      </button>
+    </div>
+    <div class="analysis-error__body">
+      <img
+        class="analysis-error__illustration"
+        src="/images/error-states/${upload
+          ? "unplugged-upload"
+          : "unplugged-analysis"}.svg"
+        alt=""
+      />
+      <h3>
+        ${escapeHtml(
+          t(
+            unreadable
+              ? "card.failed.unreadableTitle"
+              : upload
+                ? "card.failed.uploadTitle"
+                : "card.failed.analysisTitle",
+          ),
+        )}
+      </h3>
+      <p>
+        ${escapeHtml(
+          item.analysis?.recovery?.stage === "storage"
+            ? t("card.recovery.unsaved")
+            : unreadable
+              ? t("card.failed.unreadableBody")
+              : blocked
+                ? t("card.recovery.blocked")
+                : failureReasonLine(failure, item),
+        )}${failure.waitedMs && formatWaited(failure.waitedMs)
+          ? ` ${escapeHtml(t("card.failed.waited", { duration: formatWaited(failure.waitedMs) }))}`
+          : ""}
+      </p>
+      ${canManuallyRetry(item)
+        ? `<button class="btn-outline btn-outline--sm" type="button" data-analysis-action="retry">${escapeHtml(t("notice.retry"))}</button>`
+        : ""}
+      ${item.kind === "photo" ? evidencePreview(item) : ""}
+      ${deleteOffline
+        ? `<p role="status">${escapeHtml(t("card.failed.deleteOffline"))}</p>`
+        : ""}
+    </div>
+    ${stamp
+      ? `<p class="analysis-error__time">${escapeHtml(t("card.failed.lastTried", { time: formatTime(stamp) }))}</p>`
+      : ""}
+  </article>`;
 }
 
 /**
@@ -970,6 +1107,9 @@ function completedEvidenceCard(
       tabindex="-1"
       data-task-id="${escapeAttr(taskId)}"
       data-analysis-id="${escapeAttr(analysisId)}"
+      data-assessment-id="${escapeAttr(
+        item.analysis?.assessment?.assessmentId || "",
+      )}"
       data-condition-id="${escapeAttr(conditionId)}"
       data-action-kind="${escapeAttr(actionKind)}"
       data-card-title="${escapeAttr(title)}"
@@ -988,12 +1128,14 @@ function completedEvidenceCard(
             </button>`
           : ""}
         ${statusTickerMarkup(
-          tickerTask || {
-            kind: actionKind,
-            phoneNumber,
-            duplicate: duplicateNote,
-            duplicateCheckState,
-          },
+          question
+            ? { ...(tickerTask || {}), needsAnswer: question }
+            : tickerTask || {
+                kind: actionKind,
+                phoneNumber,
+                duplicate: duplicateNote,
+                duplicateCheckState,
+              },
         )}
         <div class="analysis-card__layout">
           <div class="analysis-card__content">
@@ -1030,7 +1172,7 @@ function completedEvidenceCard(
               : ""}
             ${cardDescription(description)}
             ${question ? clarifyingQuestion(question, conditionId) : ""}
-            ${includeEditDelete
+            ${includeEditDelete && (!tickerTask || tickerTask.status === "open")
               ? html`<button
                   class="btn-card analysis-card__edit"
                   type="button"
@@ -1214,20 +1356,24 @@ function imagePreview(item) {
       <button
         type="button"
         data-photo-lightbox
-        disabled
-        data-full-src="${escapeAttr(item.fullDataUrl || item.dataUrl)}"
+        ${item.media ? "" : "disabled"}
+        data-full-src="${escapeAttr(
+          item.media ? "" : item.fullDataUrl || item.dataUrl,
+        )}"
         data-photo-address="${escapeAttr(address)}"
         data-photo-time="${escapeAttr(capturedAt)}"
       >
-        ${artifactPhoto({
-          src: item.dataUrl,
-          original: item.fullDataUrl,
-          checkId: item.checkId,
-          artifactId: item.analysis?.artifactId,
-          alt: t("card.evidence.alt", {
-            place: placeName || t("card.evidence.siteFallback"),
-          }),
-        })}
+        ${item.media
+          ? capturePhoto(item, t("lightbox.image.alt"))
+          : artifactPhoto({
+              src: item.dataUrl,
+              original: item.fullDataUrl,
+              checkId: item.checkId,
+              artifactId: item.evidenceArtifactId || item.analysis?.artifactId,
+              alt: t("card.evidence.alt", {
+                place: placeName || t("card.evidence.siteFallback"),
+              }),
+            })}
       </button>
     </div>
   `;
@@ -1423,67 +1569,9 @@ export const analysisDialogs = () => html`
       </div>
     </form>
   </dialog>
-
-  <dialog
-    class="analysis-dialog"
-    id="analysis-progress-dialog"
-    aria-labelledby="analysis-progress-title"
-  >
-    <div class="analysis-dialog__card analysis-dialog__card--progress">
-      <h2 class="analysis-dialog__title" id="analysis-progress-title">
-        ${escapeHtml(t("analysis.progressDialog.title"))}${animatedEllipsis()}
-      </h2>
-      <div class="analysis-progress-ring" aria-hidden="true"></div>
-      <button
-        class="analysis-dialog__button"
-        id="analysis-progress-cancel"
-        type="button"
-      >
-        ${escapeHtml(t("common.cancel"))}
-      </button>
-    </div>
-  </dialog>
-
-  <dialog
-    class="analysis-dialog analysis-edit-dialog"
-    id="analysis-edit-dialog"
-    aria-labelledby="analysis-edit-title"
-    aria-describedby="analysis-edit-copy"
-  >
-    <form class="analysis-dialog__card" method="dialog">
-      <div class="analysis-dialog__copy">
-        <h2 class="analysis-dialog__title" id="analysis-edit-title">
-          ${escapeHtml(t("analysis.editDialog.title"))}
-        </h2>
-        <p class="analysis-dialog__text" id="analysis-edit-copy">
-          ${escapeHtml(t("analysis.editDialog.text"))}
-        </p>
-        <p class="analysis-dialog__error" id="analysis-edit-error" hidden></p>
-      </div>
-      <label class="analysis-edit-dialog__field">
-        <span>${escapeHtml(t("analysis.editDialog.descriptionLabel"))}</span>
-        <textarea id="analysis-edit-description" rows="5"></textarea>
-      </label>
-      <div class="analysis-dialog__actions">
-        <button
-          class="analysis-dialog__button analysis-dialog__button--ink"
-          id="analysis-edit-save"
-          type="button"
-        >
-          ${escapeHtml(t("common.save"))}
-        </button>
-        <button
-          class="analysis-dialog__button analysis-dialog__button--danger-text"
-          type="submit"
-        >
-          ${escapeHtml(t("analysis.editDialog.discard"))}
-        </button>
-      </div>
-    </form>
-  </dialog>
 `;
 
-function historyCard(task) {
+function historyCard(task, readOnly = false) {
   const title =
     displayCategory(task) ||
     rulebookText(task.label) ||
@@ -1507,7 +1595,12 @@ function historyCard(task) {
               checkId: task.checkId,
               artifactId: taskMediaArtifactId(task),
             })
-          : html`<wa-icon name="image" aria-hidden="true"></wa-icon>`}</span
+          : task.evidence?.kind === "text"
+            ? html`<wa-icon name="file-lines" aria-hidden="true"></wa-icon>`
+            : html`<span
+                class="history-card__unknown"
+                aria-hidden="true"
+              ></span>`}</span
       >
       <span class="history-card__copy"
         >${statusTickerMarkup(task, { history: true })}
@@ -1525,5 +1618,47 @@ function historyCard(task) {
       >
       <wa-icon name="chevron-right" aria-hidden="true"></wa-icon>
     </button>
+    ${!readOnly && needsResolutionProof(task)
+      ? html`<div class="history-card__proof">
+          <button
+            type="button"
+            class="btn-outline issue-update-button analysis-card__resolve"
+            data-action="add-proof"
+          >
+            ${escapeHtml(t("taskUpdate.addProof"))}
+          </button>
+        </div>`
+      : ""}
+  </article>`;
+}
+
+/** Persisted recovery drives presentation independently of the last failure.
+ * @param {AnalysisItem} item @param {string} mode
+ */
+function recoveryCard(item, mode) {
+  const saved = item.analysis?.localSaveConfirmed;
+  const stage = item.analysis?.recovery?.stage;
+  const key =
+    mode === "offline"
+      ? saved
+        ? "card.recovery.offline"
+        : "card.recovery.unsaved"
+      : stage === "evaluate"
+        ? "card.recovery.retryGuidance"
+        : ["analyze", "observe", "restart"].includes(stage)
+          ? "card.recovery.observing"
+          : "card.recovery.retryUpload";
+  return html`<article
+    class="analysis-card analysis-card--waiting analysis-card--new"
+    data-item-id="${escapeAttr(item.id || "")}"
+  >
+    <div class="analysis-error__body">
+      <p role="status">
+        ${escapeHtml(
+          mode === "retrying" ? t(key).replace(/[.…]+$/u, "") : t(key),
+        )}${mode === "retrying" ? animatedEllipsis() : ""}
+      </p>
+      ${evidencePreview(item)}
+    </div>
   </article>`;
 }

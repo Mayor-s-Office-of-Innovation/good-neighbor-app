@@ -124,3 +124,21 @@ variable "alarm_emails" {
   # and acknowledgment are documented in the observability runbook.
   default = ["aaron.hans@sf.gov", "beaudry.kock@sfgov.org"]
 }
+
+variable "duplicate_alarm_route_confirmed" {
+  description = "Remove the original duplicate-alarm notification fallback only after confirming the separate topic subscriptions and verifying delivery."
+  type        = bool
+  default     = false
+}
+
+variable "media_signing_public_key_pem" {
+  type        = string
+  default     = ""
+  description = "PEM public key for CloudFront signed media cookies; see the module variable of the same name and docs/runbooks/media-safeguards.md."
+}
+
+variable "posthog_digest_route_confirmed" {
+  description = "Cut PostHog warnings over to the digest only after both forwarding paths and actual digest receipt are verified in this environment."
+  type        = bool
+  default     = false
+}

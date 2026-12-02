@@ -46,6 +46,15 @@ retained. Categories, questions, task instructions, button wording, supporting
 guidance, and agency names use stable translation keys. Recognition-only prompt
 fields remain English. The admin console remains English by design.
 
+The editor fills blank fields from matching English text in the existing
+rulebook catalogs. **Fill missing translations** sends the remaining policy
+text to the analyzer's existing translation service. Suggestions are editable
+in the review section. Clear any suggestion you want to skip, then select
+**Apply reviewed translations**, save, and validate. Suggestions stay out of
+the draft until applied. If the service returns only some translations, review
+those first and retry or fill the rest manually. The local API uses the same
+analyzer configuration as the translation worker.
+
 Validation reports actionable paths and example scenarios, with links to the
 affected category/rule. It checks all severities 1–5, boolean combinations, all
 weekdays, and the boundaries of every time window. Outcomes cannot change inside
@@ -113,6 +122,7 @@ resource or external secret is needed.
 | --- | --- | --- |
 | GET / PUT | `/admin/v1/policy/draft` | Read / conditionally save shared draft |
 | POST | `/admin/v1/policy/validate` | Validate and review submitted content |
+| POST | `/admin/v1/policy/translations` | Suggest translations for a batch of missing policy text |
 | POST | `/admin/v1/policy/preview` | Evaluate a scenario without side effects |
 | POST | `/admin/v1/policy/import` | Preview two CSV sources |
 | GET / POST | `/admin/v1/policy/releases` | List / prepare immutable releases |
@@ -120,7 +130,7 @@ resource or external secret is needed.
 
 ## Maintaining the initial recognition source
 
-When updating the reviewed `backend/src/analysis/guidance/sources/GNP-categories-v2.csv`,
+When updating the reviewed `backend/src/analysis/guidance/sources/GNP-categories-v3.csv`,
 run `npm run policy:categories -w backend` to regenerate the bundled source.
 The consistency test detects drift. If the recognition source filename changes,
 update the generator and its consistency test together. Action rules always seed

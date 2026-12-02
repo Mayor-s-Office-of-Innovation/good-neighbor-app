@@ -134,9 +134,11 @@ resource "aws_kms_key" "app" {
         Resource = "*"
       },
       {
-        # CloudFront OAC reads SSE-KMS objects from the frontend bucket; without
-        # this the distributions return AccessDenied on every object. Scoped to
-        # this env's distributions via SourceArn.
+        # CloudFront OAC reads SSE-KMS objects from the frontend bucket (and,
+        # with media cookies on, check media from the uploads bucket, which
+        # uses this same key; see media.tf); without this the distributions
+        # return AccessDenied on every object. Scoped to this env's
+        # distributions via SourceArn.
         Sid    = "AllowCloudFrontDecryptFrontend"
         Effect = "Allow"
         Principal = {
@@ -172,7 +174,11 @@ resource "aws_kms_key" "app" {
         Resource = "*"
         Condition = {
           ArnLike = {
-            "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:*"
+            "kms:EncryptionContext:aws:logs:arn" = [
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${local.name_prefix}-*",
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/apigateway/${local.name_prefix}-*",
+              "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/ses/mail-manager/${local.name_prefix}",
+            ]
           }
         }
       },
@@ -218,6 +224,7 @@ resource "aws_s3_bucket" "admin_frontend" {
 
 resource "aws_s3_bucket" "access_logs" {
   #checkov:skip=CKV_AWS_18:Access-log buckets are not access-logged to avoid recursive logging.
+  #checkov:skip=CKV_AWS_145:S3 server-access-log destinations require SSE-S3 rather than SSE-KMS.
   bucket_prefix = "${local.bucket_name_prefix}-access-logs-"
   force_destroy = false
 }
@@ -243,10 +250,61 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
 
   rule {
     apply_server_side_encryption_by_default {
-      kms_master_key_id = aws_kms_key.app.arn
-      sse_algorithm     = "aws:kms"
+      sse_algorithm = "AES256"
     }
   }
+}
+
+resource "aws_s3_bucket_policy" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AllowS3LogDelivery"
+        Effect    = "Allow"
+        Principal = { Service = "logging.s3.amazonaws.com" }
+        Action    = "s3:PutObject"
+        Resource = [
+          "${aws_s3_bucket.access_logs.arn}/frontend/*",
+          "${aws_s3_bucket.access_logs.arn}/admin-frontend/*",
+          "${aws_s3_bucket.access_logs.arn}/compliance-letters/*",
+          "${aws_s3_bucket.access_logs.arn}/analytics-lake/*",
+        ]
+        Condition = {
+          ArnLike = {
+            "aws:SourceArn" = [
+              aws_s3_bucket.frontend.arn,
+              aws_s3_bucket.admin_frontend.arn,
+              aws_s3_bucket.compliance_letters.arn,
+              aws_s3_bucket.analytics_lake.arn,
+            ]
+          }
+          StringEquals = {
+            "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.access_logs.arn,
+          "${aws_s3_bucket.access_logs.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "access_logs" {
@@ -302,6 +360,8 @@ resource "aws_s3_bucket_logging" "frontend" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "frontend/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "frontend" {
@@ -357,6 +417,8 @@ resource "aws_s3_bucket_logging" "admin_frontend" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "admin-frontend/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "admin_frontend" {
@@ -401,6 +463,9 @@ resource "aws_s3_bucket_public_access_block" "uploads" {
   restrict_public_buckets = true
 }
 
+# TLS-only for everyone, plus (when media cookies are enabled, media.tf) read
+# access for the frontend distribution's OAC limited to the check prefix, so
+# care-work and anything else in this bucket stays unreachable through the edge.
 data "aws_iam_policy_document" "uploads_tls_only" {
   statement {
     sid     = "DenyInsecureTransport"
@@ -420,6 +485,27 @@ data "aws_iam_policy_document" "uploads_tls_only" {
       test     = "Bool"
       variable = "aws:SecureTransport"
       values   = ["false"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.media_cookies_enabled ? [1] : []
+    content {
+      sid       = "AllowCloudFrontServiceGetCheckMedia"
+      effect    = "Allow"
+      actions   = ["s3:GetObject"]
+      resources = ["${aws_s3_bucket.uploads.arn}/checks/*"]
+
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+
+      condition {
+        test     = "StringEquals"
+        variable = "AWS:SourceArn"
+        values   = [aws_cloudfront_distribution.frontend.arn]
+      }
     }
   }
 }
@@ -813,6 +899,8 @@ resource "aws_s3_bucket_logging" "compliance_letters" {
 
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "compliance-letters/"
+
+  depends_on = [aws_s3_bucket_policy.access_logs]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "compliance_letters" {
@@ -861,10 +949,11 @@ resource "aws_dynamodb_table" "app" {
   # Single-table store (data-model doc). pk/sk carry every entity; sparse GSIs
   # index only the item types that set their keys, so each listing is a clean
   # query with no filtering.
-  name         = "${local.name_prefix}-app"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = "sk"
+  name                        = "${local.name_prefix}-app"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = true
 
   attribute {
     name = "pk"
@@ -876,7 +965,8 @@ resource "aws_dynamodb_table" "app" {
     type = "S"
   }
 
-  # GSI1 keys — set only on check headers (checks timeline).
+  # GSI1 keys — per-site timelines: check headers, assessments, tasks, task
+  # updates, complaints, and care-work logs, each in its own partition.
   attribute {
     name = "gsi1pk"
     type = "S"
@@ -898,25 +988,15 @@ resource "aws_dynamodb_table" "app" {
     type = "S"
   }
 
-  # GSI4 keys — set only on conditions (site/date/severity condition history).
+  # GSI3 keys — set only on each site's latest open compliance terms that have
+  # an end date (the scheduled expiry sweep).
   attribute {
-    name = "gsi4pk"
+    name = "gsi3pk"
     type = "S"
   }
 
   attribute {
-    name = "gsi4sk"
-    type = "S"
-  }
-
-  # GSI5 keys — set only on unresolved conditions.
-  attribute {
-    name = "gsi5pk"
-    type = "S"
-  }
-
-  attribute {
-    name = "gsi5sk"
+    name = "gsi3sk"
     type = "S"
   }
 
@@ -944,9 +1024,11 @@ resource "aws_dynamodb_table" "app" {
 
   # GSI1 — per-site timelines, one partition per entity type: checks
   # SITE#<siteId> / <startedAt ISO> (AP6, AP12); assessments
-  # SITE#<siteId>#ASSESSMENT (AP14); tasks SITE#<siteId>#TASK /
+  # SITE#<siteId>#ASSESSMENT (stamped, no reader yet); tasks SITE#<siteId>#TASK /
   # <createdAt>#<taskId> and task updates SITE#<siteId>#UPDATE /
-  # <occurredAt>#<updateId> (AP27, AP28 — the site manager reports).
+  # <occurredAt>#<updateId> (AP27, AP28 — the site manager reports);
+  # complaints SITE#<siteId>#COMPLAINTS / <createdAt>#<complaintId>; care-work
+  # logs SITE#<siteId>#CARE_WORK / <createdAt>#<workId>.
   global_secondary_index {
     name            = "GSI1"
     hash_key        = "gsi1pk"
@@ -955,8 +1037,6 @@ resource "aws_dynamodb_table" "app" {
   }
 
   # GSI2 — site worklist: SITE#<siteId>#TASK#<status> / <createdAt>#<kind>#<severity>#<taskId>. (AP10)
-  # GSI3 (cross-site escalation queue) is sparse and deferred to Phase 7 — it can
-  # be added to the live table later with no rebuild.
   global_secondary_index {
     name            = "GSI2"
     hash_key        = "gsi2pk"
@@ -964,21 +1044,17 @@ resource "aws_dynamodb_table" "app" {
     projection_type = "ALL"
   }
 
-  # GSI4 — site condition history by severity:
-  # SITE#<siteId>#CONDITION#SEV#<severity> / <reportedAt>#<assessmentId>#<conditionId>.
+  # GSI3 — cross-site sparse queues, one partition per entity type. Today it
+  # holds only each site's latest open compliance terms that have an end date:
+  # COMPLIANCE_TERMS#OPEN / <expiresOnExclusive>#<siteId>#<termsVersionId>,
+  # stamped at creation and removed when the version ends or is superseded, so
+  # the scheduled expiry sweep is one query bounded by today's date instead of
+  # a full-table scan. The deferred city escalation queue (ESCALATION#<status>)
+  # can share this index as another sparse partition with no rebuild.
   global_secondary_index {
-    name            = "GSI4"
-    hash_key        = "gsi4pk"
-    range_key       = "gsi4sk"
-    projection_type = "ALL"
-  }
-
-  # GSI5 — sparse unresolved-condition queue:
-  # SITE#<siteId>#CONDITION#UNRESOLVED / <reportedAt>#SEV#<severity>#<assessmentId>#<conditionId>.
-  global_secondary_index {
-    name            = "GSI5"
-    hash_key        = "gsi5pk"
-    range_key       = "gsi5sk"
+    name            = "GSI3"
+    hash_key        = "gsi3pk"
+    range_key       = "gsi3sk"
     projection_type = "ALL"
   }
 
@@ -1043,6 +1119,10 @@ resource "aws_cognito_user_pool" "users" {
   }
 
   auto_verified_attributes = ["email"]
+
+  user_attribute_update_settings {
+    attributes_require_verification_before_update = ["email"]
+  }
 
   dynamic "lambda_config" {
     for_each = var.enable_cognito_custom_email_sender ? [1] : []
@@ -1118,27 +1198,16 @@ resource "aws_cognito_user_pool" "users" {
   tags       = var.tags
 }
 
-resource "aws_cognito_user_pool_client" "web" {
-  name         = "${local.name_prefix}-web"
-  user_pool_id = aws_cognito_user_pool.users.id
-
-  explicit_auth_flows = [
-    "ALLOW_REFRESH_TOKEN_AUTH",
-    "ALLOW_USER_SRP_AUTH"
-  ]
-
-  prevent_user_existence_errors = "ENABLED"
-}
-
 resource "aws_cognito_user_pool_client" "admin" {
-  # Persist login for one week while keeping API credentials short-lived.
-  access_token_validity   = 1
-  id_token_validity       = 1
+  # Persist login for one week while keeping stateless JWTs short-lived (15 min)
+  # so role demotions and suspensions take effect quickly.
+  access_token_validity   = 15
+  id_token_validity       = 15
   refresh_token_validity  = 7
   enable_token_revocation = true
   token_validity_units {
-    access_token  = "hours"
-    id_token      = "hours"
+    access_token  = "minutes"
+    id_token      = "minutes"
     refresh_token = "days"
   }
 
@@ -1151,6 +1220,10 @@ resource "aws_cognito_user_pool_client" "admin" {
   ]
 
   prevent_user_existence_errors = "ENABLED"
+
+  # Prevent signed-in users from changing their own email or custom attributes
+  # via Cognito user tokens; profile updates run server-side via Admin APIs.
+  write_attributes = ["given_name", "family_name", "name", "phone_number"]
 
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
@@ -1310,8 +1383,9 @@ resource "aws_cloudfront_response_headers_policy" "admin_security" {
 }
 
 resource "aws_wafv2_web_acl" "web" {
-  # Inspect the entire body accepted by the evaluation handler. AWS bills
-  # additional inspection for requests above the default 16 KiB window.
+  # Inspect the entire evaluation body and the first 64 KiB of CSV imports.
+  # Import handlers enforce the decoded 1 MiB limit; WAF cannot inspect it all.
+  # AWS bills additional inspection above the default 16 KiB window.
   association_config {
     request_body {
       cloudfront {
@@ -1323,6 +1397,18 @@ resource "aws_wafv2_web_acl" "web" {
   custom_response_body {
     key          = "code-attempts-limited"
     content      = jsonencode({ error = "code_attempts_limited" })
+    content_type = "APPLICATION_JSON"
+  }
+
+  custom_response_body {
+    key          = "rate-limited"
+    content      = jsonencode({ error = "rate_limited" })
+    content_type = "APPLICATION_JSON"
+  }
+
+  custom_response_body {
+    key          = "request-too-large"
+    content      = jsonencode({ error = "request_too_large" })
     content_type = "APPLICATION_JSON"
   }
 
@@ -1344,10 +1430,15 @@ resource "aws_wafv2_web_acl" "web" {
     action {
       block {
         custom_response {
-          response_code = 429
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
           response_header {
             name  = "Retry-After"
             value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
           }
         }
       }
@@ -1397,9 +1488,15 @@ resource "aws_wafv2_web_acl" "web" {
         vendor_name = "AWS"
 
         # Keep detection/labels, then restore blocking outside the exact
-        # evaluation route below. All other managed rules still enforce.
+        # evaluation, CSV preview and Insights routes below. Other rules still enforce.
         rule_action_override {
           name = "SizeRestrictions_BODY"
+          action_to_use {
+            count {}
+          }
+        }
+        rule_action_override {
+          name = "SizeRestrictions_QUERYSTRING"
           action_to_use {
             count {}
           }
@@ -1414,14 +1511,23 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # AI assessments can exceed 8 KiB. The handler enforces a decoded 64 KiB
-  # limit and returns JSON errors; do not exempt any other method or route.
+  # Only these exact POST routes may pass 8 KiB; their handlers set their own limits.
+  # Dashboards and log queries use this rule's name and metric.
   rule {
     name     = "BodySizeRestrictionsOutsideAssessmentEvaluation"
     priority = 10
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 413
+          custom_response_body_key = "request-too-large"
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
@@ -1466,12 +1572,215 @@ resource "aws_wafv2_web_acl" "web" {
             }
           }
         }
+        statement {
+          not_statement {
+            statement {
+              and_statement {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "/admin/v1/site-imports/preview"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "POST"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        statement {
+          not_statement {
+            statement {
+              and_statement {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "/admin/v1/reports/insights"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "POST"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        statement {
+          not_statement {
+            statement {
+              and_statement {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "/admin/v1/reporting/trends"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "POST"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
 
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name_prefix}-body-size-outside-evaluation"
+      sampled_requests_enabled   = false
+    }
+  }
+
+  # 100 Site IDs can pass 2 KB; requests.js caps every param these GET routes read.
+  rule {
+    name     = "QueryStringSizeRestrictionsOutsideInsightsReads"
+    priority = 11
+
+    action {
+      block {
+        custom_response {
+          response_code            = 413
+          custom_response_body_key = "request-too-large"
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
+    }
+
+    statement {
+      and_statement {
+        statement {
+          label_match_statement {
+            scope = "LABEL"
+            key   = "awswaf:managed:aws:core-rule-set:SizeRestrictions_QueryString"
+          }
+        }
+        # Plain reporting GETs only, since % or .. in the path could disguise another route.
+        statement {
+          or_statement {
+            statement {
+              not_statement {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "STARTS_WITH"
+                    search_string         = "/admin/v1/reporting/"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+            statement {
+              not_statement {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "EXACTLY"
+                    search_string         = "GET"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+            statement {
+              byte_match_statement {
+                positional_constraint = "CONTAINS"
+                search_string         = "%"
+                field_to_match {
+                  uri_path {}
+                }
+                text_transformation {
+                  priority = 0
+                  type     = "NONE"
+                }
+              }
+            }
+            statement {
+              byte_match_statement {
+                positional_constraint = "CONTAINS"
+                search_string         = ".."
+                field_to_match {
+                  uri_path {}
+                }
+                text_transformation {
+                  priority = 0
+                  type     = "NONE"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${local.name_prefix}-query-size-outside-insights"
       sampled_requests_enabled   = false
     }
   }
@@ -1498,18 +1807,35 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
+  # General viewer-IP budget covers static assets and API requests for up to
+  # 100 people sharing a public IP, including pending-result polling headroom.
+  # Endpoint budgets and application guards remain separate controls.
   rule {
     name     = "RateLimit"
     priority = 3
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
       rate_based_statement {
-        aggregate_key_type = "IP"
-        limit              = 2000
+        aggregate_key_type    = "IP"
+        limit                 = 30000
+        evaluation_window_sec = 300
       }
     }
 
@@ -1520,24 +1846,35 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # Per-path rate limits for the public, unauthenticated intakes (client-error
-  # reports + user feedback). API Gateway v2 has stage-level throttle only, so
-  # WAF rate-based rules with path scope-downs are the route-level guards the
-  # error-tracking and feedback plans call for — only these endpoints are
-  # bounded. Errors are rare + client-side deduped (100/5min/IP); honest
-  # feedback submissions are one-per-visit (20/5min/IP).
+  # Viewer-IP intake budgets allow shared-network bursts: 1,000 error reports
+  # and 100 feedback submissions per five minutes. The browser still deduplicates
+  # errors and caps itself at five reports per minute. These rules complement
+  # the general traffic budget, which may block first.
   rule {
     name     = "ClientErrorsRateLimit"
     priority = 4
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 100
+        limit              = 1000
 
         scope_down_statement {
           byte_match_statement {
@@ -1548,6 +1885,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1567,13 +1912,26 @@ resource "aws_wafv2_web_acl" "web" {
     priority = 5
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 20
+        limit              = 100
 
         scope_down_statement {
           byte_match_statement {
@@ -1584,6 +1942,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1598,25 +1964,35 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # Device-auth bootstrap routes (ADR 0010): /v1/devices (register) and
-  # /v1/devices/token:refresh. Anonymous + keyed only by the 6-char site code,
-  # so WAF is the brute-force guard. Generous by design — several hundred
-  # clients across many sites/IPs: registration is once-per-device and refresh
-  # ~once per 30 days per device (plus rare 401 retries), so honest traffic is
-  # single digits per IP per 5 min. 300/5min/IP leaves >30x headroom while
-  # capping code-guessing at ~900k tries/5min (vs 1M codespace, unusable).
+  # Registration and refresh share 1,000 requests/viewer IP/five minutes.
+  # Registration also spends the application short-code budget, including when
+  # called directly at Gateway. Refresh uses a high-entropy token and stays
+  # outside that short-code budget; preserve its session-recovery protections.
   rule {
     name     = "DeviceAuthRateLimit"
     priority = 6
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 300
+        limit              = 1000
 
         scope_down_statement {
           byte_match_statement {
@@ -1627,6 +2003,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1641,8 +2025,9 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # Share a viewer-IP budget across short-code lookup and enrollment. The
-  # application also caps attempts globally to cover distributed/direct-origin traffic.
+  # Share a viewer-IP budget across registration, lookup and all enrollment redemptions
+  # (including long-token links). Application budgets cover short-code lookup,
+  # redemption and device registration, including direct-origin requests.
   rule {
     name     = "EnrollmentCodeRateLimit"
     priority = 9
@@ -1655,15 +2040,40 @@ resource "aws_wafv2_web_acl" "web" {
             name  = "Retry-After"
             value = "300"
           }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
         }
       }
     }
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 60
+        limit              = 100
         scope_down_statement {
           or_statement {
+            statement {
+              byte_match_statement {
+                positional_constraint = "EXACTLY"
+                search_string         = "/v1/devices"
+                field_to_match {
+                  uri_path {}
+                }
+                text_transformation {
+                  priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
+                  type     = "LOWERCASE"
+                }
+              }
+            }
             statement {
               byte_match_statement {
                 positional_constraint = "EXACTLY"
@@ -1673,6 +2083,14 @@ resource "aws_wafv2_web_acl" "web" {
                 }
                 text_transformation {
                   priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
                   type     = "LOWERCASE"
                 }
               }
@@ -1686,6 +2104,14 @@ resource "aws_wafv2_web_acl" "web" {
                 }
                 text_transformation {
                   priority = 0
+                  type     = "URL_DECODE"
+                }
+                text_transformation {
+                  priority = 1
+                  type     = "NORMALIZE_PATH"
+                }
+                text_transformation {
+                  priority = 2
                   type     = "LOWERCASE"
                 }
               }
@@ -1710,13 +2136,26 @@ resource "aws_wafv2_web_acl" "web" {
     priority = 7
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 20
+        limit              = 100
 
         scope_down_statement {
           byte_match_statement {
@@ -1727,6 +2166,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1741,16 +2188,31 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # Client analytics intake (POST /v1/client-events). Honest traffic is one
-  # $pageview per route change plus a few app events per check, so even a
-  # field team behind one NAT stays far below 1000/5min/IP; the cap bounds a
-  # misbehaving client or a flood of forged events.
+  # Client analytics intake (POST /v1/client-events): 1,000 requests per
+  # viewer IP/five minutes. The client batches events, so a perimeter check is
+  # 15 to 20 requests and a venue network of forty people doing a check each
+  # stays well under this; a request can carry up to 25 events, which is why
+  # the budget is tighter than it was for one event per request.
+  # The general traffic budget may block first; rejected beacons are not retried.
   rule {
     name     = "ClientEventsRateLimit"
     priority = 8
 
     action {
-      block {}
+      block {
+        custom_response {
+          response_code            = 429
+          custom_response_body_key = "rate-limited"
+          response_header {
+            name  = "Retry-After"
+            value = "300"
+          }
+          response_header {
+            name  = "Cache-Control"
+            value = "no-store"
+          }
+        }
+      }
     }
 
     statement {
@@ -1767,6 +2229,14 @@ resource "aws_wafv2_web_acl" "web" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
+              type     = "NORMALIZE_PATH"
+            }
+            text_transformation {
+              priority = 2
               type     = "LOWERCASE"
             }
           }
@@ -1777,6 +2247,28 @@ resource "aws_wafv2_web_acl" "web" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name_prefix}-client-events-rate"
+      sampled_requests_enabled   = false
+    }
+  }
+
+  rule {
+    name     = "AWSManagedRulesAmazonIpReputationList"
+    priority = 12
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        name        = "AWSManagedRulesAmazonIpReputationList"
+        vendor_name = "AWS"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${local.name_prefix}-ip-reputation"
       sampled_requests_enabled   = false
     }
   }

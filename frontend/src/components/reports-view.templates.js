@@ -1,3 +1,4 @@
+import { loadError } from "./load-error.js";
 import { artifactPhoto } from "./artifact-photo.templates.js";
 /*
   Presentational templates for <reports-view> and <reports-day-view>, the
@@ -9,12 +10,7 @@ import { artifactPhoto } from "./artifact-photo.templates.js";
 import { t } from "../i18n/i18n.js";
 import { formatMonthDay, formatTime } from "../i18n/dates.js";
 import { html, escapeHtml, escapeAttr } from "../lib/html.js";
-import {
-  attributionDialog,
-  languageDialog,
-  logoutDialog,
-  settingsMenu,
-} from "./today-view.templates.js";
+
 import { taskAnalysisCard } from "./analysis-results.templates.js";
 import {
   issueTrend,
@@ -62,56 +58,37 @@ export const TYPE_ROWS = 5;
  *   heading: string,
  *   body: string,
  *   tab: string,
- *   settingsMenuOpen?: boolean,
- *   logoutError?: string,
- *   logoutPending?: boolean,
  * }} vm
  *   `body` is already-rendered markup for the active tab.
  */
-export function reportsShell({
-  heading,
-  body,
-  tab,
-  settingsMenuOpen = false,
-  logoutError = "",
-  logoutPending = false,
-}) {
-  return html`
-    <div class="home reports">
-      <section class="home-region home-region--header">
-        <div class="home-top-actions reports__top">
-          <a
-            class="reports-back"
-            id="reports-home"
-            href="/today"
-            aria-label="${escapeAttr(t("reports.backHome"))}"
-          >
-            <wa-icon name="chevron-left" aria-hidden="true"></wa-icon>
-          </a>
-          ${settingsMenu({ open: settingsMenuOpen, adminAccess: true })}
-          <feedback-dialog
-            class="feedback-dialog"
-            hide-trigger
-          ></feedback-dialog>
-        </div>
-        <div class="screen screen--today-hero reports__head">
-          <site-switcher></site-switcher>
-          <h1 class="reports__title" tabindex="-1" data-screen-focus>
-            ${escapeHtml(heading)}
-          </h1>
-          ${reportTabs({ activeId: tab })}
-        </div>
-      </section>
-      <section
-        class="home-region home-region--results reports__body"
-        aria-live="polite"
-      >
-        ${body}
-      </section>
-      ${attributionDialog()} ${languageDialog()}
-      ${logoutDialog({ error: logoutError, pending: logoutPending })}
-    </div>
-  `;
+export function reportsShell({ heading, body, tab }) {
+  return html` <div class="home reports">
+    <section class="home-region home-region--header">
+      <div class="home-top-actions reports__top">
+        <button
+          class="btn-circle-close"
+          id="reports-back"
+          type="button"
+          aria-label="${escapeAttr(t("common.back"))}"
+        >
+          <wa-icon name="chevron-left" aria-hidden="true"></wa-icon>
+        </button>
+      </div>
+      <div class="screen screen--today-hero reports__head">
+        <site-switcher></site-switcher>
+        <h1 class="reports__title" tabindex="-1" data-screen-focus>
+          ${escapeHtml(heading)}
+        </h1>
+        ${reportTabs({ activeId: tab })}
+      </div>
+    </section>
+    <section
+      class="home-region home-region--results reports__body"
+      aria-live="polite"
+    >
+      ${body}
+    </section>
+  </div>`;
 }
 
 /**
@@ -203,16 +180,7 @@ export function loadingBlock() {
 }
 
 export function errorBlock() {
-  return html`<div class="reports__status" role="alert">
-    <p>${escapeHtml(t("reports.loadError"))}</p>
-    <button
-      class="btn-outline btn-outline--sm"
-      id="reports-retry"
-      type="button"
-    >
-      ${escapeHtml(t("common.retry"))}
-    </button>
-  </div>`;
+  return loadError(t("reports.loadError"), { retryId: "reports-retry" });
 }
 
 /* ---- Checks tab ---- */
@@ -226,10 +194,7 @@ export function errorBlock() {
  */
 export function checksTab({ report, filters, shown }) {
   const { period, days } = report;
-  const recorded = days.reduce(
-    (sum, day) => sum + day.completed + (day.reports || 0),
-    0,
-  );
+  const recorded = days.reduce((sum, day) => sum + day.completed, 0);
   const issues = (report.tasks || []).filter(isIssue);
   const resolved = issues.filter((task) => resolvedInPeriod(task, period));
   const href = issuesTabHref(period);
@@ -275,7 +240,7 @@ export function checksTab({ report, filters, shown }) {
  * @returns {"complete" | "partial" | "missed" | "exempt"}
  */
 export function checkCountBand(day) {
-  const count = day.completed + (day.reports || 0);
+  const count = day.completed;
   if (count >= 3) return "complete";
   if (count > 0) return "partial";
   return day.operating === false ? "exempt" : "missed";
@@ -292,7 +257,7 @@ export function weekChart(days, today = "") {
       .filter(
         (day) => day.date >= week.start && day.date < addDays(week.start, 7),
       )
-      .reduce((sum, day) => sum + day.completed + (day.reports || 0), 0),
+      .reduce((sum, day) => sum + day.completed, 0),
   }));
   const currentWeek = weeks.find(
     (week) => today >= week.start && today < addDays(week.start, 7),
@@ -488,7 +453,7 @@ export function calendarGrid(days) {
 
 /** @param {DaySummary} day */
 function dayCell(day) {
-  const count = day.completed + (day.reports || 0);
+  const count = day.completed;
   const band = checkCountBand(day);
   const label = `${formatMonthDay(dayInstant(day.date))}: ${count ? t("reports.checks.recorded", { count }) : t(`reports.counts.${band}`)}`;
   return html`<li
@@ -537,7 +502,7 @@ export function statusPill(status) {
  */
 export function recordsList({ days, today, period, shown }) {
   const records = days
-    .filter((day) => day.checkIds.length > 0)
+    .filter((day) => day.completed > 0 && day.checkIds.length > 0)
     .slice()
     .reverse();
   const visible = records.slice(0, shown);

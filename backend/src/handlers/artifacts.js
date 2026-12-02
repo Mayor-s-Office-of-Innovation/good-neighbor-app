@@ -1,24 +1,45 @@
+import {
+  evidenceDeletionKey,
+  evidencePublicationGuards,
+  retractEvidenceTasks,
+} from "../analysis/guidance/evidence-deletion.js";
+import { restartAnalysis } from "../analysis/artifact-recovery.js";
 import { randomUUID } from "node:crypto";
 import {
-  DeleteCommand,
   GetCommand,
-  PutCommand,
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { ddb } from "../db.js";
-import { headObject, presignGet, presignPut, setObjectTags } from "../s3.js";
+import {
+  deleteObject,
+  headObject,
+  presignGet,
+  presignPut,
+  setObjectTags,
+} from "../s3.js";
+import { thumbnailKeyFor } from "../media/thumbnail.js";
 import { getConfig } from "../config.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
+import { artifactTaskLocationUpdates } from "../analysis/guidance/guidance-store.js";
+import { queryAllItems } from "../lib/query-all-items.js";
+import { emitMetrics } from "../lib/metrics.js";
 import {
+  analysisKey,
   artifactKey,
   checkArtifactPrefix,
   checkHeaderKey,
   sitePk,
   taskUpdateMediaPointerKey,
 } from "./keys.js";
+
+import {
+  reserveUpload,
+  reservationStatus,
+  uploadUrlLifetime,
+} from "./upload-reservations.js";
 
 const sqs = new SQSClient({});
 
@@ -47,8 +68,8 @@ const MIN_ARTIFACT_TEXT_LENGTH = 5;
 const MAX_OBJECT_BYTES = 10 * 1024 * 1024;
 const MAX_CHECK_ARTIFACTS = 20;
 const MAX_CHECK_BYTES = 50 * 1024 * 1024;
-export const MAX_DEVICE_DAILY_BYTES = 100 * 1024 * 1024;
-export const MAX_DEVICE_DAILY_ARTIFACTS = 50;
+export const MAX_DEVICE_DAILY_BYTES = 512 * 1024 * 1024;
+export const MAX_DEVICE_DAILY_ARTIFACTS = 200;
 
 /**
  * S3 layout for a check's media. Server-owned and tenant-prefixed, so a
@@ -114,14 +135,19 @@ export const presignUpload = async (event) => {
   } catch {
     return rejectUpload("Invalid JSON body", "invalid_json");
   }
-  const { contentType, contentLength } =
-    /** @type {{ contentType?: unknown, contentLength?: unknown }} */ (
+  const { contentType, contentLength, uploadRequestId } =
+    /** @type {{ contentType?: unknown, contentLength?: unknown, uploadRequestId?: string }} */ (
       body ?? {}
     );
 
+  // Task documentation also accepts HEIC/HEIF. Analysis registration below
+  // deliberately retains the narrower analyzer-supported content types.
   if (
     typeof contentType !== "string" ||
-    !ALLOWED_CONTENT_TYPES.has(contentType)
+    !(
+      ALLOWED_CONTENT_TYPES.has(contentType) ||
+      ["image/heic", "image/heif"].includes(contentType)
+    )
   ) {
     return rejectUpload(
       "Unsupported or missing contentType",
@@ -142,78 +168,100 @@ export const presignUpload = async (event) => {
     return rejectUpload("invalid_content_length", reason, contentLength);
   }
 
-  const artifactId = randomUUID();
-  const key = mediaKey(siteId, checkId, artifactId);
+  /** @type {string} */
+  let artifactId = randomUUID();
+  let key = mediaKey(siteId, checkId, artifactId);
   const now = new Date();
   const day = now.toISOString().slice(0, 10);
   const expiresAt = Math.floor(now.getTime() / 1000) + 24 * 60 * 60;
   const bytes = Number(contentLength);
   const tableName = getConfig().dynamoTable;
+  let uploadExpiresIn = UPLOAD_PRESIGN_EXPIRY_SECONDS;
   try {
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            ConditionCheck: {
-              TableName: tableName,
-              Key: checkHeaderKey(siteId, checkId),
-              ConditionExpression:
-                "attribute_exists(pk) AND #status IN (:inProgress, :completed)",
-              ExpressionAttributeNames: { "#status": "status" },
-              ExpressionAttributeValues: {
-                ":inProgress": "in_progress",
-                ":completed": "completed",
-              },
-            },
+    const writes = [
+      {
+        ConditionCheck: {
+          TableName: tableName,
+          Key: checkHeaderKey(siteId, checkId),
+          ConditionExpression:
+            "attribute_exists(pk) AND #status IN (:inProgress, :completed)",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":inProgress": "in_progress",
+            ":completed": "completed",
           },
-          quotaUpdate({
-            tableName,
-            key: {
-              pk: sitePk(siteId),
-              sk: `MEDIA_QUOTA#${day}#CHECK#${checkId}`,
-            },
-            bytes,
-            maxBytes: MAX_CHECK_BYTES,
-            countField: "reservedCount",
-            maxCount: MAX_CHECK_ARTIFACTS,
-            expiresAt,
-          }),
-          quotaUpdate({
-            tableName,
-            key: {
-              pk: sitePk(siteId),
-              sk: `MEDIA_QUOTA#${day}#DEVICE#${deriveActorId(event)}`,
-            },
-            bytes,
-            maxBytes: MAX_DEVICE_DAILY_BYTES,
-            countField: "reservedCount",
-            maxCount: MAX_DEVICE_DAILY_ARTIFACTS,
-            expiresAt,
-          }),
-          {
-            Put: {
-              TableName: tableName,
-              Item: {
-                pk: sitePk(siteId),
-                sk: `UPLOAD_RESERVATION#${checkId}#${artifactId}`,
-                type: "uploadReservation",
-                siteId,
-                checkId,
-                artifactId,
-                s3Key: key,
-                contentType,
-                contentLength: bytes,
-                status: "pending",
-                createdAt: now.toISOString(),
-                expiresAt,
-              },
-              ConditionExpression: "attribute_not_exists(pk)",
-            },
-          },
-        ],
+        },
+      },
+      quotaUpdate({
+        tableName,
+        key: {
+          pk: sitePk(siteId),
+          sk: `MEDIA_QUOTA#${day}#CHECK#${checkId}`,
+        },
+        bytes,
+        maxBytes: MAX_CHECK_BYTES,
+        countField: "reservedCount",
+        maxCount: MAX_CHECK_ARTIFACTS,
+        expiresAt,
       }),
-    );
+      quotaUpdate({
+        tableName,
+        key: {
+          pk: sitePk(siteId),
+          sk: `MEDIA_QUOTA#${day}#DEVICE#${deriveActorId(event)}`,
+        },
+        bytes,
+        maxBytes: MAX_DEVICE_DAILY_BYTES,
+        countField: "reservedCount",
+        maxCount: MAX_DEVICE_DAILY_ARTIFACTS,
+        expiresAt,
+      }),
+      {
+        Put: {
+          TableName: tableName,
+          Item: {
+            pk: sitePk(siteId),
+            sk: `UPLOAD_RESERVATION#${checkId}#${artifactId}`,
+            type: "uploadReservation",
+            siteId,
+            checkId,
+            artifactId,
+            s3Key: key,
+            contentType,
+            contentLength: bytes,
+            status: "pending",
+            createdAt: now.toISOString(),
+            expiresAt,
+          },
+          ConditionExpression: "attribute_not_exists(pk)",
+        },
+      },
+    ];
+    const reservation = await reserveUpload({
+      requestId: uploadRequestId,
+      tableName,
+      reservation: {
+        pk: sitePk(siteId),
+        kind: "check",
+        parentId: checkId,
+        createdBy: deriveActorId(event),
+        artifactId,
+        s3Key: key,
+        contentType,
+        contentLength: bytes,
+        createdAt: now.toISOString(),
+      },
+      writes,
+      parentGuard: writes[0],
+    });
+    ({ artifactId, s3Key: key } = reservation);
+    uploadExpiresIn = uploadUrlLifetime(reservation);
   } catch (error) {
+    const status = reservationStatus(error);
+    if (status)
+      return jsonResponse(status, {
+        error: /** @type {{code: string}} */ (error).code,
+      });
     if (
       error instanceof Error &&
       [
@@ -225,12 +273,15 @@ export const presignUpload = async (event) => {
         /** @type {{ CancellationReasons?: Array<{ Code?: string }> }} */ (
           error
         ).CancellationReasons;
+      const quotaFailed = [1, 2].some(
+        (index) => reasons?.[index]?.Code === "ConditionalCheckFailed",
+      );
       console.warn(
         JSON.stringify({
-          // Retain the existing metric marker and public response. The marker
-          // alone does not prove a quota was exhausted: cancellations can also
-          // be conflicts. Log codes by transaction position, never Item/Message.
-          marker: "MediaQuotaExceeded",
+          // Log codes by transaction position, never Item/Message.
+          marker: quotaFailed
+            ? "MediaQuotaExceeded"
+            : "MediaReservationConflict",
           siteId,
           checkId,
           errorName: error.name,
@@ -248,7 +299,9 @@ export const presignUpload = async (event) => {
             : null,
         }),
       );
-      return jsonResponse(429, { error: "media_quota_exceeded" });
+      return quotaFailed
+        ? jsonResponse(429, { error: "media_quota_exceeded" })
+        : jsonResponse(409, { error: "upload_reservation_conflict" });
     }
     throw error;
   }
@@ -258,7 +311,7 @@ export const presignUpload = async (event) => {
     contentType,
     contentLength: bytes,
     tagging: "state=pending",
-    expiresIn: UPLOAD_PRESIGN_EXPIRY_SECONDS,
+    expiresIn: uploadExpiresIn,
   });
 
   return jsonResponse(200, {
@@ -274,7 +327,7 @@ export const presignUpload = async (event) => {
       "if-none-match": "*",
     },
     uploadUrl,
-    expiresIn: UPLOAD_PRESIGN_EXPIRY_SECONDS,
+    expiresIn: uploadExpiresIn,
   });
 };
 
@@ -296,7 +349,7 @@ export const presignUpload = async (event) => {
  * is a client-guaranteed invariant rather than one re-proven on every photo.
  *
  * Body: `artifactId` (required); one of `s3Key` (from presign) or `text`;
- * optional `contentType`, `capturedAt`, `latitude` + `longitude`. Legacy
+ * optional `contentType`, `capturedAt`, `latitude` + `longitude` (+ `accuracyMeters`). Legacy
  * `placeId` / `placeName` fields from pre-Phase-2 clients are ignored.
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
  */
@@ -321,10 +374,13 @@ export const registerArtifact = async (event) => {
     capturedAt,
     latitude,
     longitude,
+    accuracyMeters,
     text,
     language,
+    retryRequestId,
+    expectedGeneration,
   } =
-    /** @type {{ artifactId?: unknown, s3Key?: unknown, contentType?: unknown, contentLength?: unknown, capturedAt?: unknown, latitude?: unknown, longitude?: unknown, text?: unknown, language?: unknown }} */ (
+    /** @type {{ artifactId?: unknown, s3Key?: unknown, contentType?: unknown, contentLength?: unknown, capturedAt?: unknown, latitude?: unknown, longitude?: unknown, accuracyMeters?: unknown, text?: unknown, language?: unknown, retryRequestId?: unknown, expectedGeneration?: unknown }} */ (
       body ?? {}
     );
 
@@ -363,6 +419,12 @@ export const registerArtifact = async (event) => {
   if ((hasLatitude || hasLongitude) && !hasCoordinates) {
     return jsonResponse(400, { error: "invalid_location" });
   }
+  // Picks the 311 point among fixes; drop a bad value rather than fail the photo.
+  const hasAccuracy =
+    hasCoordinates &&
+    typeof accuracyMeters === "number" &&
+    Number.isFinite(accuracyMeters) &&
+    accuracyMeters >= 0;
   // No-graft: the key the client hands back must live under this site + check.
   if (hasS3Key && s3Key !== mediaKey(siteId, checkId, artifactId)) {
     return jsonResponse(400, { error: "s3Key does not belong to this check" });
@@ -426,7 +488,10 @@ export const registerArtifact = async (event) => {
     ...(hasS3Key ? { s3Key } : {}),
     capturedAt: capturedAtValue,
     receivedAt: now,
+    analysisGeneration: artifactId,
+    analysisStatus: "queued",
     ...(hasCoordinates ? { latitude, longitude } : {}),
+    ...(hasAccuracy ? { accuracyMeters } : {}),
     ...(typeof contentType === "string" ? { contentType } : {}),
     ...(verifiedContentLength ? { contentLength: verifiedContentLength } : {}),
     ...(hasText ? { text: normalizedText } : {}),
@@ -435,31 +500,144 @@ export const registerArtifact = async (event) => {
   let alreadyRegistered = false;
   try {
     await ddb.send(
-      new PutCommand({
-        TableName: dynamoTable,
-        Item: item,
-        // No duplicate: write only if this artifactId isn't already registered.
-        // Touches only this artifact's own item, so a submit's parallel
-        // registrations never contend (see the header note above).
-        ConditionExpression: "attribute_not_exists(sk)",
+      new TransactWriteCommand({
+        TransactItems: [
+          ...evidencePublicationGuards(dynamoTable, siteId, checkId, [
+            artifactId,
+          ]),
+          {
+            Put: {
+              TableName: dynamoTable,
+              Item: item,
+              ConditionExpression: "attribute_not_exists(sk)",
+            },
+          },
+        ],
       }),
     );
   } catch (err) {
-    if (
+    if (err instanceof Error && err.name === "TransactionCanceledException") {
+      const deleted = await ddb.send(
+        new GetCommand({
+          TableName: dynamoTable,
+          Key: evidenceDeletionKey(siteId, checkId, artifactId),
+          ConsistentRead: true,
+        }),
+      );
+      if (deleted.Item) return jsonResponse(409, { error: "evidence_deleted" });
+      if (
+        /** @type {any} */ (err).CancellationReasons?.[1]?.Code !==
+        "ConditionalCheckFailed"
+      )
+        throw err;
+      alreadyRegistered = true;
+    } else if (
       err instanceof Error &&
       err.name === "ConditionalCheckFailedException"
     ) {
-      // The ART item already exists — but the Put and the SQS send below are not
-      // atomic, so a PRIOR attempt may have persisted the item then failed before
-      // enqueuing (or its 202 was lost and the client retried). We can't tell
-      // "already queued" from "persisted but never queued", so we fall through and
-      // (re)enqueue anyway rather than returning here. The worker's ANALYSIS# write
-      // is conditional/idempotent, so a duplicate analyze message is harmless —
-      // and NOT re-enqueuing would strand an artifact that exists-but-was-never-
-      // queued, hanging the client's waitForAnalyses poll until it times out.
+      // Reconcile the stored lifecycle below. Queued registrations may replay
+      // a lost send; running/terminal generations are never blindly restarted.
       alreadyRegistered = true;
     } else {
       throw err;
+    }
+  }
+
+  /** @type {Record<string, any>} */
+  let queuedItem = item;
+  if (alreadyRegistered) {
+    const { Item: stored } = await ddb.send(
+      new GetCommand({
+        TableName: dynamoTable,
+        Key: artifactKey(siteId, checkId, artifactId),
+        ConsistentRead: true,
+      }),
+    );
+    if (!stored) return jsonResponse(409, { error: "artifact_unavailable" });
+    queuedItem = stored;
+    if (retryRequestId !== undefined) {
+      if (
+        typeof retryRequestId !== "string" ||
+        retryRequestId.length > 128 ||
+        !retryRequestId ||
+        typeof expectedGeneration !== "string" ||
+        retryRequestId === expectedGeneration
+      )
+        return jsonResponse(400, { error: "invalid_analysis_restart" });
+      // Old queued messages acquire the recovery protocol only after a durable
+      // exhaustion marker, never merely because an observation timed out.
+      if (!stored.analysisGeneration && expectedGeneration === artifactId) {
+        const { Item: failure } = await ddb.send(
+          new GetCommand({
+            TableName: dynamoTable,
+            Key: analysisKey(siteId, checkId, artifactId),
+            ConsistentRead: true,
+          }),
+        );
+        if (failure?.status !== "failed" || failure?.retryable !== true)
+          return jsonResponse(409, { error: "analysis_restart_unavailable" });
+        try {
+          await ddb.send(
+            new TransactWriteCommand({
+              TransactItems: [
+                {
+                  ConditionCheck: {
+                    TableName: dynamoTable,
+                    Key: analysisKey(siteId, checkId, artifactId),
+                    ConditionExpression:
+                      "#status = :failed AND retryable = :yes",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":failed": "failed",
+                      ":yes": true,
+                    },
+                  },
+                },
+                {
+                  Update: {
+                    TableName: dynamoTable,
+                    Key: artifactKey(siteId, checkId, artifactId),
+                    UpdateExpression:
+                      "SET analysisGeneration = :generation, analysisStatus = :exhausted",
+                    ConditionExpression:
+                      "attribute_not_exists(analysisGeneration)",
+                    ExpressionAttributeValues: {
+                      ":generation": artifactId,
+                      ":exhausted": "exhausted",
+                    },
+                  },
+                },
+              ],
+            }),
+          );
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.name !== "TransactionCanceledException"
+          )
+            throw error;
+        }
+      }
+      if (
+        !(await restartAnalysis(
+          dynamoTable,
+          artifactKey(siteId, checkId, artifactId),
+          retryRequestId,
+          expectedGeneration,
+        ))
+      )
+        return jsonResponse(409, { error: "analysis_restart_unavailable" });
+      queuedItem = {
+        ...stored,
+        analysisGeneration: retryRequestId,
+        analysisStatus: "queued",
+      };
+    } else if (stored.analysisStatus && stored.analysisStatus !== "queued") {
+      return jsonResponse(200, {
+        artifactId,
+        status: stored.analysisStatus,
+        analysisGeneration: stored.analysisGeneration,
+      });
     }
   }
 
@@ -473,9 +651,9 @@ export const registerArtifact = async (event) => {
     });
   }
 
-  // Media bytes NEVER travel through the queue — only the S3 key the worker
-  // will fetch, downscale, and forward to the analyzer. Enqueued on BOTH the fresh
-  // and the already-registered path (see above) so analysis is always driven.
+  // Media bytes NEVER travel through the queue. Initial/queued registration
+  // and explicit exhausted restarts enqueue coordinates; worker leases suppress
+  // duplicate sends of the same generation.
   await sqs.send(
     new SendMessageCommand({
       QueueUrl: analysisQueueUrl || queueUrl,
@@ -483,10 +661,15 @@ export const registerArtifact = async (event) => {
         siteId,
         checkId,
         artifactId,
-        capturedAt: capturedAtValue,
-        ...(hasCoordinates ? { latitude, longitude } : {}),
-        ...(hasS3Key ? { s3Key } : {}),
-        ...(hasText ? { text: normalizedText } : {}),
+        capturedAt: queuedItem.capturedAt,
+        ...(queuedItem.analysisGeneration
+          ? { analysisGeneration: queuedItem.analysisGeneration }
+          : {}),
+        ...(Number.isFinite(queuedItem.latitude)
+          ? { latitude: queuedItem.latitude, longitude: queuedItem.longitude }
+          : {}),
+        ...(queuedItem.s3Key ? { s3Key: queuedItem.s3Key } : {}),
+        ...(queuedItem.text ? { text: queuedItem.text } : {}),
         ...(languageValue ? { language: languageValue } : {}),
       }),
     }),
@@ -494,9 +677,197 @@ export const registerArtifact = async (event) => {
 
   // Keep 409 on replay so the client still learns this was a duplicate; the
   // enqueue above means treating that 409 as success is now safe.
-  return alreadyRegistered
+  return alreadyRegistered && !retryRequestId
     ? jsonResponse(409, { error: "artifact already registered" })
     : jsonResponse(202, { artifactId, status: "queued" });
+};
+
+/**
+ * @param {Record<string, unknown> | undefined} item
+ * @returns {{ latitude: number, longitude: number, accuracyMeters?: number } | null}
+ */
+function storedLocation(item) {
+  const { latitude, longitude, accuracyMeters } = item ?? {};
+  if (typeof latitude !== "number" || typeof longitude !== "number")
+    return null;
+  // 0,0 is the placeholder for a photo without a fix.
+  if (latitude === 0 && longitude === 0) return null;
+  return {
+    latitude,
+    longitude,
+    ...(typeof accuracyMeters === "number" ? { accuracyMeters } : {}),
+  };
+}
+
+/**
+ * PATCH /v1/checks/{checkId}/artifacts/{artifactId}/location — a GPS reading
+ * that arrived after the photo was sent, so analysis never waits for it.
+ * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
+ */
+export const updateArtifactLocation = async (event) => {
+  const { dynamoTable } = getConfig();
+  const siteId = deriveSiteId(event);
+
+  const checkId = event.pathParameters?.checkId;
+  if (!checkId) return jsonResponse(400, { error: "Missing checkId" });
+  const artifactId = event.pathParameters?.artifactId;
+  if (!artifactId) return jsonResponse(400, { error: "Missing artifactId" });
+
+  let body;
+  try {
+    body = readJsonBody(event);
+  } catch {
+    return jsonResponse(400, { error: "Invalid JSON body" });
+  }
+  const { latitude, longitude, accuracyMeters } =
+    /** @type {{ latitude?: unknown, longitude?: unknown, accuracyMeters?: unknown }} */ (
+      body ?? {}
+    );
+  if (
+    typeof latitude !== "number" ||
+    typeof longitude !== "number" ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180 ||
+    (latitude === 0 && longitude === 0) ||
+    (accuracyMeters !== undefined &&
+      (typeof accuracyMeters !== "number" ||
+        !Number.isFinite(accuracyMeters) ||
+        accuracyMeters < 0))
+  ) {
+    return jsonResponse(400, { error: "invalid_location" });
+  }
+  const location = {
+    latitude,
+    longitude,
+    ...(accuracyMeters !== undefined ? { accuracyMeters } : {}),
+  };
+
+  const result = await queryAllItems({
+    TableName: dynamoTable,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: {
+      ":pk": sitePk(siteId),
+      ":prefix": checkArtifactPrefix(checkId),
+    },
+    // The PATCH can follow register by milliseconds; a stale read would 404.
+    ConsistentRead: true,
+  });
+  const artifact = result.Items.find((it) => it.artifactId === artifactId);
+  if (!artifact) return jsonResponse(404, { error: "Artifact not found" });
+
+  const hasAccuracy = location.accuracyMeters !== undefined;
+  const artifactItem = {
+    Update: {
+      TableName: dynamoTable,
+      Key: { pk: sitePk(siteId), sk: artifact.sk },
+      UpdateExpression: `SET latitude = :lat, longitude = :lng${
+        hasAccuracy ? ", accuracyMeters = :acc" : ""
+      }`,
+      ConditionExpression: hasAccuracy
+        ? "attribute_exists(sk) AND (attribute_not_exists(latitude) OR attribute_not_exists(accuracyMeters) OR accuracyMeters > :acc)"
+        : "attribute_exists(sk) AND attribute_not_exists(latitude)",
+      ExpressionAttributeValues: {
+        ":lat": location.latitude,
+        ":lng": location.longitude,
+        ...(hasAccuracy ? { ":acc": location.accuracyMeters } : {}),
+      },
+    },
+  };
+  /** @type {Map<string, "queued" | "submitted">} */
+  const filedTasks = new Map();
+  /** @param {{ taskId: string, state: "queued" | "submitted" }[]} tasks */
+  const onFiled = (tasks) =>
+    tasks.forEach(({ taskId, state }) => filedTasks.set(taskId, state));
+  let items = [
+    artifactItem,
+    ...(await artifactTaskLocationUpdates({
+      tableName: dynamoTable,
+      siteId,
+      checkId,
+      artifactId,
+      location,
+      onFiled,
+    })),
+  ];
+  let taskLocation = location;
+  let rereadTasks = true;
+  // A row that already has a better reading, or a task filed meanwhile, fails
+  // its check and cancels the batch; drop it and save the rest.
+  while (items.length > 0) {
+    try {
+      await ddb.send(new TransactWriteCommand({ TransactItems: items }));
+      break;
+    } catch (err) {
+      const reasons =
+        err instanceof Error && err.name === "TransactionCanceledException"
+          ? /** @type {{ CancellationReasons?: { Code?: string }[] }} */ (err)
+              .CancellationReasons
+          : undefined;
+      const failed = new Set(
+        (reasons ?? []).flatMap((reason, index) =>
+          reason?.Code === "ConditionalCheckFailed" ? [index] : [],
+        ),
+      );
+      if (failed.size === 0) throw err;
+      // The photo already has a better reading; give its tasks that one instead.
+      if (items[0] === artifactItem && failed.has(0)) {
+        const stored = await ddb.send(
+          new GetCommand({
+            TableName: dynamoTable,
+            Key: { pk: sitePk(siteId), sk: artifact.sk },
+            ConsistentRead: true,
+          }),
+        );
+        const better = storedLocation(stored.Item);
+        if (!better) {
+          items = [];
+          break;
+        }
+        taskLocation = better;
+        items = await artifactTaskLocationUpdates({
+          tableName: dynamoTable,
+          siteId,
+          checkId,
+          artifactId,
+          location: taskLocation,
+        });
+        continue;
+      }
+      // Another writer may have bumped a task's updatedAt; read the tasks once more.
+      if (rereadTasks) {
+        rereadTasks = false;
+        items = [
+          ...items.filter((item) => item === artifactItem),
+          ...(await artifactTaskLocationUpdates({
+            tableName: dynamoTable,
+            siteId,
+            checkId,
+            artifactId,
+            location: taskLocation,
+            ...(taskLocation === location ? { onFiled } : {}),
+          })),
+        ];
+        continue;
+      }
+      items = items.filter((_, index) => !failed.has(index));
+    }
+  }
+  const artifactUpdated = items.includes(artifactItem);
+  const tasksUpdated = items.length - (artifactUpdated ? 1 : 0);
+  if (artifactUpdated) {
+    // Counts late GPS fixes that miss a 311 ticket (#683). If it shows up, add
+    // code to update the ticket's location when a late fix arrives.
+    for (const [taskId, state] of filedTasks) {
+      emitMetrics({
+        marker: "LateLocationAfterFiling",
+        metrics: [{ name: "LateLocationAfterFiling", value: 1 }],
+        props: { siteId, checkId, artifactId, taskId, filing: state },
+      });
+    }
+  }
+  return jsonResponse(200, { artifactId, artifactUpdated, tasksUpdated });
 };
 
 /**
@@ -515,8 +886,8 @@ export const registerArtifact = async (event) => {
  * ART# row, so the orphaned analysis is naturally excluded from the fold, and
  * the coverage gate never blocks on it.
  *
- * Idempotent: deleting an unknown artifact (already deleted, never registered)
- * 404s. Completed checks are not editable — the scorecard is already folded.
+ * Idempotent: already deleted or unregistered evidence is tombstoned successfully. Completed checks only allow removal of permanently failed evidence, which
+ * contributed nothing to the folded scorecard.
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
  */
 export const deleteArtifact = async (event) => {
@@ -531,6 +902,7 @@ export const deleteArtifact = async (event) => {
   const headerResult = await ddb.send(
     new QueryCommand({
       TableName: dynamoTable,
+      ConsistentRead: true,
       KeyConditionExpression: "pk = :pk AND sk = :sk",
       ExpressionAttributeValues: {
         ":pk": sitePk(siteId),
@@ -542,13 +914,11 @@ export const deleteArtifact = async (event) => {
   );
   const header = (headerResult.Items ?? [])[0];
   if (!header) return jsonResponse(404, { error: "Check not found" });
-  if (header.status === "completed") {
-    return jsonResponse(409, { error: "Check already completed" });
-  }
 
   const result = await ddb.send(
     new QueryCommand({
       TableName: dynamoTable,
+      ConsistentRead: true,
       KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
       ExpressionAttributeValues: {
         ":pk": sitePk(siteId),
@@ -559,17 +929,79 @@ export const deleteArtifact = async (event) => {
   const artifact = (result.Items ?? []).find(
     (it) => it.artifactId === artifactId,
   );
-  if (!artifact) return jsonResponse(404, { error: "Artifact not found" });
+  if (artifact && header.status === "completed") {
+    const failure = await ddb.send(
+      new GetCommand({
+        TableName: dynamoTable,
+        Key: analysisKey(siteId, checkId, artifactId),
+        ConsistentRead: true,
+      }),
+    );
+    // Failed evidence contributed nothing to the completed scorecard.
+    if (failure.Item?.status !== "failed" || failure.Item?.retryable !== false)
+      return jsonResponse(409, { error: "Check already completed" });
+  }
 
+  // Marker and removal are atomic; late registration/evaluation cannot restore it.
   await ddb.send(
-    new DeleteCommand({
-      TableName: dynamoTable,
-      Key: {
-        pk: sitePk(siteId),
-        sk: artifact.sk,
-      },
+    new TransactWriteCommand({
+      TransactItems: [
+        {
+          ConditionCheck: {
+            TableName: dynamoTable,
+            Key: checkHeaderKey(siteId, checkId),
+            ConditionExpression: "#status = :status",
+            ExpressionAttributeNames: { "#status": "status" },
+            ExpressionAttributeValues: { ":status": header.status },
+          },
+        },
+        {
+          Put: {
+            TableName: dynamoTable,
+            Item: {
+              ...evidenceDeletionKey(siteId, checkId, artifactId),
+              checkId,
+              artifactId,
+              deletedAt: new Date().toISOString(),
+            },
+          },
+        },
+        ...(artifact
+          ? [
+              {
+                Delete: {
+                  TableName: dynamoTable,
+                  Key: { pk: sitePk(siteId), sk: artifact.sk },
+                },
+              },
+            ]
+          : []),
+      ],
     }),
   );
+  // Removing the photo from the check is authoritative; S3 cleanup is best
+  // effort, tenant-checked, and logged on failure. After row removal a retry
+  // cannot recover these keys. A retained object remains readable with its
+  // URL and a valid site cookie until lifecycle deletion (30-day expiry).
+  await removeArtifactObjects({ siteId, checkId, artifact });
+  // Retried even when the artifact is already absent: an interrupted cleanup
+  // must not strand generated tasks forever.
+  try {
+    await retractEvidenceTasks({
+      tableName: dynamoTable,
+      siteId,
+      checkId,
+      artifactId,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "EvidenceDeletionPending")
+      return jsonResponse(409, {
+        code: "EvidenceDeletionPending",
+        error:
+          "Evidence cleanup is waiting for filing to settle. Please retry.",
+      });
+    throw error;
+  }
 
   return jsonResponse(200, { artifactId, status: "deleted" });
 };
@@ -678,7 +1110,13 @@ export const presignMedia = async (event) => {
       ? artifact.thumbS3Key
       : undefined;
   const [downloadUrl, thumbnailUrl] = await Promise.all([
-    sign(artifact.s3Key),
+    sign(
+      artifact.entityType === "task_update_media" &&
+        typeof artifact.displayS3Key === "string" &&
+        artifact.displayS3Key === `${artifact.s3Key}.display.jpg`
+        ? artifact.displayS3Key
+        : artifact.s3Key,
+    ),
     thumbS3Key ? sign(thumbS3Key).catch(() => undefined) : undefined,
   ]);
 
@@ -690,6 +1128,40 @@ export const presignMedia = async (event) => {
     expiresIn,
   });
 };
+
+/**
+ * Delete a check artifact's original and thumbnail from S3 after its row is
+ * gone. Keys outside the caller's tenant prefix are never touched (stored data
+ * is untrusted); a missing object is a successful delete to S3.
+ * @param {{ siteId: string, checkId: string, artifact: Record<string, any> | undefined }} input
+ */
+async function removeArtifactObjects({ siteId, checkId, artifact }) {
+  const s3Key = artifact?.s3Key;
+  const tenantPrefix = `checks/${siteId}/${checkId}/`;
+  if (typeof s3Key !== "string" || !s3Key.startsWith(tenantPrefix)) return;
+  const { uploadBucket } = getConfig();
+  const keys = new Set([s3Key, thumbnailKeyFor(s3Key)]);
+  if (
+    typeof artifact?.thumbS3Key === "string" &&
+    artifact.thumbS3Key.startsWith(tenantPrefix)
+  )
+    keys.add(artifact.thumbS3Key);
+  await Promise.all(
+    [...keys].map((key) =>
+      deleteObject({ bucket: uploadBucket, key }).catch((error) => {
+        console.error(
+          JSON.stringify({
+            marker: "MediaObjectDeleteFailed",
+            siteId,
+            checkId,
+            artifactId: artifact?.artifactId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }),
+    ),
+  );
+}
 
 /**
  * Build one conditional quota reservation update for a DynamoDB transaction.

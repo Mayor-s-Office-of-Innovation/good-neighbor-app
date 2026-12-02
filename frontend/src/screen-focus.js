@@ -22,7 +22,21 @@ export function announceScreenHeading(host, selector) {
     // Re-query inside the frame: the screen may have re-rendered (or
     // unmounted) since this call.
     if (!host.isConnected) return;
+    // An async arrival must not steal the keyboard from an actionable toast.
+    if (document.activeElement?.closest?.("app-toasts")) return;
     const target = host.querySelector(selector);
     if (target instanceof HTMLElement) target.focus();
+  });
+}
+
+/** Focus the live capture dropdown after session subscribers have rendered. */
+export function revealCaptureResults(host, opening) {
+  requestAnimationFrame(() => {
+    if (!host.isConnected) return;
+    const trigger = host.querySelector("#toggle-analyzing");
+    if (!(trigger instanceof HTMLElement)) return;
+    trigger.focus({ preventScroll: true });
+    if (opening && trigger.getAttribute("aria-expanded") === "true")
+      trigger.scrollIntoView({ block: "start", behavior: "instant" });
   });
 }

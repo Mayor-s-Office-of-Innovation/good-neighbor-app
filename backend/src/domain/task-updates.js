@@ -1,3 +1,5 @@
+import { openFiledTicketNumbers } from "./open-filed-tickets.js";
+
 const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
 
 /**
@@ -118,7 +120,7 @@ export function buildTaskUpdateTransition(task, input, context) {
       ? TASK_UPDATE_LABELS.siteTeamResolved
       : TASK_UPDATE_LABELS.stillThere;
     documentationState = "open_for_documentation";
-  } else if (type === "note_photo_update") {
+  } else if (type === "note_photo_update" || type === "resolution_proof") {
     const parsedNotes = textList(input.notes, MAX_NOTES);
     const parsedPhotos = photoList(input.photoKeys);
     if (!parsedNotes || !parsedPhotos)
@@ -166,18 +168,31 @@ export function buildTaskUpdateTransition(task, input, context) {
     ...(notes.length ? { notes } : {}),
     ...(photoKeys.length ? { photoKeys } : {}),
   };
-  const status = resolved ? "completed" : "in_progress";
+  const proof = type === "resolution_proof";
+  const preserveResolution =
+    type === "note_photo_update" &&
+    task.status === "completed" &&
+    task.completionMethod !== "311_filed";
+  const status =
+    proof || preserveResolution
+      ? task.status
+      : resolved
+        ? "completed"
+        : "in_progress";
   return {
     update,
     task: {
       ...task,
       status,
       latestUpdateId: context.updateId,
-      latestUpdateLabel: label,
+      latestUpdateLabel:
+        proof || preserveResolution ? task.latestUpdateLabel : label,
+      ...(proof ? { proofAddedAt: now } : {}),
       updatedAt: now,
       ...(period ? { lastAnsweredPresencePeriod: period } : {}),
       ...(resolved
         ? {
+            proofAddedAt: null,
             resolvedAt: now,
             completedAt: now,
             completionMethod: "site_team_resolved",
@@ -185,4 +200,34 @@ export function buildTaskUpdateTransition(task, input, context) {
         : {}),
     },
   };
+}
+
+/**
+ * Update eligibility is independent of whether the initial action filed a City
+ * request. Recover only expired claims with recorded external effects; never
+ * retry filing here or claim that a partial filing succeeded.
+ * @param {Record<string, any>} task
+ * @param {number} [now]
+ */
+export function canUpdateTask(task, now = Date.now()) {
+  if (!withinTaskUpdateWindow(task, now)) return false;
+  if (task.status === "in_progress") return true;
+  if (task.status === "resolving")
+    return Date.parse(task.resolutionLeaseExpiresAt || "") <= now;
+  const hasOpenTicket = openFiledTicketNumbers(task).length > 0;
+  if (task.status === "completing")
+    return (
+      Date.parse(task.completionLeaseExpiresAt || "") <= now && hasOpenTicket
+    );
+  return (
+    task.status === "completed" &&
+    task.completionMethod === "311_filed" &&
+    hasOpenTicket
+  );
+}
+
+/** @param {Record<string, any>} task @param {number} [now] */
+export function withinTaskUpdateWindow(task, now = Date.now()) {
+  const created = Date.parse(task.createdAt || task.created_at || "");
+  return !Number.isFinite(created) || now - created < 14 * 86400000;
 }

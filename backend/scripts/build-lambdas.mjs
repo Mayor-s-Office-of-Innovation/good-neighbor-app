@@ -10,14 +10,14 @@
 // handled specially: esbuild keeps it external (it's a `.node` native addon and
 // must not be bundled), and this script copies `sharp`, its JS runtime
 // dependencies (`detect-libc`, `semver` — imported by sharp's module-load
-// path), and its platform binaries (`@img/*`) from node_modules into both
-// deployment artifacts so their zips are self-contained. On the deploy runner,
+// path), and its platform binaries (`@img/*`) from node_modules into each
+// relevant deployment artifact so its zip is self-contained. On the deploy runner,
 // `npm ci` resolves the linux-x64 binaries via sharp's optionalDependencies.
 //
-// `@duckdb/node-api` (analytics convert + report + query lambdas) gets the
+// `@duckdb/node-api` (analytics convert + report + query + projection lambdas) gets the
 // same treatment: native `.node` binding + platform-specific `libduckdb.dylib`
 // in `@duckdb/node-bindings-<platform>`, kept external and copied into
-// dist/analytics-convert/, dist/analytics-report/ and dist/analytics-query/. On the deploy runner
+// dist/analytics-convert/, dist/analytics-report/, dist/analytics-query/ and dist/analytics-projection/. On the deploy runner
 // `npm ci` resolves the linux binaries via the platform packages'
 // optionalDependencies (same mechanism as @img/*).
 
@@ -54,6 +54,15 @@ const shared = {
 };
 
 const entries = [
+  {
+    name: "sf311-worker",
+    entry: resolve(backendRoot, "src/lambda/sf311-worker.js"),
+    external: ["sharp"],
+  },
+  {
+    name: "warning-digest",
+    entry: resolve(backendRoot, "src/lambda/warning-digest.js"),
+  },
   { name: "support", entry: resolve(backendRoot, "src/lambda/support.js") },
   {
     name: "duplicate-dispatch",
@@ -69,7 +78,7 @@ const entries = [
     entry: resolve(backendRoot, "src/lambda/api.js"),
     // Native addons can't be bundled — keep the import as a runtime require
     // resolved against the copied node_modules (see copy step below).
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "authorizer",
@@ -84,6 +93,12 @@ const entries = [
     // function so PostHog latency is isolated from the app api's concurrency.
     name: "intake",
     entry: resolve(backendRoot, "src/lambda/intake.js"),
+  },
+  {
+    // Client analytics events: API Gateway writes bodies to SQS; this
+    // consumer scrubs batches and forwards them to PostHog in one call.
+    name: "client-events-consumer",
+    entry: resolve(backendRoot, "src/lambda/client-events-consumer.js"),
   },
   {
     name: "worker",
@@ -108,10 +123,15 @@ const entries = [
     external: ["@duckdb/node-api", "@duckdb/node-bindings"],
   },
   {
-    // Admin analytics API (catalog + raw SQL) — its own function so DuckDB
-    // never rides in the app api bundle.
+    // Insights API and report jobs — its own function so DuckDB never rides
+    // in the app api bundle.
     name: "analytics-query",
     entry: resolve(backendRoot, "src/lambda/analytics-query.js"),
+    external: ["@duckdb/node-api", "@duckdb/node-bindings"],
+  },
+  {
+    name: "analytics-projection",
+    entry: resolve(backendRoot, "src/lambda/analytics-projection.js"),
     external: ["@duckdb/node-api", "@duckdb/node-bindings"],
   },
 ];
@@ -141,7 +161,7 @@ for (const { name, entry, external } of entries) {
 // and each platform package self-describes its os/cpu, so extras are inert.
 // The wasm32 fallback (~9 MB) is what sharp loads if no native binary matches,
 // so it doubles as insurance against an os/cpu mismatch in the zip.
-const sharpTargets = ["api", "worker", "duplicate-worker"];
+const sharpTargets = ["api", "worker", "duplicate-worker", "sf311-worker"];
 const roots = [resolve(backendRoot, ".."), backendRoot];
 const findPkg = (pkg) =>
   roots.map((root) => resolve(root, "node_modules", pkg)).find(existsSync);
@@ -223,6 +243,13 @@ if (!sharpSrc) {
   }
 }
 
+// Keep the HEIC WASM decoder self-contained and lazy-loaded in the API only.
+const heifSrc = findPkg("libheif-js");
+if (!heifSrc) throw new Error("[build-lambdas] libheif-js not found");
+await cp(heifSrc, join(distDir, "api", "node_modules", "libheif-js"), {
+  recursive: true,
+});
+
 // Copy @duckdb/node-api + its native bindings into the analytics dists.
 // Same resolution logic as sharp: workspace-root node_modules first.
 //
@@ -238,6 +265,7 @@ const duckTargets = [
   "analytics-convert",
   "analytics-report",
   "analytics-query",
+  "analytics-projection",
 ];
 // Lambda nodejs24.x runs on x86_64 glibc (AL2023) unless explicitly configured
 // for arm64 — keep this in sync with the Terraform Lambda architectures.

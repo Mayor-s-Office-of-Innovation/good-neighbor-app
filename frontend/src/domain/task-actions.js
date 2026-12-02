@@ -144,7 +144,7 @@ export function appActionFailureMessage(
   // action saved successfully. Explicit filing still requires a submitted SR.
   if (
     !includeUnsubmitted311 &&
-    ["completed", "in_progress", "cannot_do"].includes(task?.status || "")
+    ["completed", "in_progress"].includes(task?.status || "")
   ) {
     return null;
   }
@@ -159,6 +159,7 @@ export function appActionFailureMessage(
   if (result.status === "submitted") return null;
   /** Backend failure reason -> translation key. */
   const messageKeys = {
+    insufficient_classifier_information: "taskAction.failure.cannotFile",
     missing_location: "taskAction.failure.missingLocation",
     missing_service_code: "taskAction.failure.missingServiceCode",
     feature_disabled: "taskAction.failure.featureDisabled",

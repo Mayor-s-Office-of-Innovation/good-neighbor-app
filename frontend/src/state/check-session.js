@@ -14,19 +14,31 @@
   removal kept items under `places[placeId].items`; `normalizeCheck` flattens
   those on load so a mid-walk device resumes cleanly.
 
-  The item API stays kind-agnostic on purpose ({kind:'photo', dataUrl} /
-  {kind:'text', text}) so post-MVP capture kinds don't require a reshaping.
+  New perimeter photos carry small media references; pending originals and cached
+  server thumbnails live separately in IndexedDB. Legacy data URLs remain readable
+  and are migrated on resume. Text stays inline.
+
+  Finished checks: Done keeps the check (status `capture-complete`) until its
+  uploads and scorecard land, so several can wait at once when checks are
+  finished offline. `current` is the one on screen; the others live in
+  `finished`. Item ids are unique across checks, so the item mutators find
+  their check by item id and an older check keeps saving its upload/analysis
+  progress after a new check starts (services/check-submissions.js drives them).
 */
+import { onHealthChange } from "../services/backend-health.js";
 import { cancelCheckPolling } from "../services/check-polling.js";
 import { completeFirstPerimeterCheck } from "../services/install-prompt.js";
 import {
   newId,
+  saveCapturePhoto,
+  deleteCaptureMedia,
+  deleteCapturePhoto,
   saveDraft,
   clearDraft,
   getDraft,
-  saveReview,
-  getReview,
-  clearReview,
+  saveFinishedCheck,
+  listFinishedChecks,
+  deleteFinishedCheck,
 } from "../db.js";
 
 function normalizeFlowType(flowType) {
@@ -70,32 +82,62 @@ function normalizeCheck(check) {
   return {
     ...rest,
     flowType: normalizeFlowType(check.flowType),
-    items: normalizeItems(check),
-    analyzingOpen: Boolean(check.analyzingOpen),
+    items: normalizeItems(check).map((original) => {
+      const item = { ...original, checkId: check.id };
+      return item.analysis?.status === "failed" && !item.analysis.recovery
+        ? {
+            ...item,
+            analysis: {
+              ...item.analysis,
+              recovery: {
+                stage: item.analysis.failure?.leg || "upload",
+                state: "scheduled",
+                attempts: 0,
+                nextAttemptAt: 0,
+              },
+            },
+          }
+        : item;
+    }),
+    analyzingOpen:
+      check.analyzingOpen == null ? true : Boolean(check.analyzingOpen),
   };
 }
 
-/** @type {null | {id,siteId,window,startedAt,items:any[],status,submittedAt?,expectedArtifacts?:number,flowType?:string,submissionKind?:string,assessment?:any,captureGuidanceContext?:{titleKey:string}}} */
+/** @type {null | {id,siteId,window,startedAt,items:any[],status,submittedAt?,expectedArtifacts?:number,flowType?:string,submissionKind?:string,scorecardDone?:boolean,assessment?:any,captureGuidanceContext?:{titleKey:string}}} */
 let current = null;
+/** Finished checks other than `current`, by check id. */
+const finished = new Map();
 const listeners = new Set();
 
-// Fire-and-forget mirror of the in-memory check to the draft store. Renders read
-// the synchronous `current`; persistence catches up in the background.
-function persist() {
-  if (!current) return;
-  if (current.status === "in-progress") {
-    void saveDraft(current);
+// Fire-and-forget mirror of an in-memory check to IndexedDB: the check in
+// progress to the draft store, a finished check to its own record. Renders
+// read the synchronous state; persistence catches up in the background.
+function persist(check = current) {
+  if (!check) return;
+  if (check.status === "in-progress") {
+    void Promise.resolve(saveDraft(check)).catch(() => {});
   } else {
-    void saveReview(current);
+    void Promise.resolve(saveFinishedCheck(check)).catch(() => {});
   }
 }
 
-function emit() {
-  listeners.forEach((fn) => fn(current));
+/** Listeners receive the check that changed: usually `current`, or a finished one. */
+function emit(check = current) {
+  listeners.forEach((fn) => fn(check));
 }
 
-function persistReview() {
-  if (current) void saveReview(current);
+/** Keep a finished `current` running in the background before replacing it. */
+function retireCurrent() {
+  if (current && current.status !== "in-progress")
+    finished.set(current.id, current);
+}
+
+function checkForItem(itemId) {
+  if (current?.items?.some((item) => item.id === itemId)) return current;
+  for (const check of finished.values())
+    if (check.items.some((item) => item.id === itemId)) return check;
+  return null;
 }
 
 function canMutateCurrentSession(checkId) {
@@ -126,10 +168,12 @@ function startFlow(siteId, flowType) {
   // Submitted checks still need their background scorecard finalized, even
   // when the user starts another capture before analysis finishes.
   if (current?.status === "in-progress") cancelCheckPolling(current.id);
+  retireCurrent();
   current = {
     id: newId(),
     siteId,
     flowType,
+    analyzingOpen: true,
     window: currentWindow(),
     startedAt: new Date().toISOString(),
     items: [],
@@ -150,6 +194,17 @@ export function setCaptureGuidanceContext(checkId, context) {
 
 export function getCurrentCheck() {
   return current;
+}
+
+/** A check held in memory (current or finished) by id, or null. */
+export function getCheck(checkId) {
+  if (current?.id === checkId) return current;
+  return finished.get(checkId) || null;
+}
+
+/** The in-memory check (current or finished) that holds an evidence item, or null. */
+export function findCheckForItem(itemId) {
+  return checkForItem(itemId);
 }
 
 export function onCheckSessionChange(fn) {
@@ -175,7 +230,10 @@ export async function loadDraft(flowType) {
   if (!draft) {
     return requestedFlow ? null : current;
   }
+  retireCurrent();
   current = normalizeCheck(draft);
+  const { migrateCaptureMedia } = await import("../services/capture-media.js");
+  await migrateCaptureMedia(current);
   return current;
 }
 
@@ -209,26 +267,55 @@ export function ensureProblemReport(siteId) {
 }
 
 /**
- * Hydrate the in-memory check from the persisted review store (after a reload —
- * home re-kicks the background scorecard finalization for a capture-complete
- * session). Unlike loadDraft this restores a non-in-progress session. An
- * in-memory check wins (no clobbering). Returns the active check or null.
+ * Hydrate every finished check for the site from IndexedDB (after a reload).
+ * In-memory copies win (no clobbering a live upload). Returns them oldest
+ * first, including a finished `current`.
+ * @param {string} [siteId]
  */
-export async function loadSubmitted() {
-  if (current) return current.status === "in-progress" ? null : current;
-  const saved = await getReview();
-  if (saved) current = normalizeCheck(saved);
-  return current;
+export async function loadFinishedChecks(siteId) {
+  const owner = siteId || current?.siteId;
+  for (const saved of await listFinishedChecks(owner)) {
+    if (current?.id === saved.id || finished.has(saved.id)) continue;
+    const check = normalizeCheck(saved);
+    const { migrateCaptureMedia } = await import(
+      "../services/capture-media.js"
+    );
+    await migrateCaptureMedia(check);
+    finished.set(saved.id, check);
+  }
+  return [
+    ...finished.values(),
+    ...(current && current.status !== "in-progress" ? [current] : []),
+  ]
+    .filter((check) => !owner || check.siteId === owner)
+    .sort((a, b) => (a.submittedAt || "").localeCompare(b.submittedAt || ""));
 }
 
-/** Every evidence item in the check, in capture order. */
+/**
+ * The newest finished check, for home's live results (home re-kicks its
+ * background scorecard). With no check in progress in memory it becomes
+ * `current`, as a restored session always has; while a check is in progress
+ * it stays in the background.
+ * Returns null when nothing is waiting.
+ */
+export async function loadSubmitted() {
+  if (current && current.status !== "in-progress") return current;
+  const newest = (await loadFinishedChecks(current?.siteId)).at(-1) || null;
+  if (newest && !current) {
+    finished.delete(newest.id);
+    current = newest;
+  }
+  return newest;
+}
+
+/** Every evidence item in the current check, in capture order. */
 export function getItems() {
   return current?.items || [];
 }
 
-/** One evidence item by id, or null. */
+/** One evidence item by id from any in-memory check, or null. */
 export function findItem(itemId) {
-  return getItems().find((item) => item.id === itemId) || null;
+  return checkForItem(itemId)?.items.find((item) => item.id === itemId) || null;
 }
 
 export function getFlowType() {
@@ -270,28 +357,82 @@ export function addItem(item) {
   return record;
 }
 
-export function removeItem(itemId) {
-  if (!current) return;
-  current.items = current.items.filter((i) => i.id !== itemId);
-  persist();
-  emit();
+/** Persist the original before announcing a captured photo. @param {File} file */
+export async function addCapturedPhoto(file) {
+  const check = current;
+  if (!check || check.status !== "in-progress") return null;
+  const id = newId();
+  const record = {
+    id,
+    checkId: check.id,
+    kind: "photo",
+    uploadedAt: new Date().toISOString(),
+    media: {
+      key: JSON.stringify([check.siteId, check.id, id]),
+      size: file.size,
+      type: file.type,
+    },
+    analysis: { status: "queued" },
+    captureSaving: true,
+  };
+  check.items.push(record);
+  try {
+    if (!(await saveCapturePhoto(check, record, file))) {
+      check.items = check.items.filter((i) => i.id !== id);
+      return null;
+    }
+  } catch (error) {
+    check.items = check.items.filter((i) => i.id !== id);
+    if (current === check) {
+      persist(check);
+      emit(check);
+    }
+    throw error;
+  }
+  delete record.captureSaving;
+  if (!check.items.includes(record)) {
+    await deleteCaptureMedia(record.media.key);
+    return null;
+  }
+  if (current !== check) {
+    // Admission may have committed before a new session replaced this draft.
+    // Remove only this photo and its bytes; never overwrite the newer draft.
+    await deleteCapturePhoto(check, record.media.key);
+    check.items = check.items.filter((i) => i.id !== id);
+    return null;
+  }
+  emit(check);
+  return record;
+}
+
+export function removeItem(itemId, { mediaDeleted = false } = {}) {
+  const check = checkForItem(itemId) || current;
+  if (!check) return;
+  const removed = check.items.find((i) => i.id === itemId);
+  check.items = check.items.filter((i) => i.id !== itemId);
+  if (removed?.media && !mediaDeleted)
+    void deleteCapturePhoto(check, removed.media.key);
+  else persist(check);
+  emit(check);
 }
 
 export function updateItem(itemId, patch) {
+  const check = checkForItem(itemId);
   const item = findItem(itemId);
   if (!item) return null;
   Object.assign(item, patch);
-  persist();
-  emit();
+  persist(check);
+  emit(check);
   return item;
 }
 
 export function updateItemAnalysis(itemId, analysisPatch) {
+  const check = checkForItem(itemId);
   const item = findItem(itemId);
   if (!item) return null;
   item.analysis = { ...(item.analysis || {}), ...analysisPatch };
-  persist();
-  emit();
+  persist(check);
+  emit(check);
   return item;
 }
 
@@ -354,58 +495,103 @@ export function markCaptureComplete({
   if (typeof expectedArtifacts === "number") {
     current.expectedArtifacts = expectedArtifacts;
   }
-  persistReview();
-  void clearDraft({ flowType: current.flowType, siteId: current.siteId });
+  persist();
+  void clearDraft({
+    flowType: current.flowType,
+    siteId: current.siteId,
+    checkId: current.id,
+  });
   emit();
   return current;
 }
 
 /**
- * Drop only the persisted review-backed session. Used when the local pending
- * marker is stale and should no longer override the backend home view.
+ * Record that a finished check's run-level scorecard has landed, so the
+ * background sender stops re-running it. The check stays held until home
+ * sees it in the backend history (clearSubmittedSession).
+ * @param {string} checkId
  */
-export async function clearSubmittedSession() {
-  const siteId = current?.siteId;
-  if (current && current.status !== "in-progress") {
-    current = null;
-  }
-  await clearReview(siteId);
+export function markScorecardDone(checkId) {
+  const check = getCheck(checkId);
+  if (!check || check.status === "in-progress" || check.scorecardDone) return;
+  check.scorecardDone = true;
+  persist(check);
+  emit(check);
+}
+
+/**
+ * Drop one finished check (default: a finished `current`) from memory and
+ * IndexedDB. Used when home sees it superseded by backend history and it
+ * should no longer override the backend view.
+ * @param {string} [checkId]
+ */
+export async function clearSubmittedSession(checkId) {
+  const id =
+    checkId || (current && current.status !== "in-progress" ? current.id : "");
+  if (!id) return;
+  const check = getCheck(id);
+  if (current?.id === id && current.status !== "in-progress") current = null;
+  finished.delete(id);
+  await deleteFinishedCheck(check?.siteId || current?.siteId || "", id);
   emit();
 }
 
 /**
- * Drop the walk from memory AND both persisted copies (draft + review). Called on
- * submit/discard and on the review screen's Continue.
+ * Drop the current check from memory AND its persisted copies (draft and
+ * finished record). Called on submit/discard and on the review screen's
+ * Continue. Other finished checks keep uploading.
  */
 export function clearCheck() {
   if (current) cancelCheckPolling(current.id);
   const flowType = current?.flowType;
   const siteId = current?.siteId;
+  const checkId = current?.id;
   current = null;
-  void clearDraft({ flowType, siteId });
-  if (flowType) void clearDraft({ siteId });
-  void clearReview(siteId);
+  void clearDraft({ flowType, siteId, checkId });
+  if (flowType) void clearDraft({ siteId, checkId });
+  if (checkId) void deleteFinishedCheck(siteId, checkId);
   emit();
 }
 
 /**
- * Drop the in-memory session without touching persisted stores. Used for
+ * Drop the in-memory checks without touching persisted stores. Used for
  * site switching after pauseCheck() saves the active site's draft, and for
  * sign-out recovery after clearSiteSession() clears all local records.
  */
 export function discardInMemorySession() {
   if (current) cancelCheckPolling(current.id);
+  for (const id of finished.keys()) cancelCheckPolling(id);
   current = null;
+  finished.clear();
   emit();
 }
 
 export async function pauseCheck() {
   if (current) cancelCheckPolling(current.id);
+  for (const id of finished.keys()) cancelCheckPolling(id);
   if (current?.status === "in-progress") {
     await saveDraft(current);
   } else {
     persist();
   }
+  // Finished checks are already persisted; they resume with their own site.
   current = null;
+  finished.clear();
   emit();
 }
+
+/** Persist check-level recovery before another finalization attempt. */
+export async function updateCheckRecovery(checkId, recovery) {
+  const check = current?.id === checkId ? current : finished.get(checkId);
+  if (!check) return;
+  check.finalizationRecovery = recovery;
+  if (check.status === "in-progress") await saveDraft(check);
+  else await saveFinishedCheck(check);
+  emit(check);
+}
+
+// Connection changes also change whether a rendered recovery action is usable.
+onHealthChange(() => {
+  if (current) emit(current);
+  for (const check of finished.values()) emit(check);
+});

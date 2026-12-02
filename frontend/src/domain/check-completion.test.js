@@ -227,3 +227,37 @@ describe("canSubmitDescription", () => {
     expect(canSubmitDescription(null)).toBe(false);
   });
 });
+
+describe("photos saved with no connection", () => {
+  const WAITING_PHOTO = {
+    id: "offline",
+    kind: "photo",
+    dataUrl: "data:,",
+    upload: { status: "pending" },
+    analysis: { status: "waiting" },
+  };
+
+  it("count toward Finish, so a check can be finished offline", () => {
+    expect(itemCountsTowardCompletion(WAITING_PHOTO)).toBe(true);
+    expect(itemHasLiveEvidence(WAITING_PHOTO)).toBe(true);
+    expect(isPerimeterCheckComplete({ items: [WAITING_PHOTO] })).toBe(true);
+  });
+});
+
+it("counts a reserved upload only while registration remains recoverable", () => {
+  const item = {
+    id: "reserved",
+    kind: "photo",
+    dataUrl: "data:,",
+    upload: { status: "uploading", artifactId: "reservation" },
+    analysis: { status: "failed", recovery: { state: "blocked" } },
+  };
+  expect(itemHasLiveEvidence(item)).toBe(false);
+  item.analysis.recovery.state = "manual";
+  expect(itemHasLiveEvidence(item)).toBe(true);
+  item.analysis.recovery.state = "scheduled";
+  expect(itemHasLiveEvidence(item)).toBe(true);
+  item.analysis.recovery.state = "blocked";
+  item.upload.status = "uploaded";
+  expect(itemHasLiveEvidence(item)).toBe(true);
+});

@@ -43,7 +43,7 @@ function handler(event) {
   var request = event.request;
   var uri = request.uri;
 
-  if (uri.indexOf("/admin/v1/") === 0) {
+  if (uri === "/health" || uri.indexOf("/admin/v1/") === 0) {
     return request;
   }
 
@@ -69,12 +69,14 @@ resource "aws_cloudfront_function" "frontend_spa_rewrite" {
     // API routes pass through untouched — the API's own 403/404 JSON must
     // never be rewritten into the SPA by the distribution-wide error pages.
     // Keep this list in lockstep with the API cache behaviors below and
-    // local.api_routes in api.tf.
+    // local.api_routes in api.tf. /checks/ (plural; the SPA's own route is
+    // /check) is check media with its own behaviour and function (media.tf);
+    // it is listed so a request that misses it is never served the SPA.
     if (uri.indexOf("/v1/") === 0 ||
         uri.indexOf("/app/v1/") === 0 ||
         uri.indexOf("/site-code") === 0 ||
-        uri.indexOf("/submissions") === 0 ||
-        uri.indexOf("/health") === 0) {
+        uri.indexOf("/health") === 0 ||
+        uri.indexOf("/checks/") === 0) {
       return request;
     }
 
@@ -87,12 +89,29 @@ resource "aws_cloudfront_function" "frontend_spa_rewrite" {
   EOT
 }
 
+# Overwrite caller input before forwarding a viewer identity to the API.
+resource "aws_cloudfront_function" "code_viewer_identity" {
+  name    = "${local.name_prefix}-code-viewer-identity"
+  runtime = "cloudfront-js-2.0"
+  comment = "Forward the transport viewer IP for authenticated origin rate limits."
+  publish = true
+  code    = <<-EOT
+function handler(event) {
+  event.request.headers["x-code-viewer-ip"] = { value: event.viewer.ip };
+  return event.request;
+}
+EOT
+}
+
 resource "aws_cloudfront_distribution" "frontend" {
   #checkov:skip=CKV_AWS_86:Standard access logs record every viewer IP for a year and nothing reads them; API Gateway access logs (no IP) and CloudFront metrics cover operations.
   #checkov:skip=CKV_AWS_310:Single-origin static SPA; origin failover is N/A until there is a second origin.
   #checkov:skip=CKV_AWS_374:Public citywide app — no geo restriction is intentional.
   #checkov:skip=CKV2_AWS_47:Log4j is covered by AWSManagedRulesKnownBadInputsRuleSet (active, non-override) on the attached WAF ACL.
   #checkov:skip=CKV2_AWS_42:Custom SSL is configured whenever frontend_domain_names is non-empty; the default certificate branch exists only for no-alias deployments.
+  # API rollout depends on this resource completing global viewer-header
+  # propagation; do not return as soon as CloudFront accepts the update.
+  wait_for_deployment = true
   enabled             = true
   is_ipv6_enabled     = true
   comment             = "${local.name_prefix} frontend"
@@ -105,6 +124,17 @@ resource "aws_cloudfront_distribution" "frontend" {
     domain_name              = aws_s3_bucket.frontend.bucket_regional_domain_name
     origin_id                = "frontend-s3"
     origin_access_control_id = aws_cloudfront_origin_access_control.frontend.id
+  }
+
+  # Check media read with signed cookies (media.tf). Present only once the
+  # environment has a signing key pair.
+  dynamic "origin" {
+    for_each = local.media_cookies_enabled ? [1] : []
+    content {
+      domain_name              = aws_s3_bucket.uploads.bucket_regional_domain_name
+      origin_id                = "uploads-media-s3"
+      origin_access_control_id = aws_cloudfront_origin_access_control.uploads_media[0].id
+    }
   }
 
   origin {
@@ -139,6 +169,27 @@ resource "aws_cloudfront_distribution" "frontend" {
     }
   }
 
+  # /checks/* is check media at its object key: a request without valid signed
+  # cookies is a 403 at the edge and never reaches S3.
+  dynamic "ordered_cache_behavior" {
+    for_each = local.media_cookies_enabled ? [1] : []
+    content {
+      path_pattern               = "/checks/*"
+      target_origin_id           = "uploads-media-s3"
+      viewer_protocol_policy     = "https-only"
+      allowed_methods            = ["GET", "HEAD"]
+      cached_methods             = ["GET", "HEAD"]
+      compress                   = false
+      trusted_key_groups         = [aws_cloudfront_key_group.media[0].id]
+      cache_policy_id            = aws_cloudfront_cache_policy.media[0].id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.media[0].id
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.media_path[0].arn
+      }
+    }
+  }
+
   ordered_cache_behavior {
     path_pattern               = "/v1/*"
     target_origin_id           = "api-gateway"
@@ -149,6 +200,10 @@ resource "aws_cloudfront_distribution" "frontend" {
     cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
     origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.code_viewer_identity.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -161,6 +216,10 @@ resource "aws_cloudfront_distribution" "frontend" {
     cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
     origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.code_viewer_identity.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -173,18 +232,10 @@ resource "aws_cloudfront_distribution" "frontend" {
     cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
     origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
-  }
-
-  ordered_cache_behavior {
-    path_pattern               = "/submissions"
-    target_origin_id           = "api-gateway"
-    viewer_protocol_policy     = "redirect-to-https"
-    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods             = ["GET", "HEAD", "OPTIONS"]
-    compress                   = true
-    cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
-    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.code_viewer_identity.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -271,6 +322,19 @@ resource "aws_cloudfront_distribution" "admin" {
     }
   }
 
+  # Same-origin recovery probes must reach JSON health, never the SPA fallback.
+  ordered_cache_behavior {
+    path_pattern               = "/health"
+    target_origin_id           = "api-gateway"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+    cached_methods             = ["GET", "HEAD", "OPTIONS"]
+    compress                   = true
+    cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.admin_security.id
+  }
+
   ordered_cache_behavior {
     path_pattern               = "/admin/v1/*"
     target_origin_id           = "api-gateway"
@@ -299,21 +363,17 @@ resource "aws_cloudfront_distribution" "admin" {
   tags = var.tags
 }
 
-# Kept from when CloudFront standard logging (removed 2026-10-22, it recorded
-# viewer IPs) delivered here via an ACL grant. The remaining S3 server-access
-# logging also accepts the log-delivery ACL path, so this stays as-is rather
-# than flipping to BucketOwnerEnforced, which would also require a
-# logging.s3.amazonaws.com bucket policy (see infra/bootstrap/prod-state).
+# S3 server-access log delivery uses the logging.s3.amazonaws.com bucket policy
+# in main.tf (matching infra/bootstrap/prod-state), so ACLs stay disabled.
 resource "aws_s3_bucket_ownership_controls" "access_logs" {
-  #checkov:skip=CKV2_AWS_65:ACLs stay enabled so S3 server-access log delivery to this bucket keeps its ACL-based path; no viewer-facing objects live here.
   bucket = aws_s3_bucket.access_logs.id
 
   rule {
-    object_ownership = "BucketOwnerPreferred"
+    object_ownership = "BucketOwnerEnforced"
   }
 }
 
-# Only this CloudFront distribution may read the frontend bucket.
+# Only this CloudFront distribution may read the frontend bucket; require TLS.
 resource "aws_s3_bucket_policy" "frontend" {
   bucket = aws_s3_bucket.frontend.id
 
@@ -331,9 +391,26 @@ resource "aws_s3_bucket_policy" "frontend" {
             "AWS:SourceArn" = aws_cloudfront_distribution.frontend.arn
           }
         }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.frontend.arn,
+          "${aws_s3_bucket.frontend.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })
+
+  depends_on = [aws_s3_bucket_public_access_block.frontend]
 }
 
 resource "aws_s3_bucket_policy" "admin_frontend" {
@@ -353,7 +430,24 @@ resource "aws_s3_bucket_policy" "admin_frontend" {
             "AWS:SourceArn" = aws_cloudfront_distribution.admin.arn
           }
         }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.admin_frontend.arn,
+          "${aws_s3_bucket.admin_frontend.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })
+
+  depends_on = [aws_s3_bucket_public_access_block.admin_frontend]
 }

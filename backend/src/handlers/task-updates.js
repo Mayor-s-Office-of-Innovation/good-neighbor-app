@@ -1,8 +1,18 @@
+import { openFiledTicketNumbers } from "../domain/open-filed-tickets.js";
+import { isSilent311Ticket } from "../domain/silent-311.js";
+import { filedTicket, isSimulated311Ticket } from "../domain/deliberate-311.js";
+import {
+  storeTaskPhotoDisplay,
+  InvalidTaskPhoto,
+} from "../media/task-photo.js";
+import {
+  canAddResolutionProof,
+  withResolutionProof,
+} from "../task-updates/resolution-proof.js";
 import {
   cityHelpTicket,
   logCityNoteFailure,
   prepareCityHelpNote,
-  deliverCityHelpNote,
 } from "../task-updates/city-help-note.js";
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config.js";
@@ -12,11 +22,14 @@ import { headObject, setObjectTags } from "../s3.js";
 import { is311SubmissionEnabled } from "../analysis/guidance/app-actions.js";
 import {
   buildTaskUpdateTransition,
+  canUpdateTask,
+  withinTaskUpdateWindow,
   presencePeriod,
   presencePromptDue,
   responseExpectedAt,
 } from "../domain/task-updates.js";
 import {
+  ensureCityNoteJob,
   readCheckHeader,
   readLegacyUpdateById,
   readTask,
@@ -37,6 +50,8 @@ const ALLOWED_CONTENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
+  "image/heic",
+  "image/heif",
 ]);
 
 /** @param {any} event @returns {Record<string, any> | null} */
@@ -84,6 +99,8 @@ function detail(task, updates) {
   return {
     task: {
       ...task,
+      canUpdate: canUpdateTask(task),
+      canRequestCityHelp: Boolean(cityHelpTicket(task)),
       responseExpectedAt: responseExpectedAt(task),
       presencePeriod: presencePeriod(task.inProgressAt),
       presencePromptDue: presencePromptDue(task),
@@ -114,7 +131,7 @@ export const getTaskUpdates = async (event) => {
   return jsonResponse(200, {
     ...detail(
       {
-        ...task,
+        ...(await withResolutionProof(dynamoTable, siteId, task)),
         canUploadPhotos: ["in_progress", "completed"].includes(check?.status),
       },
       timelinePage.items,
@@ -146,41 +163,71 @@ export const createTaskUpdate = async (event, retry = true) => {
     updateId,
   );
   if (priorUpdate) {
-    if (!(await deliverCityHelpNote(dynamoTable, siteId, priorUpdate)))
-      return jsonResponse(502, {
-        error: "City update not confirmed",
-        updateSaved: true,
-        retryable: true,
-      });
+    await ensureCityNoteJob(dynamoTable, siteId, priorUpdate);
     return jsonResponse(200, {
       task: detail(task, [priorUpdate]).task,
       update: priorUpdate,
     });
   }
-  const resolutionLeaseExpired =
-    task.status === "resolving" &&
-    new Date(String(task.resolutionLeaseExpiresAt ?? "")).getTime() <=
-      Date.now();
-  if (task.status !== "in_progress" && !resolutionLeaseExpired) {
+  const proof = input.type === "resolution_proof";
+  if (proof) {
+    const current = await withResolutionProof(dynamoTable, siteId, task);
+    if (!canAddResolutionProof(task) || current.proofAddedAt)
+      return jsonResponse(409, {
+        error: "Task cannot accept resolution proof",
+      });
+  }
+  const appendToResolved =
+    task.status === "completed" &&
+    task.completionMethod !== "311_filed" &&
+    input.type === "note_photo_update" &&
+    withinTaskUpdateWindow(task);
+  if (!proof && !appendToResolved && !canUpdateTask(task)) {
     const legacyRetry = await readLegacyUpdateById(
       dynamoTable,
       siteId,
       taskId,
       updateId,
     );
-    if (legacyRetry)
+    if (legacyRetry) {
+      await ensureCityNoteJob(dynamoTable, siteId, legacyRetry);
       return jsonResponse(200, {
         task: detail(task, [legacyRetry]).task,
         update: legacyRetry,
       });
+    }
     return jsonResponse(409, { error: "Task is not in progress" });
   }
 
+  const resolving = [
+    "issue_resolved",
+    "presence_resolved",
+    "additional_action_resolved",
+  ].includes(input.type);
+  const resolutionTickets = resolving
+    ? [...new Set(openFiledTicketNumbers(task))].filter((number) => {
+        const ticket = filedTicket(task, number);
+        return (
+          ticket &&
+          !isSimulated311Ticket(ticket) &&
+          String(ticket.responsibleAgency || "") !== "76" &&
+          !isSilent311Ticket(task, number)
+        );
+      })
+    : [];
+  if (resolutionTickets.length && !is311SubmissionEnabled(process.env))
+    return jsonResponse(503, { error: "City updates are unavailable" });
   const srNum = cityHelpTicket(task);
+  const simulated = srNum && isSimulated311Ticket(filedTicket(task, srNum));
   const informational = ["note_photo_update", "additional_action"].includes(
     input.type,
   );
-  if (informational && srNum && typeof input.cityHelpNeeded !== "boolean")
+  if (
+    informational &&
+    srNum &&
+    !appendToResolved &&
+    typeof input.cityHelpNeeded !== "boolean"
+  )
     return jsonResponse(400, {
       error: "Choose whether City help is still needed",
     });
@@ -188,10 +235,20 @@ export const createTaskUpdate = async (event, retry = true) => {
     return jsonResponse(400, {
       error: "City help choice requires a filed 311 request",
     });
-  if (input.cityHelpNeeded === false && !is311SubmissionEnabled(process.env))
+  if (
+    !appendToResolved &&
+    input.cityHelpNeeded === false &&
+    !simulated &&
+    !is311SubmissionEnabled(process.env)
+  )
     return jsonResponse(503, { error: "City updates are unavailable" });
 
-  const transition = buildTaskUpdateTransition(task, input, {
+  // Legacy completion evidence may only be discoverable via latestUpdateId.
+  // Carry its proof summary into the same write that replaces that pointer.
+  const transitionTask = appendToResolved
+    ? await withResolutionProof(dynamoTable, siteId, task)
+    : task;
+  const transition = buildTaskUpdateTransition(transitionTask, input, {
     taskId,
     updateId,
     actorId: deriveActorId(event),
@@ -200,9 +257,27 @@ export const createTaskUpdate = async (event, retry = true) => {
     return jsonResponse(transition.statusCode, { error: transition.error });
   const { update, task: updated } = transition;
   const now = update.occurredAt;
-  if (informational && srNum) {
+  if (proof) {
+    for (const artifactId of update.photoKeys || []) {
+      const { media, pointer } = await readTaskUpdateMediaRegistration({
+        tableName: dynamoTable,
+        siteId,
+        checkId: task.checkId,
+        taskId,
+        artifactId,
+      });
+      if (
+        !media ||
+        !pointer ||
+        pointer.taskId !== taskId ||
+        media.artifactId !== artifactId
+      )
+        return jsonResponse(400, { error: "Invalid proof media" });
+    }
+  }
+  if (informational && srNum && !appendToResolved) {
     update.cityHelpNeeded = input.cityHelpNeeded;
-    if (input.cityHelpNeeded === false) {
+    if (input.cityHelpNeeded === false && !simulated) {
       try {
         update.cityNotePayload = await prepareCityHelpNote(
           dynamoTable,
@@ -217,6 +292,37 @@ export const createTaskUpdate = async (event, retry = true) => {
       }
     }
   }
+  if (resolutionTickets.length) {
+    try {
+      update.cityNotes = [];
+      for (const number of resolutionTickets) {
+        update.cityNotes.push({
+          cityNotePayload: await prepareCityHelpNote(
+            dynamoTable,
+            siteId,
+            number,
+            now,
+            true,
+          ),
+          cityNoteStatus: "pending",
+        });
+      }
+    } catch (error) {
+      logCityNoteFailure("preparation", error, update);
+      return jsonResponse(503, { error: "City update cannot be prepared" });
+    }
+  }
+  // The compare-and-swap below prevents a late worker or another user from
+  // overwriting recovery. Preserve all ticket references and filing failures.
+  if (!proof && !appendToResolved && task.status !== "in_progress") {
+    updated.inProgressAt ||= task.notifiedAt || task.updatedAt || now;
+    if (updated.status === "in_progress") {
+      delete updated.completedAt;
+      delete updated.resolvedAt;
+      delete updated.completionMethod;
+    }
+  }
+  delete updated.completionLeaseExpiresAt;
   delete updated.resolutionUpdateId;
   delete updated.resolutionStartedAt;
   delete updated.resolutionLeaseExpiresAt;
@@ -228,7 +334,21 @@ export const createTaskUpdate = async (event, retry = true) => {
       occurredAt: now,
       update,
       task: updated,
-      expectedStatus: resolutionLeaseExpired ? "resolving" : "in_progress",
+      expectedStatus: task.status,
+      ...(["completing", "resolving"].includes(task.status)
+        ? {
+            expectedLease: {
+              attribute:
+                task.status === "completing"
+                  ? "completionLeaseExpiresAt"
+                  : "resolutionLeaseExpiresAt",
+              value:
+                task.status === "completing"
+                  ? task.completionLeaseExpiresAt
+                  : task.resolutionLeaseExpiresAt,
+            },
+          }
+        : {}),
       expectedUpdatedAt: task.updatedAt,
       expectedAppActionResults: task.appActionResults,
     });
@@ -244,12 +364,7 @@ export const createTaskUpdate = async (event, retry = true) => {
         updateId,
       );
       if (legacyRetry) {
-        if (!(await deliverCityHelpNote(dynamoTable, siteId, legacyRetry)))
-          return jsonResponse(502, {
-            error: "City update not confirmed",
-            updateSaved: true,
-            retryable: true,
-          });
+        await ensureCityNoteJob(dynamoTable, siteId, legacyRetry);
         return jsonResponse(200, {
           task: detail(task, [legacyRetry]).task,
           update: legacyRetry,
@@ -262,12 +377,6 @@ export const createTaskUpdate = async (event, retry = true) => {
     }
     throw error;
   }
-  if (!(await deliverCityHelpNote(dynamoTable, siteId, update)))
-    return jsonResponse(502, {
-      error: "City update not confirmed",
-      updateSaved: true,
-      retryable: true,
-    });
   return jsonResponse(201, { task: detail(updated, [update]).task, update });
 };
 
@@ -324,6 +433,8 @@ export const documentTaskUpdate = async (event) => {
         updateId,
       );
       if (latest?.documentationState === "closed") return replay(latest);
+      if (latest?.cityNotes)
+        return jsonResponse(409, { error: "Task update conflict" });
     }
     throw error;
   }
@@ -339,7 +450,7 @@ export const registerTaskUpdateMedia = async (event) => {
   const taskId = String(event.pathParameters?.taskId || "");
   const task = await readTask(dynamoTable, siteId, taskId);
   if (!task) return jsonResponse(404, { error: "Task not found" });
-  if (!["in_progress", "completed"].includes(task.status))
+  if (!canUpdateTask(task) && task.status !== "completed")
     return jsonResponse(409, { error: "Task cannot accept update media" });
   const artifactId = String(input.artifactId || "");
   const checkId = String(input.checkId || "");
@@ -380,6 +491,19 @@ export const registerTaskUpdateMedia = async (event) => {
     });
     return jsonResponse(422, { error: "media_metadata_mismatch" });
   }
+  let displayS3Key;
+  try {
+    displayS3Key = await storeTaskPhotoDisplay({
+      bucket: uploadBucket,
+      key: s3Key,
+      contentType,
+      contentLength,
+    });
+  } catch (error) {
+    if (error instanceof InvalidTaskPhoto)
+      return jsonResponse(422, { error: "invalid_photo" });
+    throw error;
+  }
   let alreadyRegistered = false;
   try {
     await writeTaskUpdateMedia({
@@ -391,6 +515,7 @@ export const registerTaskUpdateMedia = async (event) => {
       s3Key,
       contentType,
       contentLength,
+      displayS3Key,
       capturedAt:
         typeof input.capturedAt === "string"
           ? input.capturedAt
@@ -439,6 +564,7 @@ export const registerTaskUpdateMedia = async (event) => {
     key: s3Key,
     tags: { state: "registered" },
   });
+  // The durable media INSERT is dispatched to the background thumbnail worker.
   return jsonResponse(alreadyRegistered ? 200 : 201, {
     artifactId,
     status: "registered",

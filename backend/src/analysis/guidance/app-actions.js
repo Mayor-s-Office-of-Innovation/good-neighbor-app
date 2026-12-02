@@ -1,5 +1,9 @@
+import {
+  isSimulated311Ticket,
+  simulated311Ticket,
+} from "../../domain/deliberate-311.js";
 import { createHash } from "node:crypto";
-import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
 import { getObjectBytes } from "../../s3.js";
 import { create311MediaLink } from "../../integrations/sf311-media.js";
@@ -7,6 +11,9 @@ import { downscaleImage } from "../../media/downscale.js";
 import { getAnalyzerApiKey } from "../api-key.js";
 import { createAnalyzerClient } from "../analyzer-client.js";
 import { getConfig } from "../../config.js";
+import { emitMetrics } from "../../lib/metrics.js";
+import { reportSf311Results } from "../../integrations/sf311-observability.js";
+import { queryAllItems } from "../../lib/query-all-items.js";
 import {
   buildAttachmentUpdatePayload,
   buildCloseSrPayload,
@@ -17,15 +24,12 @@ import {
   Sf311Error,
 } from "../../integrations/sf311-client.js";
 import {
+  defaultClassifierServiceCode,
   parseClassifierServiceCodeMap,
   parseServiceCodeOrAction,
   serviceCodesForClassifierLabels,
 } from "../../integrations/sf311-service-codes.js";
-import {
-  hasServiceRequestAttachment,
-  serviceRequestClosureReason,
-  serviceRequestClosureState,
-} from "../../integrations/sf311-status.js";
+import { hasServiceRequestAttachment } from "../../integrations/sf311-status.js";
 import {
   checkArtifactPrefix,
   siteMetaKey,
@@ -173,8 +177,39 @@ function build311ActionResult({
   };
 }
 
+/** Separate silent notifications from deliberate filings, even for the same service.
+ * @param {{code: string, payload?: Record<string, unknown>}} a
+ * @param {{code: string, payload?: Record<string, unknown>}} b
+ */
+export function sameAppAction(a, b) {
+  return (
+    a.code === b.code &&
+    (a.code !== "create_311_ticket" ||
+      ((a.payload?.executionTrigger === "task_created") ===
+        (b.payload?.executionTrigger === "task_created") &&
+        sameFilingSelection(a, b)))
+  );
+}
+
+/** Match the requested service, with ticket metadata as a legacy fallback.
+ * @param {{payload?: Record<string, unknown>}} a
+ * @param {{payload?: Record<string, unknown>}} b
+ */
+function sameFilingSelection(a, b) {
+  const left = String(a.payload?.serviceCodeOrAction || "").trim();
+  const right = String(b.payload?.serviceCodeOrAction || "").trim();
+  if (left === right) return true;
+  /** @param {Record<string, unknown> | undefined} payload @param {string} selection */
+  const legacyMatches = (payload, selection) =>
+    !payload?.serviceCodeOrAction &&
+    Array.isArray(payload?.tickets) &&
+    payload.tickets.length === 1 &&
+    payload.tickets[0].serviceCode === selection;
+  return legacyMatches(a.payload, right) || legacyMatches(b.payload, left);
+}
+
 /**
- * Merge a fresh action result into the prior persisted results: same-code
+ * Merge a fresh action result into the prior persisted results: same-action
  * entries are replaced in place (first occurrence wins the slot), everything
  * else is kept verbatim so results for other action codes survive the write.
  * Checkpointing with this instead of `[result]` is what keeps closure records
@@ -188,23 +223,31 @@ export function mergeAppActionResults(priorResults, result) {
   const merged = [];
   let placed = false;
   for (const prior of priorResults) {
-    if (prior.code === result.code && !placed) {
+    if (sameAppAction(prior, result) && !placed) {
       merged.push(result);
       placed = true;
       continue;
     }
-    if (prior.code === result.code) continue;
+    if (sameAppAction(prior, result)) continue;
     merged.push(prior);
   }
-  if (!placed) merged.push(result);
+  if (!placed) {
+    // Existing consumers use the first filing for the user-facing ticket status.
+    if (
+      result.code === "create_311_ticket" &&
+      result.payload?.executionTrigger !== "task_created"
+    )
+      merged.unshift(result);
+    else merged.push(result);
+  }
   return merged;
 }
 
 /**
  * Durably record an action result while the task is mid-completion, so a crash
  * or lease expiry after a side-effecting HUB call still leaves the persisted
- * record behind (HUB closure is non-idempotent; the persisted `closed` record
- * is our dedupe on lease-recovery retries). Merges `result` into `priorResults`
+ * record behind. Confirmed closures are skipped on lease-recovery retries;
+ * unconfirmed closures may safely be repeated. Merges `result` into `priorResults`
  * rather than replacing them, and — when the completion lease is known — pins
  * the write to that exact lease so a stale executor cannot checkpoint after its
  * lease was reclaimed.
@@ -353,11 +396,36 @@ function locationFromTask(task) {
  * @param {string} opts.tableName
  * @param {string} opts.siteId
  * @param {Record<string, unknown>} opts.task
+ * @param {Record<string, unknown>[]} opts.artifacts the task's source ART# rows
  * @returns {Promise<{ latitude: number, longitude: number } | null>}
  */
-async function resolveLocation({ tableName, siteId, task }) {
-  const taskLocation = locationFromTask(task);
-  if (taskLocation) return taskLocation;
+async function resolveLocation({ tableName, siteId, task, artifacts }) {
+  const order = /** @type {string[]} */ (task.sourceArtifactIds ?? []);
+  const source = /** @type {Record<string, unknown>} */ (task.source ?? {});
+  // Only source carries an accuracy; a top-level task.location has none.
+  const topLevel =
+    task.location && typeof task.location === "object"
+      ? coordinates(/** @type {Record<string, unknown>} */ (task.location))
+      : null;
+  const best = [
+    {
+      location: locationFromTask(task),
+      accuracy: topLevel
+        ? Infinity
+        : (finiteNumber(source.accuracyMeters) ?? Infinity),
+      rank: -1,
+    },
+    // A location sent after upload can land on the photo but miss the task.
+    ...artifacts.map((artifact) => ({
+      location: coordinates(artifact),
+      accuracy: finiteNumber(artifact.accuracyMeters) ?? Infinity,
+      rank: order.indexOf(String(artifact.artifactId ?? "")),
+    })),
+  ]
+    .filter((candidate) => candidate.location)
+    // Crews walk to this point, so the tightest fix wins.
+    .sort((a, b) => a.accuracy - b.accuracy || a.rank - b.rank)[0]?.location;
+  if (best) return best;
 
   const site = await ddb.send(
     new GetCommand({
@@ -370,7 +438,31 @@ async function resolveLocation({ tableName, siteId, task }) {
     site.Item?.location && typeof site.Item.location === "object"
       ? /** @type {Record<string, unknown>} */ (site.Item.location)
       : {};
-  return coordinates(location);
+  const siteLocation = coordinates(location);
+  if (siteLocation) {
+    // Shows how often 311 gets the site's address, not the photo's (#560).
+    emitMetrics({
+      marker: "LocationFallbackToSite",
+      metrics: [{ name: "LocationFallbackToSite", value: 1 }],
+      props: {
+        siteId,
+        taskId: String(task.taskId ?? ""),
+        checkId: String(task.checkId ?? ""),
+      },
+    });
+  }
+  return siteLocation;
+}
+
+/** Bound transport evidence without changing the stored observation.
+ * The classifier counts Unicode code points, rather than UTF-16 code units.
+ * @param {string} text
+ */
+function classifierTextEvidence(text) {
+  return {
+    type: /** @type {const} */ ("text"),
+    text: Array.from(text).slice(0, 4000).join(""),
+  };
 }
 
 /**
@@ -382,25 +474,26 @@ async function resolveLocation({ tableName, siteId, task }) {
  * @returns {Promise<import("../analyzer-client.js").ClassifierEvidence>}
  */
 async function loadClassifierEvidence({ tableName, siteId, task, config }) {
+  const description =
+    typeof task.description === "string" ? task.description.trim() : "";
   const artifactIds = new Set(
     /** @type {string[]} */ (task.sourceArtifactIds ?? []),
   );
   if (!task.checkId || artifactIds.size === 0) {
+    if (description) return classifierTextEvidence(description);
     throw new Error(
       "No source image or text is available for 311 classifier analysis",
     );
   }
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: {
-        ":pk": `SITE#${siteId}`,
-        ":prefix": checkArtifactPrefix(String(task.checkId)),
-      },
-      ConsistentRead: true,
-    }),
-  );
+  const result = await queryAllItems({
+    TableName: tableName,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: {
+      ":pk": `SITE#${siteId}`,
+      ":prefix": checkArtifactPrefix(String(task.checkId)),
+    },
+    ConsistentRead: true,
+  });
   const artifacts = (result.Items ?? []).filter((item) =>
     artifactIds.has(String(item.artifactId ?? "")),
   );
@@ -432,14 +525,16 @@ async function loadClassifierEvidence({ tableName, siteId, task, config }) {
           contentType
         ),
         base64: downscaled.bytes.toString("base64"),
+        ...(description ? { metadata: { description } } : {}),
       },
     };
   }
+  if (description) return classifierTextEvidence(description);
   const textArtifact = artifacts.find(
     (item) => typeof item.text === "string" && item.text.trim().length > 0,
   );
   if (textArtifact) {
-    return { type: "text", text: String(textArtifact.text).trim() };
+    return classifierTextEvidence(String(textArtifact.text).trim());
   }
   throw new Error(
     "No source image or text is available for 311 classifier analysis",
@@ -451,36 +546,25 @@ async function loadClassifierEvidence({ tableName, siteId, task, config }) {
  * @param {string} opts.tableName
  * @param {string} opts.siteId
  * @param {Record<string, unknown>} opts.task
- * @returns {Promise<Array<{ artifactId: string, s3Key: string }>>}
+ * @returns {Promise<Record<string, unknown>[]>}
  */
-async function imageArtifactsForTask({ tableName, siteId, task }) {
+async function sourceArtifactsForTask({ tableName, siteId, task }) {
   const artifactIds = new Set(
     /** @type {string[]} */ (task.sourceArtifactIds ?? []),
   );
   if (!task.checkId || artifactIds.size === 0) return [];
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: {
-        ":pk": `SITE#${siteId}`,
-        ":prefix": checkArtifactPrefix(String(task.checkId)),
-      },
-      ConsistentRead: true,
-    }),
+  const result = await queryAllItems({
+    TableName: tableName,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: {
+      ":pk": `SITE#${siteId}`,
+      ":prefix": checkArtifactPrefix(String(task.checkId)),
+    },
+    ConsistentRead: true,
+  });
+  return result.Items.filter((item) =>
+    artifactIds.has(String(item.artifactId ?? "")),
   );
-  return (result.Items ?? [])
-    .filter(
-      (item) =>
-        artifactIds.has(String(item.artifactId ?? "")) &&
-        typeof item.s3Key === "string" &&
-        typeof item.contentType === "string" &&
-        String(item.contentType).startsWith("image/"),
-    )
-    .map((item) => ({
-      artifactId: String(item.artifactId),
-      s3Key: String(item.s3Key),
-    }));
 }
 
 /**
@@ -625,7 +709,20 @@ async function execute311Action({
   completionLeaseExpiresAt = "",
 }) {
   const now = nowDate.toISOString();
-  const priorTickets = priorTicketsByServiceCode(priorResults, action.code);
+  const followsSilentFiling =
+    trigger === "user_confirmed" &&
+    priorResults.some(
+      (result) =>
+        result.code === "create_311_ticket" &&
+        result.payload?.executionTrigger === "task_created",
+    );
+  const matchingPriorResults = priorResults.filter((result) =>
+    sameAppAction(result, action),
+  );
+  const priorTickets = priorTicketsByServiceCode(
+    matchingPriorResults,
+    action.code,
+  );
 
   if (!is311SubmissionEnabled(env)) {
     return {
@@ -636,6 +733,35 @@ async function execute311Action({
       recordedAt: now,
     };
   }
+
+  // Resolve simulation before classifiers, City lookups or media publication.
+  if (
+    trigger === "user_confirmed" &&
+    task.deliberate311DeliveryMode === "simulated"
+  ) {
+    const tickets = [...priorTickets.values()];
+    if (tickets.some((ticket) => !isSimulated311Ticket(ticket)))
+      throw new Error("sf311_delivery_mode_conflict_requires_reconciliation");
+    return build311ActionResult({
+      action,
+      status: "submitted",
+      recordedAt: now,
+      tickets: tickets.length
+        ? tickets
+        : [simulated311Ticket(siteId, task, now)],
+    });
+  }
+  if ([...priorTickets.values()].some(isSimulated311Ticket))
+    throw new Error("sf311_delivery_mode_conflict_requires_reconciliation");
+
+  // A default must never bypass an earlier unconfirmed City creation merely
+  // because reclassification would choose a different service code.
+  if (
+    matchingPriorResults
+      .flatMap(ticketsFromActionResult)
+      .some((ticket) => ticket.creationState === "pending" && !ticket.srNum)
+  )
+    throw new Error("sf311_creation_uncertain_requires_reconciliation");
 
   const config = getConfig(/** @type {NodeJS.ProcessEnv} */ (env));
   const serviceCodeOrAction =
@@ -654,35 +780,141 @@ async function execute311Action({
   }
 
   let serviceCodes = [];
+  const recordedTickets = matchingPriorResults.flatMap(ticketsFromActionResult);
+  const savedPlan = matchingPriorResults.find((result) =>
+    Object.hasOwn(result.payload || {}, "resolvedServiceCodes"),
+  )?.payload?.resolvedServiceCodes;
+  // Freeze the complete classifier selection for this filing, before its first
+  // City call. Old checkpoints can recover known accepted AND rejected targets.
+  // An old fanout checkpoint alone cannot prove which unattempted targets remain.
+  if (
+    parsed.kind === "classifier" &&
+    savedPlan !== undefined &&
+    (!Array.isArray(savedPlan) ||
+      !savedPlan.length ||
+      savedPlan.some(
+        (code) => typeof code !== "string" || !/^\d+(?:\.\d+)+$/.test(code),
+      ))
+  )
+    throw new Error("sf311_creation_uncertain_requires_reconciliation");
   if (parsed.kind === "service_code") {
     serviceCodes = [parsed.serviceCode];
+  } else if (Array.isArray(savedPlan)) {
+    serviceCodes = [
+      ...new Set([
+        ...savedPlan,
+        ...recordedTickets
+          .map((ticket) => String(ticket.serviceCode || ""))
+          .filter(Boolean),
+      ]),
+    ];
+  } else if (recordedTickets.length) {
+    if (
+      matchingPriorResults.some(
+        (result) => result.reason === "fanout_incomplete",
+      ) ||
+      (priorTickets.size && recordedTickets.some((ticket) => !ticket.srNum))
+    )
+      throw new Error("sf311_creation_uncertain_requires_reconciliation");
+    serviceCodes = [
+      ...new Set(
+        recordedTickets
+          .map((ticket) => String(ticket.serviceCode || ""))
+          .filter(Boolean),
+      ),
+    ];
   } else {
-    const analyzerApiKey = await getAnalyzerApiKey(config);
-    const analyzer = createAnalyzerClient({
-      baseUrl: config.analyzerBaseUrl ?? "",
-      apiKey: analyzerApiKey,
-    });
-    const evidence = await loadClassifierEvidence({
-      tableName,
-      siteId,
-      task,
-      config,
-    });
-    const result = /** @type {{ labels?: unknown }} */ (
-      await analyzer.classifyEvidence({
+    let evidenceType = "unavailable";
+    let textFallback = false;
+    let labelCount = 0;
+    let fallbackReason = "";
+    try {
+      const analyzerApiKey = await getAnalyzerApiKey(config);
+      const analyzer = createAnalyzerClient({
+        baseUrl: config.analyzerBaseUrl ?? "",
+        apiKey: analyzerApiKey,
+      });
+      const evidence = await loadClassifierEvidence({
+        tableName,
+        siteId,
+        task,
+        config,
+      });
+      let result = /** @type {{ labels?: unknown } | null | undefined} */ (
+        await analyzer.classifyEvidence({
+          classifierId: parsed.classifierId,
+          evidence,
+          requestId: String(task.taskId ?? ""),
+          appId: "good-neighbor-app",
+        })
+      );
+      /** @param {{labels?: unknown} | null | undefined} value */
+      const readLabels = (value) =>
+        Array.isArray(value?.labels)
+          ? value.labels.filter(
+              (label) => typeof label === "string" && label.trim(),
+            )
+          : [];
+      let labels = readLabels(result);
+
+      evidenceType = evidence.type;
+      const description =
+        typeof task.description === "string" ? task.description.trim() : "";
+      // A photo can be inconclusive even when the saved description identifies
+      // the surface/item. Try that independent evidence once, before any City call.
+      if (!labels.length && evidence.type === "image" && description) {
+        textFallback = true;
+        result = /** @type {{labels?: unknown} | null | undefined} */ (
+          await analyzer.classifyEvidence({
+            classifierId: parsed.classifierId,
+            evidence: classifierTextEvidence(description),
+            requestId: String(task.taskId ?? ""),
+            appId: "good-neighbor-app",
+          })
+        );
+        labels = readLabels(result);
+      }
+
+      labelCount = labels.length;
+      const map = parseClassifierServiceCodeMap(
+        config.sf311ClassifierServiceCodeMap,
+      );
+      fallbackReason = !labels.length
+        ? "no_labels"
+        : labels.some((label) => {
+              const mapped = map[parsed.classifierId]?.[label.trim()];
+              return (
+                typeof mapped !== "string" || !/^\d+(?:\.\d+)+$/.test(mapped)
+              );
+            })
+          ? "unmapped_label"
+          : "";
+      serviceCodes = serviceCodesForClassifierLabels({
         classifierId: parsed.classifierId,
-        evidence,
-        requestId: String(task.taskId ?? ""),
-        appId: "good-neighbor-app",
-      })
-    );
-    const labels = Array.isArray(result.labels)
-      ? result.labels.filter((label) => typeof label === "string")
-      : [];
-    serviceCodes = serviceCodesForClassifierLabels({
-      classifierId: parsed.classifierId,
-      labels,
-      map: parseClassifierServiceCodeMap(config.sf311ClassifierServiceCodeMap),
+        labels,
+        map,
+      });
+    } catch {
+      // Classification is advisory. Never let missing evidence, an analyzer
+      // outage or malformed output prevent an otherwise valid filing.
+      serviceCodes = [defaultClassifierServiceCode(parsed.classifierId)];
+      fallbackReason = "classification_error";
+    }
+    emitMetrics({
+      marker: "Sf311Classification",
+      dimensions: {
+        Classifier: parsed.classifierId,
+        Outcome: fallbackReason ? "default_service_code" : "classified",
+      },
+      props: {
+        taskId: task.taskId,
+        siteId,
+        evidenceType,
+        textFallback,
+        labelCount,
+        ...(fallbackReason ? { fallbackReason } : {}),
+      },
+      metrics: [{ name: "Sf311Classification", value: 1 }],
     });
   }
   if (serviceCodes.length === 0) {
@@ -698,7 +930,19 @@ async function execute311Action({
     };
   }
 
-  const location = await resolveLocation({ tableName, siteId, task });
+  if (parsed.kind === "classifier")
+    action = {
+      ...action,
+      payload: { ...action.payload, resolvedServiceCodes: serviceCodes },
+    };
+
+  const artifacts = await sourceArtifactsForTask({ tableName, siteId, task });
+  const location = await resolveLocation({
+    tableName,
+    siteId,
+    task,
+    artifacts,
+  });
   if (!location) {
     return {
       code: action.code,
@@ -710,11 +954,17 @@ async function execute311Action({
   }
 
   const sf311 = createSf311Client({ config });
-  const imageArtifacts = await imageArtifactsForTask({
-    tableName,
-    siteId,
-    task,
-  });
+  const imageArtifacts = artifacts
+    .filter(
+      (item) =>
+        typeof item.s3Key === "string" &&
+        typeof item.contentType === "string" &&
+        String(item.contentType).startsWith("image/"),
+    )
+    .map((item) => ({
+      artifactId: String(item.artifactId),
+      s3Key: String(item.s3Key),
+    }));
   /** @type {Array<Record<string, unknown>>} */
   const tickets = [];
   for (const serviceCode of serviceCodes) {
@@ -754,7 +1004,7 @@ async function execute311Action({
         ? String(actionPayload.responsibleAgencyCode ?? "")
         : await sf311.lookupResponsibleAgency(serviceCode);
       const payload = buildCreateSrPayload({
-        taskId: String(task.taskId ?? ""),
+        taskId: `${followsSilentFiling ? "u-" : ""}${String(task.taskId ?? "")}`,
         serviceCode,
         responsibleAgency,
         problemDescription: problemDescriptionForTask(task),
@@ -762,7 +1012,7 @@ async function execute311Action({
         now: nowDate,
       });
       if (onCheckpoint) {
-        const uncertain = priorResults
+        const uncertain = matchingPriorResults
           .flatMap(ticketsFromActionResult)
           .some(
             (ticket) =>
@@ -960,7 +1210,8 @@ export function eligibleTicketsForClosure(priorResults) {
     if (result.status !== "submitted") continue;
     for (const ticket of ticketsFromActionResult(result)) {
       const serviceCode = String(ticket.serviceCode ?? "");
-      if (!serviceCode || !ticket.srNum) continue;
+      if (!serviceCode || !ticket.srNum || isSimulated311Ticket(ticket))
+        continue;
       if (String(ticket.responsibleAgency ?? "") !== GOOD_NEIGHBOR_AGENCY) {
         continue;
       }
@@ -1012,7 +1263,6 @@ function buildCloseActionResult({
  * @param {string} [opts.taskId]
  * @param {string} [opts.completionLeaseExpiresAt]
  * @param {{ status: string, attribute: string, value: string }} [opts.executionLease]
- * @param {boolean} [opts.reconcile311Closures]
  * @param {(result: AppActionResult) => Promise<void>} [opts.onCheckpoint]
  * @returns {Promise<AppActionResult>}
  */
@@ -1026,10 +1276,13 @@ async function execute311ClosureAction({
   taskId = "",
   completionLeaseExpiresAt = "",
   executionLease,
-  reconcile311Closures = false,
   onCheckpoint,
 }) {
   const now = nowDate.toISOString();
+  const closedReasonCode =
+    action.payload?.closedReasonCode === "3"
+      ? "3"
+      : SILENT_TICKET_CLOSED_REASON;
   const priorClosuresByServiceCode =
     priorClosuresFromPriorResults(priorResults);
   const eligible = eligibleTicketsForClosure(priorResults);
@@ -1044,32 +1297,9 @@ async function execute311ClosureAction({
   }
 
   const sf311 = createSf311Client({ config });
-  let latestUpdates;
-  const needsReconciliation =
-    reconcile311Closures &&
-    [...eligible].some(
-      ([serviceCode]) =>
-        priorClosuresByServiceCode.get(serviceCode)?.status !== "closed",
-    );
-  if (needsReconciliation) {
-    try {
-      latestUpdates = await sf311.getLatestUpdatesBySourceAgency();
-    } catch (error) {
-      return buildCloseActionResult({
-        action,
-        status: "failed",
-        recordedAt: now,
-        closures: [...eligible].map(([serviceCode, { ticket }]) => ({
-          serviceCode,
-          srNum: String(ticket.srNum),
-          closedReasonCode: SILENT_TICKET_CLOSED_REASON,
-          status: "failed",
-          reason: "sf311_closure_reconciliation_failed",
-        })),
-        diagnostics: appActionErrorDiagnostics(error),
-      });
-    }
-  }
+  // 311 confirmed that owned tickets are absent from the latest-updates feed
+  // and repeating a closure is safe. Send directly; CreateSR and attachment
+  // recovery retain their separate uncertainty safeguards.
   /** @type {Array<Record<string, unknown>>} */
   const closures = [];
   /** Persist the current closure accumulator while this executor owns the lease. */
@@ -1102,59 +1332,26 @@ async function execute311ClosureAction({
   for (const [serviceCode, { ticket }] of eligible) {
     const priorClosure = priorClosuresByServiceCode.get(serviceCode);
     // Already closed on an earlier attempt: carry the record forward without
-    // another UpdateSR call (HUB closure is not idempotent on its side).
+    // another UpdateSR call. Unconfirmed closures can safely be retried.
     if (priorClosure && priorClosure.status === "closed") {
       closures.push({ ...priorClosure });
       continue;
-    }
-    if (needsReconciliation) {
-      const closureState = serviceRequestClosureState(
-        latestUpdates,
-        String(ticket.srNum),
-      );
-      if (closureState === "closed") {
-        const closedReasonCode = serviceRequestClosureReason(
-          latestUpdates,
-          String(ticket.srNum),
-        );
-        closures.push({
-          serviceCode,
-          srNum: String(ticket.srNum),
-          ...(closedReasonCode ? { closedReasonCode } : {}),
-          status: "closed",
-          reconciled: true,
-        });
-        if (!(await checkpoint())) break;
-        continue;
-      }
-      if (closureState === "unknown") {
-        closures.push({
-          serviceCode,
-          srNum: String(ticket.srNum),
-          closedReasonCode: SILENT_TICKET_CLOSED_REASON,
-          status: "failed",
-          reason: "sf311_closure_state_unknown",
-        });
-        continue;
-      }
     }
     try {
       const payload = buildCloseSrPayload({
         srNum: String(ticket.srNum),
         now: nowDate,
+        closedReasonCode,
       });
       const response = await sf311.updateServiceRequest(payload);
       closures.push({
         serviceCode,
         srNum: String(ticket.srNum),
-        closedReasonCode: SILENT_TICKET_CLOSED_REASON,
+        closedReasonCode,
         status: "closed",
         ...(response.updateId ? { updateId: response.updateId } : {}),
       });
-      // Persist the closed record immediately: HUB closure is non-idempotent,
-      // so if this process dies (or the lease is lost) before the final task
-      // write, lease recovery must see `closed` here instead of re-closing
-      // the same SR from the original CreateSR result.
+      // Persist successful closures immediately to avoid unnecessary repeats.
       // If the lease was reclaimed, stop issuing further HUB updates because
       // this in-memory closure is not durably visible to the next executor.
       if (!(await checkpoint())) break;
@@ -1162,7 +1359,7 @@ async function execute311ClosureAction({
       closures.push({
         serviceCode,
         srNum: String(ticket.srNum),
-        closedReasonCode: SILENT_TICKET_CLOSED_REASON,
+        closedReasonCode,
         status: "failed",
         reason: appActionErrorReason(error),
         ...(appActionErrorDiagnostics(error)
@@ -1312,7 +1509,6 @@ function actionsForTrigger(appActions, trigger) {
  * @param {Date} [opts.now]
  * @param {string} [opts.completionLeaseExpiresAt]
  * @param {{ status: string, attribute: string, value: string }} [opts.executionLease]
- * @param {boolean} [opts.reconcile311Closures]
  * @param {(result: AppActionResult) => Promise<void>} [opts.onCheckpoint]
  * @returns {Promise<AppActionResult[]>}
  */
@@ -1402,7 +1598,6 @@ export async function executeAppActions(appActions, opts = {}) {
               taskId: opts.taskId ?? "",
               completionLeaseExpiresAt: opts.completionLeaseExpiresAt ?? "",
               executionLease: opts.executionLease,
-              reconcile311Closures: opts.reconcile311Closures,
               onCheckpoint: opts.onCheckpoint,
             }),
           );
@@ -1428,6 +1623,14 @@ export async function executeAppActions(appActions, opts = {}) {
         });
     }
   }
+  // Background jobs report after the durable outcome write, with retry context.
+  // Inline actions have no automatic job retry, so failures need attention now.
+  if (!opts.onCheckpoint)
+    reportSf311Results(results, {
+      terminal: true,
+      taskId: opts.taskId,
+      siteId: opts.siteId,
+    });
   return results;
 }
 

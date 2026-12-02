@@ -1,11 +1,14 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { t } from "../helpers/i18n.js";
+import { routeHomeLists } from "../helpers/app.js";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/v1/**", (route) =>
     route.fulfill({ json: { checks: [], tasks: [], sites: [] } }),
   );
+  // Home reads its lists through GET /v1/home, which needs the section shape.
+  await routeHomeLists(page);
   await page.route("**/__support_test", (route) =>
     route.fulfill({
       contentType: "text/html",
@@ -30,6 +33,40 @@ test.beforeEach(async ({ page }) => {
   await page.locator("#settings-help").click();
   await expect(page).toHaveURL(/\/help$/);
   await expect(page.locator("support-view h1")).toHaveText(t("support.title"));
+  // Navigation announces the heading on the next animation frame. Wait for
+  // that focus handoff before tests focus controls and send keyboard input.
+  await expect(page.locator("#support-title")).toBeFocused();
+});
+
+test("Ask requires 20 trimmed characters and clears validation after sending", async ({
+  page,
+}) => {
+  let requests = 0;
+  await page.route("**/v1/support", (route) => {
+    requests++;
+    return route.fulfill({
+      json: { outcome: "unknown", answer: "", sources: [] },
+    });
+  });
+  const field = page.locator("support-view textarea");
+  const send = page.locator("[data-send]");
+  const hint = page.locator("[data-question-hint]");
+  await expect(send).toBeDisabled();
+  await expect(hint).toBeHidden();
+  await field.fill("  " + "a".repeat(19) + "  ");
+  await expect(send).toBeDisabled();
+  await expect(hint).toHaveText(t("support.questionHint"));
+  await expect(hint).toBeVisible();
+  expect(requests).toBe(0);
+  await field.fill("a".repeat(20));
+  await expect(send).toBeEnabled();
+  await expect(hint).toBeHidden();
+  await send.click();
+  await expect(page.locator(".support__turn")).toHaveCount(1);
+  expect(requests).toBe(1);
+  await expect(field).toHaveValue("");
+  await expect(send).toBeDisabled();
+  await expect(hint).toBeHidden();
 });
 
 test("Help is a screen in the navigation stack and clears on leaving", async ({
@@ -40,10 +77,10 @@ test("Help is a screen in the navigation stack and clears on leaving", async ({
   await page.route("**/v1/support", (route) =>
     route.fulfill({ json: { outcome: "unknown", answer: "", sources: [] } }),
   );
-  await page.locator("support-view textarea").fill("Question");
+  await page.locator("support-view textarea").fill("How do I finish my check?");
   await page.locator("[data-send]").click();
   await expect(page.locator(".support__turn")).toHaveCount(1);
-  await page.locator("support-view [data-back]").click();
+  await page.locator("support-view [data-menu-back]").click();
   await expect(page.locator("today-view")).toBeVisible();
   await expect(page.locator("support-view")).toHaveCount(0);
   await page.goForward();
@@ -53,7 +90,7 @@ test("Help is a screen in the navigation stack and clears on leaving", async ({
   await expect(page.locator("today-view")).toBeVisible();
 });
 
-test("responses cite sources, collapse, delete and clear", async ({ page }) => {
+test("responses cite sources, collapse and clear", async ({ page }) => {
   await page.route("**/v1/support", (route) =>
     route.fulfill({
       json: {
@@ -69,15 +106,18 @@ test("responses cite sources, collapse, delete and clear", async ({ page }) => {
       },
     }),
   );
-  for (const question of ["First question", "Second question"]) {
+  for (const question of [
+    "How do I finish my first check?",
+    "How do I finish my second check?",
+  ]) {
     await page.locator("support-view textarea").fill(question);
     await page.locator("[data-send]").click();
     await expect(page.locator(".support__turn").last()).toContainText(question);
   }
   const first = page.locator(".support__turn").first();
   await expect(first.locator("script")).toHaveCount(0);
-  await first.locator("details details summary").click();
-  await expect(first.locator("details details p")).toBeVisible();
+  await first.locator(".support__source summary").click();
+  await expect(first.locator(".support__source p")).toBeVisible();
   const sourceSpacing = await first
     .locator(".support__source summary")
     .evaluate((el) => {
@@ -96,12 +136,13 @@ test("responses cite sources, collapse, delete and clear", async ({ page }) => {
   await page.screenshot({
     path: test.info().outputPath("support-source-spacing.png"),
   });
-  await first.locator("summary").first().click();
-  await expect(first.locator("p").first()).toBeHidden();
-  await first.locator("summary").first().press("Enter");
-  await expect(first.locator("p").first()).toBeVisible();
-  await first.locator("[data-delete-response]").click();
-  await expect(page.locator(".support__turn")).toHaveCount(1);
+  const toggle = first.locator(".support__sources-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(first.locator(".support__sources")).toBeHidden();
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(first.locator(".support__source p")).toBeVisible();
   await page.locator("[data-clear]").click();
   await expect(page.locator(".support__turn")).toHaveCount(0);
   await expect(page.locator("support-view textarea")).toBeFocused();
@@ -118,7 +159,9 @@ test("shows safe fallbacks and email", async ({ page }) => {
             : { json: { outcome, answer: "", sources: [] } },
       ),
     );
-    await page.locator("support-view textarea").fill("Help me");
+    await page
+      .locator("support-view textarea")
+      .fill("Please help me finish my check");
     await page.locator("[data-send]").click();
     await expect(page.locator(".support__turn").last()).toContainText(
       t(`support.${outcome === "off_topic" ? "offTopic" : outcome}`),
@@ -147,11 +190,11 @@ test("leaving aborts pending answers and prevents stale updates", async ({
       .fulfill({ json: { outcome: "unknown", answer: "", sources: [] } })
       .catch(() => {});
   });
-  await page.locator("support-view textarea").fill("Question");
+  await page.locator("support-view textarea").fill("How do I finish my check?");
   await page.locator("[data-send]").click();
   await expect.poll(() => count).toBe(1);
   await expect(page.locator("[data-send]")).toBeDisabled();
-  await page.locator("support-view [data-back]").click();
+  await page.locator("support-view [data-menu-back]").click();
   await expect(page.locator("support-view")).toHaveCount(0);
   release?.();
   await page.goForward();
@@ -168,8 +211,10 @@ test("fits desktop and mobile and passes accessibility", async ({ page }) => {
         .evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
   }
-  await page.locator("support-view [data-back]").focus();
+  await page.locator("support-view [data-menu-back]").focus();
   await page.keyboard.press("Tab");
+  await expect(page.locator("[data-starter]").first()).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
   await expect(page.locator("support-view textarea")).toBeFocused();
   const results = await new AxeBuilder({ page })
     .include("support-view")
@@ -185,6 +230,7 @@ test("direct Help loads and refreshes work, with Home as the Back fallback", asy
   await direct.route("**/v1/**", (route) =>
     route.fulfill({ json: { checks: [], tasks: [], sites: [] } }),
   );
+  await routeHomeLists(direct);
   await direct.goto("/help");
   await expect(direct.locator("support-view h1")).toHaveText(
     t("support.title"),
@@ -193,8 +239,65 @@ test("direct Help loads and refreshes work, with Home as the Back fallback", asy
   await expect(direct.locator("support-view h1")).toHaveText(
     t("support.title"),
   );
-  await direct.locator("support-view [data-back]").click();
+  await direct.locator("support-view [data-menu-back]").click();
   await expect(direct).toHaveURL(/\/today$/);
   await expect(direct.locator("today-view")).toBeVisible();
   await direct.close();
 });
+
+test("starters submit once and return when the conversation is cleared", async ({
+  page,
+}) => {
+  /** @type {string[]} */
+  const questions = [];
+  await page.route("**/v1/support", (route) => {
+    questions.push(route.request().postDataJSON().question);
+    return route.fulfill({ json: { outcome: "unknown" } });
+  });
+  const starters = page.locator("[data-starters]");
+  const first = page.locator("[data-starter]").first();
+  const question = (await first.locator("span").textContent())?.trim() || "";
+  await first.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".support__turn")).toHaveCount(1);
+  expect(questions).toEqual([question]);
+  await expect(starters).toBeHidden();
+  await expect(page.locator("support-view textarea")).toHaveValue("");
+  await page.locator("[data-clear]").click();
+  await expect(page.locator(".support__turn")).toHaveCount(0);
+  await expect(starters).toBeVisible();
+  await expect(page.locator("support-view textarea")).toBeFocused();
+});
+
+for (const [id, label] of [
+  ["FAQ-13", "support.sourceFaq"],
+  ["GUIDE-01", "support.sourceGuide"],
+  ["POLICY-04", "support.sourceDoc"],
+]) {
+  test(`labels ${id} with its source document`, async ({ page }) => {
+    await page.route("**/v1/support", (route) =>
+      route.fulfill({
+        json: {
+          outcome: "answered",
+          answer: "Synthetic answer.",
+          sources: [
+            { id, title: "Synthetic source", text: "Synthetic excerpt." },
+          ],
+        },
+      }),
+    );
+    await page.locator("[data-starter]").first().click();
+    await expect(page.locator(".support__source-doc")).toHaveText(
+      t(label, { id }),
+    );
+    await page
+      .locator("support-view textarea")
+      .fill("An unsent question draft");
+    await page.locator("[data-clear]").click();
+    await expect(page.locator(".support__turn")).toHaveCount(0);
+    await expect(page.locator("[data-starters]")).toBeVisible();
+    await expect(page.locator("support-view textarea")).toHaveValue(
+      "An unsent question draft",
+    );
+  });
+}

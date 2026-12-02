@@ -1,3 +1,4 @@
+import { assignmentPointerDelete } from "../lib/assignment-pointers.js";
 import {
   getPerson,
   updatePersonRecord,
@@ -285,9 +286,13 @@ export const getProgram = (event) =>
       queryChildren(programId, "USER#"),
     ]);
     if (!program.Item) return jsonResponse(404, { error: "not_found" });
+    const currentProgram = program.Item;
     return jsonResponse(200, {
-      program: program.Item,
-      sites: sites.Items ?? [],
+      program: currentProgram,
+      sites: (sites.Items ?? []).map((site) => ({
+        ...site,
+        programName: currentProgram.name,
+      })),
       users: users.Items ?? [],
     });
   });
@@ -839,13 +844,20 @@ async function removeSiteManager(event, programId, userId, user) {
     /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
     const items = [];
     if (assignment) {
-      items.push({
-        Delete: {
-          TableName: tableName,
-          Key: { pk: `SITE#${siteId}`, sk: `ASSIGNED_USER#${userId}` },
-          ConditionExpression: "attribute_exists(pk)",
+      items.push(
+        {
+          Delete: {
+            TableName: tableName,
+            Key: { pk: `SITE#${siteId}`, sk: `ASSIGNED_USER#${userId}` },
+            ConditionExpression: "attribute_exists(pk)",
+          },
         },
-      });
+        assignmentPointerDelete(tableName, {
+          programId: String(assignment.programId || programId),
+          userId,
+          siteId,
+        }),
+      );
     }
     items.push(
       await sitePrimaryContactChange(tableName, siteId, now, {
@@ -907,7 +919,7 @@ async function removeSiteManager(event, programId, userId, user) {
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const updateProgram = (event) =>
-  adminOnly(event, async (body) => {
+  supervisorOnly(event, async (body) => {
     const programId = event.pathParameters?.programId ?? "";
     const name = clean(body.name);
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -923,8 +935,16 @@ export const updateProgram = (event) =>
     if (!current || current.status === "inactive") {
       return jsonResponse(404, { error: "program_not_found" });
     }
+    if (
+      body.expectedUpdatedAt !== undefined &&
+      body.expectedUpdatedAt !== (current.updatedAt || "")
+    )
+      return jsonResponse(409, { error: "program_update_conflict" });
     const now = new Date().toISOString();
-    const contact = normalizeContact(body.contact);
+    const contact =
+      body.contact === undefined
+        ? current.contact || normalizeContact(null)
+        : normalizeContact(body.contact);
     const oldName = String(current.name ?? "");
     const oldSearchSk = programSearchSk(oldName, programId);
     const newSearchSk = programSearchSk(name, programId);
@@ -937,11 +957,15 @@ export const updateProgram = (event) =>
           UpdateExpression:
             "SET #name = :name, contact = :contact, updatedAt = :now",
           ConditionExpression:
-            "attribute_exists(pk) AND #status = :active AND #name = :oldName",
+            "attribute_exists(pk) AND #status = :active AND #name = :oldName" +
+            (current.updatedAt
+              ? " AND updatedAt = :expected"
+              : " AND attribute_not_exists(updatedAt)"),
           ExpressionAttributeNames: { "#name": "name", "#status": "status" },
           ExpressionAttributeValues: {
             ":name": name,
             ":oldName": oldName,
+            ...(current.updatedAt ? { ":expected": current.updatedAt } : {}),
             ":contact": contact,
             ":now": now,
             ":active": "active",

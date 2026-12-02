@@ -8,6 +8,7 @@ import {
   AdminRemoveUserFromGroupCommand,
   AdminResetUserPasswordCommand,
   AdminUpdateUserAttributesCommand,
+  AdminUserGlobalSignOutCommand,
   ListUsersInGroupCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import {
@@ -43,6 +44,8 @@ const {
   getMyProfile,
   updateMyProfile,
   inviteAdminUser,
+  lookupAdminInvitation,
+  reinstateAdminUser,
   reinviteAdminUser,
   resetAdminUserPassword,
   suspendAdminUser,
@@ -616,6 +619,81 @@ describe("Compliance administrator lifecycle", () => {
         ([command]) => command instanceof AdminDisableUserCommand,
       ),
     ).toHaveLength(1);
+    expect(
+      cognitoSend.mock.calls.filter(
+        ([command]) => command instanceof AdminUserGlobalSignOutCommand,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("reports a suspension as done when only the follow-up sign-out fails", async () => {
+    ddbSend.mockResolvedValue({});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    cognitoSend.mockImplementation(async (command) => {
+      if (command instanceof AdminGetUserCommand) {
+        const username = String(command.input.Username);
+        return user(username, `${username}-sub`);
+      }
+      if (command instanceof ListUsersInGroupCommand) {
+        return {
+          Users: [
+            user("one@example.org", "one@example.org-sub"),
+            user("two@example.org", "two@example.org-sub"),
+          ],
+        };
+      }
+      if (command instanceof AdminUserGlobalSignOutCommand) {
+        throw Object.assign(new Error("throttled"), {
+          name: "TooManyRequestsException",
+        });
+      }
+      return {};
+    });
+
+    const response = await call(
+      suspendAdminUser,
+      event(undefined, { username: "one@example.org" }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(String(response.body))).toMatchObject({
+      user: { enabled: false },
+      signOut: "failed",
+    });
+    expect(
+      cognitoSend.mock.calls.filter(
+        ([command]) => command instanceof AdminDisableUserCommand,
+      ),
+    ).toHaveLength(1);
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(logged).toContain("AdminSignOutFailed");
+    expect(logged).not.toContain("one@example.org");
+  });
+
+  it("blocks self-reinstate and self-promotion to supervisor", async () => {
+    cognitoSend.mockResolvedValue(user("caller@example.org", "caller-sub"));
+    const selfReinstate = await call(
+      reinstateAdminUser,
+      event(undefined, { username: "caller@example.org" }),
+    );
+    expect(selfReinstate.statusCode).toBe(409);
+    expect(JSON.parse(String(selfReinstate.body))).toEqual({
+      error: "cannot_reinstate_self",
+    });
+
+    ddbSend.mockResolvedValueOnce({});
+    ddbSend.mockResolvedValueOnce({});
+    const selfPromote = await call(
+      updateAdminUserRole,
+      event(
+        { role: "compliance-supervisor" },
+        { username: "caller@example.org" },
+      ),
+    );
+    expect(selfPromote.statusCode).toBe(409);
+    expect(JSON.parse(String(selfPromote.body))).toEqual({
+      error: "cannot_change_own_role",
+    });
   });
 
   it("resends a pending invitation for an administrator", async () => {
@@ -869,4 +947,105 @@ it("skips account enrichment without a configured pool", async () => {
 it("does not hide a configured pool's directory failures", async () => {
   cognitoSend.mockRejectedValue(new Error("directory unavailable"));
   await expect(loadAdminDirectory()).rejects.toThrow("directory unavailable");
+});
+
+describe("invitation directory lookup", () => {
+  it("finds a normalized email without requiring a Cognito account and exposes only contact fields", async () => {
+    ddbSend.mockResolvedValue({
+      Item: {
+        pk: "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
+        sk: "MANAGER#alex@example.org",
+        email: "alex@example.org",
+        firstName: "Alex",
+        lastName: "Example",
+        phone: "415-555-0100",
+        phoneExtension: "12",
+        departmentId: "example",
+        departmentName: "Example department",
+        privateField: "internal",
+      },
+    });
+    const response = await call(
+      lookupAdminInvitation,
+      event({ email: " Alex@Example.org " }),
+    );
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(String(response.body))).toEqual({
+      profile: {
+        email: "alex@example.org",
+        firstName: "Alex",
+        lastName: "Example",
+        phone: "415-555-0100",
+        phoneExtension: "12",
+        departmentId: "example",
+        departmentName: "Example department",
+      },
+    });
+    expect(ddbSend.mock.calls[0][0].input).toMatchObject({
+      Key: {
+        pk: "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
+        sk: "MANAGER#alex@example.org",
+      },
+      ConsistentRead: true,
+    });
+    expect(cognitoSend).not.toHaveBeenCalled();
+  });
+
+  it("returns null for a new email", async () => {
+    const response = await call(
+      lookupAdminInvitation,
+      event({ email: "new@example.org" }),
+    );
+    expect(JSON.parse(String(response.body))).toEqual({ profile: null });
+  });
+
+  it("rejects malformed addresses before reading the directory", async () => {
+    expect(
+      (await call(lookupAdminInvitation, event({ email: "invalid" })))
+        .statusCode,
+    ).toBe(400);
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  it("requires a supervisor before reading personal details", async () => {
+    const request = event({ email: "alex@example.org" });
+    request.requestContext.authorizer.jwt.claims["cognito:groups"] =
+      "compliance-manager";
+    expect((await call(lookupAdminInvitation, request)).statusCode).toBe(403);
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  it("accepts equivalent phone formatting while preserving profile identity conflicts", async () => {
+    const profile = {
+      pk: "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
+      sk: "MANAGER#alex@example.org",
+      email: "alex@example.org",
+      firstName: "Alex",
+      lastName: "Example",
+      phone: "415-555-0100",
+    };
+    ddbSend.mockResolvedValueOnce({ Item: profile }).mockResolvedValue({});
+    cognitoSend.mockImplementation(async (command) =>
+      command instanceof AdminGetUserCommand
+        ? user("alex@example.org", "alex-sub")
+        : {},
+    );
+    const body = {
+      email: "alex@example.org",
+      firstName: "Alex",
+      lastName: "Example",
+      phone: "+1 (415) 555-0100",
+      role: "compliance-supervisor",
+    };
+    expect((await call(inviteAdminUser, event(body))).statusCode).toBe(201);
+    ddbSend.mockResolvedValueOnce({ Item: profile });
+    const conflict = await call(
+      inviteAdminUser,
+      event({ ...body, firstName: "Different" }),
+    );
+    expect(conflict.statusCode).toBe(409);
+    expect(JSON.parse(String(conflict.body))).toEqual({
+      error: "compliance_profile_conflict",
+    });
+  });
 });

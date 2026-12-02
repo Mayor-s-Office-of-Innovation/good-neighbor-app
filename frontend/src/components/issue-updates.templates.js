@@ -3,7 +3,14 @@ import { MAX_TASK_UPDATE_TEXT } from "../domain/task-update-draft.js";
 import { html, escapeHtml, escapeAttr } from "../lib/html.js";
 import { hasKey, t } from "../i18n/i18n.js";
 import { rulebookText } from "../i18n/rulebook.js";
-import { formatPacificDateTime } from "../domain/task-updates.js";
+import {
+  cityNoteLabelKey,
+  cityNoteStatus,
+  formatPacificDateTime,
+} from "../domain/task-updates.js";
+import { artifactPhoto } from "./artifact-photo.templates.js";
+import { yesNoChoice } from "./yes-no-choice.js";
+import "./status-ticker.css";
 
 /** @param {string} type */
 export function taskUpdateTimelineTone(type) {
@@ -50,7 +57,36 @@ export function taskUpdateActions() {
   </div>`;
 }
 
-/** @param {Record<string, any>} update @param {Record<string, any>} task @param {Map<string, string>} mediaUrls @param {string} title */
+/**
+ * Where the update's "no longer need City help" note stands. Users can't
+ * retry it (the queue retries, then operators), so this is a label only.
+ * @param {Record<string, any>} update
+ */
+function cityNoteState(update) {
+  const status = cityNoteStatus(update);
+  const key = cityNoteLabelKey(status);
+  if (!key) return "";
+  const failed = status === "failed";
+  // Reuses the status ticker's look so no new CSS lands in the main bundle.
+  return html`<span
+    class="status-ticker status-ticker--${failed ? "danger" : "muted"}"
+    data-city-note-status="${escapeAttr(status)}"
+  >
+    <wa-icon
+      name="${failed ? "triangle-exclamation" : "paper-plane"}"
+      aria-hidden="true"
+    ></wa-icon>
+    <span>${escapeHtml(t(key))}</span>
+  </span>`;
+}
+
+/**
+ * `mediaUrls` retains the original and thumbnail URLs for each photo.
+ * @param {Record<string, any>} update
+ * @param {Record<string, any>} task
+ * @param {Map<string, string | {downloadUrl: string, thumbnailUrl?: string}>} mediaUrls
+ * @param {string} title
+ */
 export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
   if (
     !duplicateUiEnabled() &&
@@ -101,6 +137,7 @@ export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
             >${escapeHtml(formatPacificDateTime(update.occurredAt))}</time
           >`
         : ""}
+      ${cityNoteState(update)}
       ${update.type === "city_status" && cityText
         ? html`<p>${escapeHtml(cityText)}</p>`
         : ""}
@@ -129,14 +166,17 @@ export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
                     "",
                 )}"
                 data-photo-time="${escapeAttr(update.occurredAt)}"
+                data-full-src="${escapeAttr(
+                  timelinePhotoUrl(mediaUrls.get(artifactId), true),
+                )}"
               >
-                <img
-                  class="task-update__photo"
-                  src="${escapeAttr(mediaUrls.get(artifactId))}"
-                  alt="${escapeAttr(
-                    t("taskUpdate.photo.updateAlt", { title }),
-                  )}"
-                />
+                ${artifactPhoto({
+                  className: "task-update__photo",
+                  src: timelinePhotoUrl(mediaUrls.get(artifactId)),
+                  checkId: task.checkId,
+                  artifactId,
+                  alt: t("taskUpdate.photo.updateAlt", { title }),
+                })}
               </button>`
             : "",
         )
@@ -157,34 +197,14 @@ export function cityHelpQuestion(needed, disabled = false) {
     aria-labelledby="city-help-title"
   >
     <h3 id="city-help-title">${escapeHtml(t("taskUpdate.cityHelp.title"))}</h3>
-    <div class="task-update__actions">
-      <button
-        type="button"
-        class="btn-ink"
-        data-city-help="yes"
-        aria-pressed="${needed === true}"
-        ${disabled ? "disabled" : ""}
-      >
-        ${escapeHtml(t("taskUpdate.cityHelp.yes"))}
-      </button>
-      <button
-        type="button"
-        class="btn-outline"
-        data-city-help="no"
-        aria-pressed="${needed === false}"
-        aria-describedby="city-help-note"
-        ${disabled ? "disabled" : ""}
-      >
-        ${escapeHtml(t("taskUpdate.cityHelp.no"))}
-      </button>
-    </div>
-    <p
-      id="city-help-note"
-      class="task-update__city-help-note"
-      ${needed === false ? "" : "hidden"}
-    >
-      ${escapeHtml(t("taskUpdate.cityHelp.notice"))}
-    </p>
+    ${yesNoChoice({
+      name: "city-help",
+      value: needed,
+      yesLabel: t("taskUpdate.cityHelp.yes"),
+      noLabel: t("taskUpdate.cityHelp.no"),
+      disabled,
+      className: "task-update__actions",
+    })}
   </section>`;
 }
 
@@ -206,4 +226,17 @@ ${escapeHtml(text)}</textarea
       ${escapeHtml(t("common.clearAll"))}
     </button>
   </div>`;
+}
+
+/**
+ * @param {string | {downloadUrl: string, thumbnailUrl?: string} | undefined} media
+ * @param {boolean} [original]
+ */
+function timelinePhotoUrl(media, original = false) {
+  if (typeof media === "string") return media;
+  return (
+    (original
+      ? media?.downloadUrl
+      : media?.thumbnailUrl || media?.downloadUrl) || ""
+  );
 }

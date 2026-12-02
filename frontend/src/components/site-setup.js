@@ -6,6 +6,10 @@
 */
 import "./site-setup.css";
 import {
+  forgetSetupCode,
+  rememberSetupCode,
+} from "../services/pending-setup-code.js";
+import {
   bindingFromSession,
   getSite,
   saveDiscoveredBindings,
@@ -41,7 +45,13 @@ export class SiteSetup extends HTMLElement {
     this._targetSiteId = this.getAttribute("data-target-site-id") || "";
     this._targetSiteName = this.getAttribute("data-target-site-name") || "";
     this._canCancel = this.hasAttribute("data-can-cancel");
-    this._code = formatSiteCode(readCodeFromUrl());
+    const urlCode = readCodeFromUrl();
+    this._code = formatSiteCode(urlCode);
+    if (this._code) {
+      // Off the address bar now, but kept for "Open in browser" until validated.
+      rememberSetupCode(urlCode);
+      stripCodeFromUrl();
+    }
     const enrollment = readEnrollmentFromUrl();
     this._enrollment = enrollment;
     this._checking = false;
@@ -259,6 +269,9 @@ export class SiteSetup extends HTMLElement {
   // recreate the field and drop focus mid-entry).
   _onInput() {
     this._code = formatSiteCode(this._otp.value);
+    this._enrollmentReference = "";
+    this.querySelector("[data-support-reference]")?.remove();
+    this._otp.setAttribute("aria-invalid", "false");
     if (this._error) {
       this._error = "";
       this._otp.classList.remove("login__otp--error");
@@ -389,9 +402,11 @@ export class SiteSetup extends HTMLElement {
       this._request.message = result.message;
     } else {
       this._request.error =
-        result.reason === "invalid"
-          ? t("setup.error.requestInvalid")
-          : t("setup.error.request");
+        result.reason === "limited"
+          ? t("setup.enrollment.limited")
+          : result.reason === "invalid"
+            ? t("setup.error.requestInvalid")
+            : t("setup.error.request");
     }
     this._render();
   }
@@ -410,8 +425,9 @@ export class SiteSetup extends HTMLElement {
     if (this._cancelled || generation !== this._validationGeneration) return;
     if (!result.ok) {
       this._checking = false;
-      this._error =
-        result.reason === "limited"
+      this._error = ["used", "expired", "cancelled"].includes(result.reason)
+        ? t(`setup.enrollment.${result.reason}`)
+        : result.reason === "limited"
           ? t("setup.enrollment.limited")
           : result.reason === "network"
             ? t("setup.error.network")
@@ -421,6 +437,7 @@ export class SiteSetup extends HTMLElement {
     }
 
     if (result.enrollment) {
+      forgetSetupCode();
       stripCodeFromUrl();
       await this._redeemEnrollment({ code: result.code });
       return;
@@ -438,6 +455,7 @@ export class SiteSetup extends HTMLElement {
       this._render();
       return;
     }
+    forgetSetupCode();
     stripCodeFromUrl();
     // Register the device and mint its session (Option 4 device auth —
     // docs/adr/0010): the token rides the site record; after this point the
@@ -447,6 +465,12 @@ export class SiteSetup extends HTMLElement {
       session = await registerDevice(result.code);
       if (this._cancelled || generation !== this._validationGeneration) return;
     } catch (err) {
+      if (err?.status === 429) {
+        this._checking = false;
+        this._error = t("setup.enrollment.limited");
+        this._render();
+        return;
+      }
       if (err instanceof Error && err.name === "InvalidSiteCodeError") {
         this._checking = false;
         this._error = t("setup.error.invalidCode");
@@ -465,7 +489,6 @@ export class SiteSetup extends HTMLElement {
     let site;
     try {
       site = await setSite(providerSite.name, {
-        code: result.code,
         providerSiteId: providerSite.id,
         ...bindingFromSession(session),
         siteId: providerSite.siteId,
@@ -488,6 +511,12 @@ export class SiteSetup extends HTMLElement {
       const current = await getSite();
       const session = await redeemEnrollmentGrant(grantId, token, {
         physicalDeviceId: current?.physicalDeviceId,
+        ...(current?.physicalDeviceId && current?.token
+          ? { proofToken: current.token }
+          : {}),
+        ...(current?.physicalDeviceId && current?.refreshToken
+          ? { proofRefreshToken: current.refreshToken }
+          : {}),
         ...(code ? { code } : {}),
       });
       if (this._cancelled) return;
@@ -518,8 +547,14 @@ export class SiteSetup extends HTMLElement {
         enrollment_access_unavailable: "setup.enrollment.unavailable",
         enrollment_conflict: "setup.enrollment.conflict",
       };
-      this._error = t(messages[err?.code] || "setup.enrollment.failed");
-      this._enrollmentReference = err?.requestId || "";
+      this._error = t(
+        err?.status === 429
+          ? "setup.enrollment.limited"
+          : messages[err?.code] || "setup.enrollment.failed",
+      );
+      this._enrollmentReference = messages[err?.code]
+        ? ""
+        : err?.requestId || "";
       this._render();
     }
   }

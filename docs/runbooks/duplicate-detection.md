@@ -2,6 +2,11 @@
 
 ## Deployment status and order
 
+Duplicate processing is deployed in dev and prod. Environment configuration and
+the deployed event-source mappings determine activation; the module default is
+not evidence that a particular environment is disabled. The sequence below is
+the provisioning/redeployment procedure, not a claim that live queues are unused.
+
 Use the repositories' CI pipelines; do not run Terraform plan/apply locally.
 
 1. Deploy the analyzer comparison handler/contract and infrastructure first. Its
@@ -221,19 +226,37 @@ lifecycle deletion must still be verified after deployment.
 ## Independent frontend rollout flag
 
 The public, authenticated site response includes
-`site.featureFlags.duplicateDetection`. It defaults to false and controls display
+`site.featureFlags.duplicateDetection`. It defaults to true and controls display
 only. It does not change the worker, persisted links, shared action routing or
 human separation overrides. The UI fails closed when fresh settings cannot be
 loaded; reload after changing the flag. Browser reloads fetch current settings.
 
 The flag is stored on the site's `SITE#<siteId>` / `#META` DynamoDB item as the
-boolean `featureFlags.duplicateDetection`. Missing, false, and non-boolean values
-all fail closed. Change the item through an authorized operational or admin path;
+boolean `featureFlags.duplicateDetection`. Only an explicit boolean false disables display; a missing flag defaults to enabled. Change the item through an authorized operational or admin path;
 the next site-settings request sees the change without a Terraform apply, Lambda
 deployment, or frontend build. Preserve any other keys already present in the
 `featureFlags` map when updating it.
 
-Keep the backend `enable_duplicate_detection` Terraform flag independent. Backend
+The shared dev/prod deployment workflow runs
+`backend/scripts/enable-duplicate-ui.mjs --apply` before publishing the frontend.
+It enables all existing Sites (including previously false flags), preserving other
+feature flags. Per-Site `duplicateUiRolloutVersion: 1` markers make interrupted
+runs resumable without changing already-migrated Sites. After the full apply
+succeeds, an environment-wide `MIGRATION#DUPLICATE_UI_V1 / #META` record with
+`completed: true` closes the rollout. Later dry runs and applies do not scan or
+modify Sites, including newly created Sites with an explicit operator rollback.
+The script defaults to dry-run, paginates the table, and fails on concurrent
+settings edits so it can safely resume. New Sites inherit the enabled API default.
+
+Successful explicit 311 filing collapses all matched observations into the
+canonical original in In progress, including observations generated after filing
+began. Evidence and underlying task records remain intact. Pending and failed
+filings retain their submission state; they are not shown as successful filings.
+State-only cache refreshes preserve confirmed relations while revalidating; edits
+to evidence and explicit separation discard them.
+
+The backend `enable_duplicate_detection` Terraform flag defaults to true in the
+module and dev environment; prod also explicitly enables it. Keep it independent. Backend
 on/UI off permits operational observation before exposing the experience; disabling
 the site flag affects presentation only and does not stop matching or unlink
 persisted results.
@@ -322,9 +345,16 @@ only dev opts in on this branch. Before production enablement, choose a measured
 below that stage's effective limit and configure it explicitly. Do not copy dev's 3/s
 setting into a production endpoint still limited to 1/s. Roll out through CI, then
 verify queue age, comparison failures, gateway 429s and first-match/full-search latency.
-The worker needs `UpdateItem` on the `DUP_COMPARISON_PACER` partition only; existing
-`GetItem` permission supports consistent reads after a permit collision. No new table,
-index, secret or cache-version change is required.
+
+The [duplicate worker policy](../../infra/modules/app/duplicates.tf) grants
+`dynamodb:UpdateItem` on the application table for two purposes:
+
+- **Comparison pacing.** Standalone updates require the `DUP_COMPARISON_PACER`
+  partition key. The worker uses `GetItem` for a consistent read after a permit collision.
+- **Link reconciliation.** The worker updates the original task in the same transaction
+  that writes the duplicate link. If reconciliation reports `AccessDeniedException`,
+  check that the deployed role allows `UpdateItem` for `dynamodb:LeadingKeys` matching
+  `SITE#?*` when `dynamodb:EnclosingOperation` is `TransactWriteItems`.
 
 ## Candidate fanout and worker sizing
 
@@ -386,7 +416,7 @@ batch failed schema validation in the 32-worker cohort after both analyzer
 assessments. The worker retained failed-candidate diagnostics; treat this as an
 incomplete search rather than a clean negative. The observation does not establish
 that concurrency caused the model failure. Raising concurrency does not remediate
-either issue. Keep production detection disabled until the matching
+either issue. Before further production expansion, ensure the matching
 controls and incomplete-batch behavior have been investigated and validated.
 
 
@@ -400,9 +430,9 @@ production stage prepares 128 comparison Lambda slots and a four-request/second,
 burst-eight dedicated comparison usage plan. Normal analysis controls are separate.
 Account/model quotas and Lambda reservation headroom remain deployment prerequisites.
 
-`enable_duplicate_detection = false` remains explicit in production. No Site flags
-are changed by this configuration. Promotion can install the prepared configuration
-without starting duplicate jobs. Do not raise traffic or enable detection until the
+Production configuration now enables `enable_duplicate_detection`. Site flags
+control presentation separately from background processing. For a future staged
+rollout, deploy with processing disabled until the
 representative dev load tests and controlled fanout/recovery checks,
 matching-quality review and production permission/quota checks are accepted.
 Backend activation applies to every Site: the dispatcher and worker do not enforce
@@ -450,3 +480,57 @@ Deployment and activation order:
    429 amplification and DLQ growth before expanding. The site flag rolls back
    presentation; disabling the backend flag through CI stops new matching work.
    Neither action purges queues, deletes links or reverses completed user actions.
+
+### Card deletion and count stability
+
+Deleting a linked duplicate dismisses only that card. Deleting an original
+also dismisses its still-linked duplicates across all task statuses. Explicitly
+separated cards are excluded. Existing action/status group presentation is unchanged.
+The confirmation dialog reads the server-owned scope before enabling Delete;
+if membership changes before saving, the request returns 409 and the user must
+reopen the dialog.
+Deletion preparation uses `GET /v1/tasks/{taskId}/details?view=deletion`, which
+validates scope without resolving the task's action catalog. Missing or retired
+policy versions therefore do not block deletion. Normal task details and action
+editing retain their catalog requirements. New task-backed deletions require a
+nonempty, unique `deletionTaskIds` list matching the current server scope;
+older clients without that confirmation are rejected without writes and must
+reload the app. Replays of committed deletions return the saved scope.
+
+Task-backed deletions atomically supersede the affected tasks and write
+`ISSUE_DELETION#` receipts in one DynamoDB transaction. These are app-owned
+confirmed user deletions (`deletionOrigin: app`); analyzer evidence is retained and no external analyzer rejection
+is required. Receipts also suppress stale worklist, guidance, and pending-question
+reads. Retrying an accepted deletion returns its saved scope. Legacy conditions
+without task cards retain the existing analyzer rejection flow.
+
+Duplicate-link writes advance `duplicateGroupVersion` on the original task.
+Deletion revalidates saved candidate links against the current analysis, matching
+results, guidance pointers, and separation records. A settled non-match is excluded;
+unsettled evidence blocks group confirmation rather than silently deleting part of
+it. The dialog also offers an explicit **Delete this card only** choice. It reads
+and validates the selected task independently (`?view=selected`) and sends
+`deletionMode: "selected"` with exactly that task ID. This path never traverses
+links or waits for matching; it atomically retires only the selected task and
+writes its durable dismissal receipt. Remaining sightings become independently
+actionable if their original is removed. Matching retries cannot revive the
+dismissed card. Failed scope checks and oversized groups leave this choice
+available; already-deleted cards offer a list refresh instead.
+The transaction guards those evidence snapshots (including previously absent
+invalidation fields), member task versions, and link revisions. Traversal stays
+within the selected component, so an unrelated cyclic group does not block it.
+Task retirement and link-version writes use targeted updates to preserve concurrent
+311 results. Action adoption additionally guards the integration fields it copies.
+Groups exceeding DynamoDB's 100-operation transaction limit fail before any card
+is deleted; users can remove cards individually. Ordinary task-details reads do
+not calculate deletion scope. Non-adopting link writes stamp membership without
+requiring the previous stamp or foreground timestamp to match, and retry transient
+transaction cancellations up to twice with fresh reads. Action adoption retains
+its stricter guards and does not automatically retry a stale adoption snapshot.
+
+The client overlays the complete confirmed scope during the Undo window, hiding
+or restoring all affected cards together. The To do badge subtracts only cards
+it currently counts. Saving refreshes only deleted task IDs and their cached
+original, preserving confirmed match presentation while the lookup is pending;
+unrelated matches are retained. A failed save removes the overlay and shows the
+existing error toast.

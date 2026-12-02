@@ -40,12 +40,28 @@ it("preserves labels for unknown historical rules", () => {
   ).toBe("Historical action");
 });
 
-it("uses v8 labels without the legacy phone-number suffix", () => {
+it.each([
+  "actions-escalations-v8",
+  "actions-escalations-v9",
+  "actions-escalations-v10",
+  "actions-escalations-v11",
+])("uses %s labels without the legacy phone-number suffix", (policyVersion) => {
   expect(
     taskActionLabel({
-      policyVersion: "actions-escalations-v8",
+      policyVersion,
       ruleId: "THREAT-1",
       buttons: ["Call SFPD"],
     }),
   ).toBe("Call SFPD");
+});
+
+it("uses an edited action label even on an older policy task", () => {
+  expect(
+    taskActionLabel({
+      policyVersion: "actions-escalations-v5",
+      ruleId: "LITTER-1",
+      actionOverride: { ruleId: "GRAFFITI-2" },
+      buttons: ["File 311 ticket"],
+    }),
+  ).toBe("File 311 ticket");
 });

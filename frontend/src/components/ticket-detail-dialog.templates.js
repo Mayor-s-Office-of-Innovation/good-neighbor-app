@@ -91,7 +91,10 @@ export function ticketDetailDialog({ detail, state }) {
         ? html`<p role="status">${escapeHtml(t("ticket.loading"))}</p>`
         : ""}
       ${state === "error"
-        ? html`<div role="alert">
+        ? html`<div
+            class="app-error app-error--panel app-error--neutral"
+            role="alert"
+          >
             <p>${escapeHtml(t("ticket.loadError"))}</p>
             <button
               type="button"
@@ -233,7 +236,8 @@ export function ticketDetailDialog({ detail, state }) {
             </section>
             <section class="ticket-detail__updates">
               <h3>${escapeHtml(t("ticket.updates.title"))}</h3>
-              ${detail.task?.status === "in_progress"
+              ${(detail.task?.canUpdate ??
+              detail.task?.status === "in_progress")
                 ? taskUpdateActions()
                 : ""}
               ${events.length

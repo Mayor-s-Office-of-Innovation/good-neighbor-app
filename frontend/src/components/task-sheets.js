@@ -15,7 +15,10 @@ import {
   slideCompletedCard,
 } from "./analysis-card-completion.js";
 import { createTaskUpdate } from "../services/api.js";
-import { showToast, showTaskUpdateErrorToast } from "../state/toasts.js";
+import {
+  showOperationError,
+  showTaskUpdateErrorToast,
+} from "../state/toasts.js";
 import { t } from "../i18n/i18n.js";
 
 /**
@@ -41,6 +44,11 @@ export class TaskSheets {
     this._resolutions = new Map();
     /** Stable across uncertain HTTP retries. @type {Map<string, ReturnType<typeof crypto.randomUUID>>} */
     this._resolutionIds = new Map();
+    /**
+     * Failed requests whose server outcome needs an idempotent replay.
+     * @type {Set<string>}
+     */
+    this._uncertainResolutions = new Set();
     /** @type {Record<string, any> | null} the bound site, for the 311 sheet */
     this.site = null;
     /** @type {any} */
@@ -101,6 +109,16 @@ export class TaskSheets {
    */
   async openUpdates(task, trigger, mode = "timeline") {
     if (this._options.readOnly) mode = "timeline";
+    if (mode !== "results") task = this._resolve(task);
+    // A detached/stale card must not resolve a task whose current state changed.
+    if (
+      mode === "resolve" &&
+      task.status !== "in_progress" &&
+      !this._uncertainResolutions.has(task.taskId)
+    ) {
+      await this._options.reload?.();
+      return;
+    }
     const completion =
       mode === "resolve" ? this._startResolution(task, trigger) : null;
     if (mode === "resolve" && !completion) return;
@@ -117,10 +135,20 @@ export class TaskSheets {
           release?.();
           this._options.onTaskUpdated?.(saved);
         }
+        return saved;
       } finally {
         release?.();
       }
     };
+    if (completion) {
+      const saved = await finish(true);
+      if (!saved) return;
+      if (this._updateDialog?._task?.taskId === task.taskId)
+        this._updateDialog?._dismiss?.();
+      await this._options.reload?.();
+      this._options.fallbackFocus?.()?.focus({ preventScroll: true });
+      return;
+    }
     this._updateReturnFocus = { taskId: task.taskId, trigger };
     try {
       await this._loadUpdates();
@@ -161,8 +189,7 @@ export class TaskSheets {
         );
       });
       dialog.addEventListener("taskupdateclosed", async (event) => {
-        // Resolution documentation may still be saving after dismissal.
-        // Keep that controller single-use so another card cannot replace its state.
+        // Proof editors are single-use; a fresh open reloads the shared task state.
         if (/** @type {CustomEvent} */ (event).detail?.results) {
           dialog.remove();
           if (this._updateDialog === dialog) this._updateDialog = null;
@@ -187,7 +214,7 @@ export class TaskSheets {
     this._updateDialog._finishResolution = finish;
     this.mount();
     if (completion || mode === "results")
-      this._updateDialog.openResults(task, completion);
+      await this._updateDialog.openProof(task);
     else await this._updateDialog.open(this._resolve(task), mode);
   }
 
@@ -199,7 +226,8 @@ export class TaskSheets {
   async _formUnavailable(task, trigger, mode, completion, busy = false) {
     const saved = completion ? (await completion).task : null;
     if (completion && !saved) return;
-    showToast({
+    showOperationError({
+      key: `task-form:${task.taskId}`,
       title: t(
         busy
           ? "taskUpdate.finishCurrentForm"
@@ -242,26 +270,29 @@ export class TaskSheets {
     }
     const id = this._resolutionIds.get(task.taskId) || crypto.randomUUID();
     this._resolutionIds.set(task.taskId, id);
+    let confirmed = false;
     const completion = createTaskUpdate(
       task.taskId,
       { type: "issue_resolved" },
       id,
     )
       .then((response) => {
+        confirmed = true;
+        this._uncertainResolutions.delete(task.taskId);
         const saved = {
           ...task,
           ...response.task,
           latestUpdateId: response.update.updateId,
         };
-        showToast({
-          title: t("taskUpdate.siteResolved"),
-          message: "",
-          icon: "circle-check",
-          tone: "success",
-        });
         return { task: saved };
       })
       .catch((error) => {
+        // A timeout, transport failure, or server error can follow a committed
+        // write. Replay its key even if a later worklist already says completed.
+        const status = Number(error?.status ?? 0);
+        if (status === 0 || status === 408 || status >= 500)
+          this._uncertainResolutions.add(task.taskId);
+        else this._uncertainResolutions.delete(task.taskId);
         showTaskUpdateErrorToast(error, () => {
           void this.openUpdates(task, trigger, "resolve");
         });
@@ -270,9 +301,13 @@ export class TaskSheets {
       .finally(() => {
         this._resolutions.delete(task.taskId);
         if (button) {
-          button.disabled = false;
           button.removeAttribute("aria-busy");
-          button.textContent = original;
+          // A successful card is about to leave. Restoring its idle label and
+          // enabled styling here flashes the old action before the exit.
+          if (!confirmed) {
+            button.disabled = false;
+            button.textContent = original;
+          }
         }
       });
     this._resolutions.set(task.taskId, completion);
@@ -281,7 +316,16 @@ export class TaskSheets {
 
   /** @param {Record<string, any>} task */
   _resolve(task) {
-    return this._options.resolveTask?.(task) || task;
+    const cached = this._options.resolveTask?.(task);
+    if (!cached) return task;
+    // Timeline reads are authoritative and may be newer than the host worklist,
+    // especially while an open dialog defers the host's next render.
+    const taskTime = Date.parse(task.updatedAt);
+    const cachedTime = Date.parse(cached.updatedAt);
+    return Number.isFinite(taskTime) &&
+      (!Number.isFinite(cachedTime) || taskTime > cachedTime)
+      ? task
+      : cached;
   }
 
   /**

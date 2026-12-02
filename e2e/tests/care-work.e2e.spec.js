@@ -1,5 +1,6 @@
 import { test, expect } from "../helpers/harness.js";
 import { t } from "../helpers/i18n.js";
+import { E2E_URLS } from "../helpers/ports.js";
 import { PHOTO_CLEAR } from "../helpers/fixtures.js";
 
 /**
@@ -56,9 +57,8 @@ test.describe("proactive care", () => {
     await choose(page, "power_washed");
     await expect(page.locator("[data-save]")).toBeEnabled();
     const work = await save(page);
-    await expect(
-      page.getByText(t("care.success"), { exact: true }),
-    ).toBeVisible();
+    await expect(page.locator(`[data-work="${work.workId}"]`)).toBeVisible();
+    await expect(page.locator(".app-toast--success")).toHaveCount(0);
     await page.locator(`[data-work="${work.workId}"]`).click();
     await expect(page.locator("care-work-view h1")).toHaveText(
       t("care.kind.powerWashed"),
@@ -116,7 +116,7 @@ test.describe("proactive care", () => {
       ),
     ).toBe(true);
   });
-  test("keeps the same submission on an uncertain response and retries without duplicating", async ({
+  test("reconciles an uncertain committed response without duplicating", async ({
     page,
   }) => {
     await openLogs(page);
@@ -130,18 +130,30 @@ test.describe("proactive care", () => {
       if (!dropped) {
         dropped = true;
         await route.fetch();
+        // Deliver the lost response after the list has mounted and started
+        // queue recovery, so this scenario exercises the explicit Retry action.
+        await expect(page.locator(".care-days")).toHaveAttribute(
+          "aria-busy",
+          "false",
+        );
         return route.abort("failed");
       }
       return route.fallback();
     });
     await page.locator("[data-save]").click();
-    await expect(page.locator("[data-retry-work]")).toBeVisible();
-    await save(page, true);
-    expect(submissions).toHaveLength(2);
-    expect(submissions[0]).toEqual(submissions[1]);
-    await expect(
-      page.locator(`[data-work="${submissions[0].workId}"]`),
-    ).toHaveCount(1);
+    // A committed response can appear in the saved list before the failed
+    // local attempt settles. Otherwise the user retries the same queued item.
+    await expect.poll(() => submissions.length).toBeGreaterThan(0);
+    const id = submissions[0].workId;
+    const saved = page.locator(`[data-work="${id}"]`);
+    const retry = page.locator(`[data-retry-work="${id}"]`);
+    await expect
+      .poll(async () => (await retry.isVisible()) || (await saved.isVisible()))
+      .toBe(true);
+    if (await retry.isVisible()) await retry.click();
+    await expect(saved).toHaveCount(1);
+    for (const submission of submissions)
+      expect(submission).toEqual(submissions[0]);
   });
 });
 
@@ -221,7 +233,7 @@ test("proactive care lets the user remove an invalid photo after validation fail
   expect(work.photoCount).toBe(0);
 });
 
-test("proactive care groups all pages by Pacific date with capitalized headings and exact counts", async ({
+test("proactive care combines all pages into newest-first rows with an exact count", async ({
   page,
 }) => {
   await page.clock.setFixedTime(new Date("2026-10-16T07:30:00Z"));
@@ -251,17 +263,8 @@ test("proactive care groups all pages by Pacific date with capitalized headings 
   );
   await openLogs(page);
   await expect.poll(() => pages).toBe(1);
-  const groups = page.locator(".care-day");
-  await expect(groups).toHaveCount(2);
-  await expect(groups.nth(0).locator("h2")).toHaveText(
-    `${t("card.history.today")}1`,
-  );
-  await expect(groups.nth(1).locator("h2")).toHaveText(
-    `${t("card.history.yesterday")}2`,
-  );
-  await expect(groups.nth(1).locator("h2 span")).toHaveAttribute(
-    "aria-label",
-    t("care.count", { count: 2 }),
+  await expect(page.locator(".care-past-count")).toHaveText(
+    t("common.entries", { count: 3 }),
   );
   await expect(page.locator("[data-work]")).toHaveCount(3);
   expect(
@@ -282,9 +285,9 @@ test("proactive care retries a failed list request and shows an actionable empty
   );
   await page.locator("#home-action-menu-trigger").click();
   await page.locator("#view-care-work").click();
-  await expect(page.locator("care-work-view [role=alert]")).toHaveText(
-    t("care.loadError"),
-  );
+  await expect(
+    page.locator("care-work-view [role=alert]:visible"),
+  ).toContainText(t("care.loadError"));
   fail = false;
   await page.locator("[data-retry]").click();
   await expect(page.locator("[data-empty]")).toHaveText(t("care.empty"));
@@ -318,9 +321,9 @@ test("proactive care preserves read-only notes when photos expire and recovers a
   });
   await openLogs(page);
   await page.locator('[data-work="expired-photo-log"]').click();
-  await expect(page.locator("care-work-view [role=alert]")).toHaveText(
-    t("care.loadError"),
-  );
+  await expect(
+    page.locator("care-work-view [role=alert]:visible"),
+  ).toContainText(t("care.loadError"));
   fail = false;
   await page.locator("[data-retry]").click();
   await expect(page.locator("care-work-view h1")).toHaveText(
@@ -348,7 +351,7 @@ async function expireCareReservations(workId) {
   );
   const client = DynamoDBDocumentClient.from(
     new DynamoDBClient({
-      endpoint: "http://127.0.0.1:8000",
+      endpoint: E2E_URLS.ddb,
       region: "us-east-1",
       credentials: { accessKeyId: "local", secretAccessKey: "local" },
     }),
@@ -421,7 +424,7 @@ test("proactive care replaces five expired uploads without waiting for quota TTL
   await openLogs(page);
   await choose(page, "power_washed");
   await page
-    .locator("#care-photo-input")
+    .locator("#care-gallery-input")
     .setInputFiles(Array(5).fill(PHOTO_CLEAR));
   let expired = false;
   /** @type {Record<string, any>[]} */
@@ -532,11 +535,11 @@ test("care submission returns immediately and recovers photos after reload", asy
   await page.locator("[data-save]").click();
   await expect(page).toHaveURL(/\/care-work$/);
   await expect(page.locator(".care-days [role=status]")).toHaveText(
-    t("care.saving"),
+    t("care.savingShort"),
   );
   await page.reload();
   await expect(page.locator(".care-days [role=status]")).toHaveText(
-    t("care.saving"),
+    t("care.savingShort"),
   );
   const saved = page.waitForResponse(
     (res) =>
@@ -560,10 +563,103 @@ test("failed care screen download provides reload recovery", async ({
   );
   await page.locator("#home-action-menu-trigger").click();
   await page.locator("#view-care-work").click();
-  await expect(page.locator("#view [role=alert]")).toHaveText(
-    t("route.loadError"),
-  );
+  await expect(
+    page.locator("#view .app-route-load-error [role=alert]"),
+  ).toContainText(t("route.loadError"));
   await page.unroute("**/components/care-work-view.js*");
   await page.locator("[data-route-reload]").click();
   await expect(page.locator("care-work-view h1")).toHaveText(t("care.title"));
+});
+
+test("care deletion confirms, recovers from failure, removes media and cannot be replayed", async ({
+  page,
+}) => {
+  await openLogs(page);
+  await choose(page, "power_washed");
+  await page.locator("#care-photo-input").setInputFiles(PHOTO_CLEAR);
+  const work = await save(page);
+  const media = await page.evaluate(
+    async ({ workId, photoId }) => {
+      const path = "/src/services/api.js";
+      return (await import(path)).getCarePhoto(workId, photoId);
+    },
+    { workId: work.workId, photoId: work.photos[0].photoId },
+  );
+  expect((await page.request.get(media.downloadUrl)).ok()).toBe(true);
+  if (media.thumbnailUrl)
+    expect((await page.request.get(media.thumbnailUrl)).ok()).toBe(true);
+  const remove = page.locator(`[data-delete-work="${work.workId}"]`);
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.locator("#care-delete");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(remove).toBeFocused();
+  await remove.click();
+  const deleteUrl = `**/v1/care-work/${work.workId}`;
+  await page.route(deleteUrl, (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 503, json: { error: "unavailable" } })
+      : route.continue(),
+  );
+  await page.locator("#care-delete-confirm").click();
+  await expect(dialog.locator("[role=alert]")).toHaveText(
+    t("care.delete.error"),
+  );
+  await expect(remove).toBeVisible();
+  await page.unroute(deleteUrl);
+  const response = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      response.url().endsWith(work.workId),
+  );
+  await page.locator("#care-delete-confirm").click();
+  expect((await response).ok()).toBe(true);
+  await expect(page.locator(`[data-work="${work.workId}"]`)).toHaveCount(0);
+  await expect(page.locator("care-work-view h1")).toBeFocused();
+  expect((await page.request.get(media.downloadUrl)).status()).toBe(404);
+  if (media.thumbnailUrl)
+    expect((await page.request.get(media.thumbnailUrl)).status()).toBe(404);
+  const denied = await page.evaluate(async (work) => {
+    const path = "/src/services/api.js";
+    const api = await import(path);
+    const status = async (/** @type {() => Promise<unknown>} */ run) => {
+      try {
+        await run();
+        return 200;
+      } catch (error) {
+        return /** @type {{ status: number }} */ (error).status;
+      }
+    };
+    return {
+      detail: await status(() => api.getCareWork(work.workId)),
+      media: await status(() =>
+        api.getCarePhoto(work.workId, work.photos[0].photoId),
+      ),
+      replay: await status(() =>
+        api.createCareWork({
+          workId: work.workId,
+          kind: work.kind,
+          note: work.note,
+          photoIds: work.photos.map(
+            (/** @type {{ photoId: string }} */ p) => p.photoId,
+          ),
+        }),
+      ),
+      retry: await api.deleteCareWork(work.workId),
+    };
+  }, work);
+  expect(denied).toEqual({
+    detail: 404,
+    media: 404,
+    replay: 410,
+    retry: { status: "deleted" },
+  });
+  await page.reload();
+  await expect(page.locator(".care-days")).toHaveAttribute(
+    "aria-busy",
+    "false",
+  );
+  await expect(page.locator(`[data-work="${work.workId}"]`)).toHaveCount(0);
 });

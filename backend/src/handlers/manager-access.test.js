@@ -7,6 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
+vi.mock("./enrollment-codes.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  generateEnrollmentCode: async () => "ABC234",
+}));
 
 const {
   cancelStaffGrant,
@@ -19,6 +23,7 @@ const {
 beforeEach(() => {
   send.mockReset();
   vi.stubEnv("DYNAMO_TABLE", "gnp-test-app");
+  vi.stubEnv("SETUP_CODE_VERIFIER_SECRET", "synthetic-test-verifier");
   vi.stubEnv("PROVIDER_APP_URL", "https://field.example.test/");
 });
 
@@ -63,11 +68,21 @@ describe("manager staff enrollment", () => {
     expect(
       Date.parse(body.grant.expiresAt) - Date.parse(body.grant.createdAt),
     ).toBe(8 * 60 * 60 * 1000);
+    expect(body.code).toBe("ABC234");
     expect(body.enrollmentUrl).toContain("#enrollment_grant=");
     const transaction = send.mock.calls[4][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
-    expect(transaction.input.TransactItems).toHaveLength(5);
+    expect(transaction.input.TransactItems).toHaveLength(6);
+    for (const write of transaction.input.TransactItems.filter(
+      (/** @type {any} */ write) =>
+        write.Put?.Item.pk.startsWith("ENROLLMENT_TOKEN#"),
+    )) {
+      expect(write.Put.Item.expiresAt).toBe(
+        Math.floor(Date.parse(body.grant.expiresAt) / 1000) + 30 * 86400,
+      );
+    }
     const serialized = JSON.stringify(transaction.input);
+    expect(serialized).not.toContain(body.code);
     expect(serialized).not.toContain(
       new URL(body.enrollmentUrl).hash.match(/enrollment_token=([^&]+)/)?.[1],
     );
@@ -98,6 +113,7 @@ describe("manager staff enrollment", () => {
       issuedByBindingId: "manager-1",
       status: "pending",
       tokenHash: "token-hash",
+      codeHash: "code-hash",
       createdAt: "2026-10-03T00:00:00.000Z",
       expiresAt: "2099-01-01T00:00:00.000Z",
     };
@@ -118,11 +134,23 @@ describe("manager staff enrollment", () => {
     const transaction = send.mock.calls.filter(
       ([command]) => command instanceof TransactWriteCommand,
     )[0][0];
-    expect(transaction.input.TransactItems).toHaveLength(3);
-    expect(transaction.input.TransactItems[1].Delete.Key).toEqual({
+    expect(transaction.input.TransactItems).toHaveLength(4);
+    expect(transaction.input.TransactItems[1].Update.Key).toEqual({
       pk: "ENROLLMENT_TOKEN#token-hash",
       sk: "#META",
     });
+    expect(transaction.input.TransactItems[2].Update.Key.pk).toBe(
+      "ENROLLMENT_TOKEN#code-hash",
+    );
+    for (const write of transaction.input.TransactItems.slice(1, 3)) {
+      expect(write.Update.ExpressionAttributeValues[":status"]).toBe(
+        "cancelled",
+      );
+      const values = write.Update.ExpressionAttributeValues;
+      expect(
+        values[":retention"] - Math.floor(Date.parse(values[":at"]) / 1000),
+      ).toBe(30 * 86400);
+    }
   });
 
   it("lists both site roles with their actual access levels", async () => {
@@ -132,9 +160,41 @@ describe("manager staff enrollment", () => {
         { bindingId: "manager-2", accessLevel: "manager", status: "active" },
       ],
     });
+    send.mockResolvedValueOnce({
+      Responses: {
+        "gnp-test-app": [
+          {
+            deviceId: "general-1",
+            status: "active",
+            primarySessionKind: "browser",
+            lastSeenAt: "2026-10-27T12:00:00Z",
+            sessions: {
+              home: {
+                kind: "home_screen",
+                status: "active",
+                tokenGeneration: 1,
+                refreshJti: "private-jti",
+                expiresAt: "2099-01-01T00:00:00Z",
+                lastSeenAt: "2026-10-27T13:00:00Z",
+              },
+            },
+          },
+        ],
+      },
+    });
     const response = await call(listGeneralBindings, event());
     expect(response.statusCode).toBe(200);
     expect(send.mock.calls[0][0]).toBeInstanceOf(QueryCommand);
+    /** @type {{sessions: {kind: string}[]}[]} */
+    const listed = JSON.parse(String(response.body)).bindings;
+    expect(listed[0].sessions.map((session) => session.kind)).toEqual([
+      "browser",
+      "home_screen",
+    ]);
+    expect(listed[1].sessions).toEqual([]);
+    expect(String(response.body)).not.toContain("private-jti");
+    expect(String(response.body)).not.toContain("refreshJti");
+
     expect(JSON.parse(String(response.body)).bindings).toEqual([
       expect.objectContaining({
         bindingId: "general-1",
@@ -326,7 +386,7 @@ describe("rolling-hour issuance serialization", () => {
     "admits only the final available grant under concurrent %s issuance",
     async (scope) => {
       const state = store(
-        recentGrants(scope === "manager" ? 24 : 39, (index) =>
+        recentGrants(scope === "manager" ? 99 : 199, (index) =>
           scope === "manager" ? "manager-1" : `manager-${index % 3}`,
         ),
       );
@@ -348,12 +408,12 @@ describe("rolling-hour issuance serialization", () => {
         ).error,
       ).toBe(`${scope}_grant_rate_limited`);
       expect(state.conflicts()).toBe(1);
-      expect(state.grants).toHaveLength(scope === "manager" ? 25 : 40);
+      expect(state.grants).toHaveLength(scope === "manager" ? 100 : 200);
     },
   );
 
   it("counts later pages and terminal statuses before issuing with a new guard", async () => {
-    store(recentGrants(25, () => "manager-1"));
+    store(recentGrants(100, () => "manager-1"));
     const result = await call(
       createStaffGrant,
       event({ body: { label: "Tablet" } }),
@@ -361,7 +421,7 @@ describe("rolling-hour issuance serialization", () => {
     expect(result.statusCode).toBe(429);
     expect(
       send.mock.calls.filter(([command]) => command instanceof QueryCommand),
-    ).toHaveLength(3);
+    ).toHaveLength(10);
     expect(
       send.mock.calls.some(
         ([command]) => command instanceof TransactWriteCommand,
@@ -370,7 +430,7 @@ describe("rolling-hour issuance serialization", () => {
   });
 
   it("excludes issuances older than the rolling hour", async () => {
-    const old = recentGrants(25, () => "manager-1").map((grant, index) => ({
+    const old = recentGrants(100, () => "manager-1").map((grant, index) => ({
       ...grant,
       sk: `STAFF_GRANT#${new Date(Date.now() - 61 * 60 * 1000).toISOString()}#${index}`,
     }));
@@ -385,7 +445,7 @@ describe("rolling-hour issuance serialization", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-22T18:01:00Z"));
     try {
-      store(recentGrants(25, () => "manager-1"));
+      store(recentGrants(100, () => "manager-1"));
       expect(
         (await call(createStaffGrant, event({ body: { label: "Tablet" } })))
           .statusCode,

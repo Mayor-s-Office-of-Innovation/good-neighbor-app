@@ -1,21 +1,64 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { isDeepStrictEqual } from "node:util";
 import { analysisRevision, projectionKey } from "./jobs.js";
 const state = vi.hoisted(() => ({
   items: new Map(),
   writes: /** @type {any[]} */ ([]),
+  reads: /** @type {string[]} */ ([]),
+  beforeWrite: /** @type {null | (() => void)} */ (null),
 }));
 vi.mock("../../db.js", () => ({
   ddb: {
     send: async (/** @type {any} */ command) => {
       const i = command.input;
-      if (i.Key) return { Item: state.items.get(i.Key.pk + "|" + i.Key.sk) };
+      if (i.Key) {
+        state.reads.push(i.Key.sk);
+        return { Item: state.items.get(i.Key.pk + "|" + i.Key.sk) };
+      }
+      state.beforeWrite?.();
+      for (const { Update: update } of i.TransactItems ?? []) {
+        if (!update?.Key.sk.startsWith("TASK#")) continue;
+        const row = state.items.get(update.Key.pk + "|" + update.Key.sk);
+        const expected = update.ExpressionAttributeValues;
+        let conflict =
+          row.status !== expected[":rootStatus"] ||
+          (update.ConditionExpression.includes(":rootUpdated") &&
+            row.updatedAt !== expected[":rootUpdated"]) ||
+          (update.ConditionExpression.includes(":groupVersion")
+            ? row.duplicateGroupVersion !== expected[":groupVersion"]
+            : update.ConditionExpression.includes(
+                "attribute_not_exists(duplicateGroupVersion)",
+              ) && row.duplicateGroupVersion !== undefined);
+        if (update.ConditionExpression.includes("appActionResults"))
+          conflict ||=
+            !isDeepStrictEqual(
+              row.appActionResults,
+              expected[":rootResults"],
+            ) || row.appActionStatus !== expected[":rootActionStatus"];
+        if (conflict)
+          throw Object.assign(new Error("Concurrent root update"), {
+            name: "TransactionCanceledException",
+          });
+      }
       state.writes.push(i);
-      for (const entry of i.TransactItems ?? [])
+      for (const entry of i.TransactItems ?? []) {
+        if (entry.Update) {
+          const update = entry.Update;
+          const key = update.Key.pk + "|" + update.Key.sk;
+          const row = { ...state.items.get(key) };
+          for (const match of update.UpdateExpression.matchAll(
+            /(#[A-Za-z0-9]+) = (:[A-Za-z0-9]+)/g,
+          ))
+            row[update.ExpressionAttributeNames[match[1]]] =
+              update.ExpressionAttributeValues[match[2]];
+          state.items.set(key, row);
+        }
         if (entry.Put)
           state.items.set(
             entry.Put.Item.pk + "|" + entry.Put.Item.sk,
             entry.Put.Item,
           );
+      }
       return {};
     },
   },
@@ -111,6 +154,8 @@ function fixture() {
 beforeEach(() => {
   state.items.clear();
   state.writes.length = 0;
+  state.reads.length = 0;
+  state.beforeWrite = null;
   process.env.DUPLICATE_DETECTION_ENABLED = "true";
 });
 it("resolves current issue/task identities using generation times, not capture times", async () => {
@@ -424,4 +469,251 @@ it("keeps an assessed condition complete when another condition makes the source
     failedCandidateCount: 3,
   });
   expect((await duplicateForTask("test", "site", task)).state).toBe("complete");
+});
+
+it.each([1, 30])(
+  "keeps full no-match validation at nine reads per task (%s tasks)",
+  async (count) => {
+    const tasks = Array.from(
+      { length: count },
+      (_, i) => issue(`source-${i}`, "2026-10-15T10:00:00Z").task,
+    );
+    const { getDuplicateLinks } = await import(
+      "../../handlers/duplicate-links.js"
+    );
+    const response = await getDuplicateLinks({
+      body: JSON.stringify({ taskIds: tasks.map((t) => t.taskId) }),
+    });
+    expect(
+      JSON.parse(response.body).issues.every(
+        (/** @type {{state:string}} */ row) => row.state === "complete",
+      ),
+    ).toBe(true);
+    expect(state.reads).toHaveLength(count * 9);
+  },
+);
+
+it("uses seven reads for a pending batch item, without artifact/projection reads", async () => {
+  const { task, ref } = issue("waiting", new Date().toISOString());
+  put({
+    pk: task.pk,
+    sk: `DUP_RESULT#waiting:photo#${ref.revision}`,
+    status: "pending",
+    queuedAt: task.createdAt,
+  });
+  const { getDuplicateLinks } = await import(
+    "../../handlers/duplicate-links.js"
+  );
+  const response = await getDuplicateLinks({
+    body: JSON.stringify({ taskIds: [task.taskId] }),
+  });
+  expect(JSON.parse(response.body).issues[0].state).toBe("pending");
+  expect(state.reads).toHaveLength(7);
+  expect(state.reads.some((key) => /ART#|DUP_OBSERVATION#/.test(key))).toBe(
+    false,
+  );
+});
+
+it("retains an incremental positive while the full result is pending", async () => {
+  const { recent, old } = fixture();
+  put({
+    pk: recent.task.pk,
+    sk: `DUP_RESULT#recent:photo#${recent.ref.revision}`,
+    status: "pending",
+  });
+  const relation = await duplicateForTask("test", "site", recent.task);
+  expect(relation.state).toBe("matched");
+  expect(relation.original.taskId).toBe(old.task.taskId);
+});
+
+it("ignores an invalidated incremental positive on the pending fast path", async () => {
+  const { recent } = fixture();
+  put({
+    pk: recent.task.pk,
+    sk: `DUP_RESULT#recent:photo#${recent.ref.revision}`,
+    status: "pending",
+    invalidatedAt: "2026-10-15T10:02:00Z",
+  });
+  expect((await duplicateForTask("test", "site", recent.task)).state).toBe(
+    "pending",
+  );
+  expect(state.reads).toHaveLength(7); // Direct reader also reloads the current task.
+});
+
+it.each(["removed", "replaced"])(
+  "rejects a pending result whose task was %s from current guidance",
+  async (change) => {
+    const { task, ref } = issue("stale-pending", new Date().toISOString());
+    put({
+      pk: task.pk,
+      sk: `DUP_RESULT#${ref.observationId}#${ref.revision}`,
+      status: "pending",
+      queuedAt: task.createdAt,
+    });
+    put({ ...task, sk: "TASK#replacement", taskId: "replacement" });
+    put({
+      pk: task.pk,
+      sk: "ASSESSMENT#stale-pending#COND#condition",
+      taskIds: change === "removed" ? [] : ["replacement"],
+    });
+    const { getDuplicateLinks } = await import(
+      "../../handlers/duplicate-links.js"
+    );
+    const response = await getDuplicateLinks({
+      body: JSON.stringify({ taskIds: [task.taskId] }),
+    });
+    expect(JSON.parse(response.body).issues[0].state).toBe("not_applicable");
+  },
+);
+
+it("still rejects a settled negative from a superseded source projection", async () => {
+  const { task } = issue("stale", "2026-10-15T10:00:00Z");
+  put({
+    ...projectionKey("site", task.createdAt, "stale:photo"),
+    revision: "different",
+  });
+  expect((await duplicateForTask("test", "site", task)).state).toBe("pending");
+});
+
+it("still rejects a settled negative whose guidance no longer includes the task", async () => {
+  const { task } = issue("stale-guidance", "2026-10-15T10:00:00Z");
+  put({
+    pk: task.pk,
+    sk: "ASSESSMENT#stale-guidance#COND#condition",
+    taskIds: [],
+  });
+  expect((await duplicateForTask("test", "site", task)).state).toBe(
+    "not_applicable",
+  );
+});
+
+it("does not link new observations or route actions to a deleted original", async () => {
+  const { old, recent } = fixture();
+  put({ ...old.task, status: "superseded" });
+  put({
+    pk: "SITE#site",
+    sk: "ISSUE_DELETION#old:photo:condition",
+    deletedAt: "2026-11-02T12:00:00Z",
+  });
+  expect(await duplicateForTask("test", "site", recent.task)).toMatchObject({
+    state: "complete",
+  });
+  expect((await sharedActionTarget("test", "site", "recent")).taskId).toBe(
+    "recent",
+  );
+  await reconcileObservation("test", "site", "recent", "photo");
+  expect(state.writes).toHaveLength(0);
+});
+
+it("linking preserves integration results that arrived after the root was read", async () => {
+  const { old } = fixture();
+  const results = [
+    {
+      code: "create_311_ticket",
+      status: "submitted",
+      payload: { tickets: [{ srNum: "synthetic-ticket" }] },
+    },
+  ];
+  state.beforeWrite = () =>
+    put({
+      ...state.items.get("SITE#site|TASK#old"),
+      appActionResults: results,
+      appActionStatus: "submitted",
+    });
+  await reconcileObservation("test", "site", "recent", "photo");
+  expect(state.items.get("SITE#site|TASK#old")).toMatchObject({
+    status: old.task.status,
+    appActionResults: results,
+    appActionStatus: "submitted",
+  });
+  expect(state.items.get("SITE#site|DUP_LINK#recent")).toBeTruthy();
+});
+it("adoption cancels rather than replacing a newer integration result", async () => {
+  const { recent } = fixture();
+  put({
+    ...recent.task,
+    status: "in_progress",
+    inProgressAt: "2026-10-15T10:02:00Z",
+    appActionResults: [{ code: "create_311_ticket", status: "submitted" }],
+  });
+  const results = [
+    {
+      code: "create_311_ticket",
+      status: "submitted",
+      payload: { tickets: [{ srNum: "synthetic-original-ticket" }] },
+    },
+  ];
+  state.beforeWrite = () =>
+    put({
+      ...state.items.get("SITE#site|TASK#old"),
+      appActionResults: results,
+      appActionStatus: "submitted",
+    });
+  await expect(
+    reconcileObservation("test", "site", "recent", "photo"),
+  ).rejects.toMatchObject({ name: "TransactionCanceledException" });
+  expect(state.items.get("SITE#site|TASK#old")).toMatchObject({
+    status: "open",
+    appActionResults: results,
+  });
+  expect(state.items.has("SITE#site|DUP_LINK#recent")).toBe(false);
+});
+
+it("non-adoption linking tolerates a concurrent membership stamp and foreground timestamp", async () => {
+  fixture();
+  state.beforeWrite = () => {
+    state.beforeWrite = null;
+    put({
+      ...state.items.get("SITE#site|TASK#old"),
+      duplicateGroupVersion: "another-link",
+      updatedAt: "2026-10-15T10:03:00Z",
+    });
+  };
+  await reconcileObservation("test", "site", "recent", "photo");
+  expect(state.items.has("SITE#site|DUP_LINK#recent")).toBe(true);
+  const update = state.writes[0].TransactItems.find(
+    (/** @type {any} */ entry) => entry.Update,
+  )?.Update;
+  expect(update.ConditionExpression).toBe(
+    "attribute_exists(sk) AND #status = :rootStatus",
+  );
+  expect(state.items.get("SITE#site|TASK#old").updatedAt).toBe(
+    "2026-10-15T10:03:00Z",
+  );
+  expect(state.items.get("SITE#site|TASK#old").duplicateGroupVersion).not.toBe(
+    "another-link",
+  );
+});
+
+it("retries a transient non-adoption transaction conflict with fresh reads", async () => {
+  fixture();
+  const readsBefore = state.reads.length;
+  let attempts = 0;
+  state.beforeWrite = () => {
+    if (++attempts === 1)
+      throw Object.assign(new Error("transaction contention"), {
+        name: "TransactionCanceledException",
+        retryable: true,
+      });
+  };
+  await reconcileObservation("test", "site", "recent", "photo");
+  expect(attempts).toBe(2);
+  expect(state.reads.length).toBeGreaterThan(readsBefore);
+  expect(state.items.has("SITE#site|DUP_LINK#recent")).toBe(true);
+});
+
+it("bounds non-adoption contention retries before returning the job to SQS", async () => {
+  fixture();
+  let attempts = 0;
+  state.beforeWrite = () => {
+    attempts++;
+    throw Object.assign(new Error("transaction contention"), {
+      name: "TransactionCanceledException",
+    });
+  };
+  await expect(
+    reconcileObservation("test", "site", "recent", "photo"),
+  ).rejects.toMatchObject({ name: "TransactionCanceledException" });
+  expect(attempts).toBe(3);
+  expect(state.items.has("SITE#site|DUP_LINK#recent")).toBe(false);
 });

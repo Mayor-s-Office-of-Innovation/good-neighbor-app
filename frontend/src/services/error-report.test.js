@@ -238,6 +238,18 @@ describe("capture + payload", () => {
     ]);
   });
 
+  it("carries the browser's user agent in the body when it has one", async () => {
+    vi.stubGlobal("navigator", {
+      sendBeacon,
+      userAgent: "Mozilla/5.0 (Linux; Android 14) TestBrowser/1.0",
+    });
+    await loadEnabled();
+    listeners.error({ message: "boom", error: new Error("boom") });
+    await syncBodies();
+    const payload = await lastPayload();
+    expect(payload.ua).toBe("Mozilla/5.0 (Linux; Android 14) TestBrowser/1.0");
+  });
+
   it("skips resource-load noise (message but no error object)", async () => {
     await loadEnabled();
 
@@ -419,5 +431,24 @@ describe("capture + payload", () => {
     expect(payload.release).toBe("abc123");
     delete (/** @type {any} */ (globalThis).__RELEASE__);
     void mod;
+  });
+});
+
+describe("caught failures", () => {
+  it("reports scrubbed errors once and respects the opt-out", async () => {
+    storage["gnp:errors"] = "on";
+    const mod = await import("./error-report.js");
+    const error = new Error("Synthetic startup failure");
+    error.stack = "Error at https://example.test/app.js?private=value";
+    mod.reportCaughtError(error);
+    mod.reportCaughtError(error);
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(await beaconBlobs[0].text());
+    expect(payload.type).toBe("Error");
+    expect(payload.message).toBe(error.message);
+    expect(payload.stack).not.toContain("private=value");
+    storage["gnp:errors"] = "off";
+    mod.reportCaughtError(new Error("Another failure"));
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
   });
 });

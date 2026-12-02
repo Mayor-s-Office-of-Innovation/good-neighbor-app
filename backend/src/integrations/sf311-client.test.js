@@ -32,7 +32,7 @@ describe("SF311 CreateSR client helpers", () => {
       }),
     ).toEqual({
       SourceAgency: "76",
-      SourceRequestID: "task-123-1147200",
+      SourceRequestID: "2073f9c5c6aa6114e7df",
       SourceOperator: "Good Neighbor App",
       ResponsibleAgency: "5",
       ResponsibleAgencyRequestID: "",
@@ -94,13 +94,28 @@ describe("SF311 CreateSR client helpers", () => {
     });
   });
 
-  it("keeps SourceRequestID within HUB's 50-character limit", () => {
+  it("keeps SourceRequestID to 20 hexadecimal characters", () => {
     expect(
       sourceRequestId({
         taskId: "task-with-a-very-long-generated-id-that-keeps-going",
         serviceCode: "1.1.4.7.20.0",
       }),
-    ).toHaveLength(50);
+    ).toMatch(/^[0-9a-f]{20}$/);
+  });
+
+  it("keeps retries stable and distinguishes full task, service and filing identities", () => {
+    const taskId = "12345678-1234-4234-8234-123456789abc";
+    const serviceCode = "1.1.4.7.20.0";
+    const reference = sourceRequestId({ taskId, serviceCode });
+    expect(sourceRequestId({ taskId, serviceCode })).toBe(reference);
+    const variants = [
+      { taskId: "12345678-1234-4234-8234-123456789abd", serviceCode },
+      { taskId, serviceCode: "1.1.4.7.30.0" },
+      { taskId: `u-${taskId}`, serviceCode },
+      // Preserve service-code boundaries, not just their concatenated digits.
+      { taskId, serviceCode: "1.1.4.7.2.0.0" },
+    ];
+    expect(new Set([reference, ...variants.map(sourceRequestId)]).size).toBe(5);
   });
 
   it("builds an UpdateSR close payload with HUB field names", () => {
@@ -243,3 +258,56 @@ it("validates endpoints per operation so UpdateSR works without creation setting
   );
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  {},
+  { UpdateID: 123 },
+  { data: { UpdateID: 123 } },
+  { return_code: null },
+  { return_code: "" },
+])(
+  "rejects UpdateSR responses without explicit HUB confirmation: %j",
+  async (body) => {
+    const client = createSf311Client({
+      config: {
+        uploadBucket: "bucket",
+        queueUrl: "queue",
+        dynamoTable: "table",
+        sf311UpdateSrUrl: "https://hub.test/update",
+        sf311BasicAuthUser: "user",
+        sf311BasicAuthPass: "pass",
+      },
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify(body), { status: 200 })),
+    });
+    await expect(
+      client.updateServiceRequest({ SRnum: "123" }),
+    ).rejects.toMatchObject({
+      name: "Sf311Error",
+      code: "missing_return_code",
+    });
+  },
+);
+
+it.each([{ return_code: 0 }, { data: { return_code: "0" } }])(
+  "accepts explicitly confirmed UpdateSR without requiring an update ID: %j",
+  async (body) => {
+    const client = createSf311Client({
+      config: {
+        uploadBucket: "bucket",
+        queueUrl: "queue",
+        dynamoTable: "table",
+        sf311UpdateSrUrl: "https://hub.test/update",
+        sf311BasicAuthUser: "user",
+        sf311BasicAuthPass: "pass",
+      },
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify(body), { status: 200 })),
+    });
+    await expect(
+      client.updateServiceRequest({ SRnum: "123" }),
+    ).resolves.toMatchObject({ updateId: null });
+  },
+);

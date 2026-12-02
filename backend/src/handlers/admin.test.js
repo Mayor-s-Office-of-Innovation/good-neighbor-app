@@ -210,76 +210,84 @@ describe("provider and site management", () => {
     });
   });
 
-  it("creates sites under providers", async () => {
-    send
-      .mockResolvedValueOnce({
-        Item: {
-          providerId: "provider-one",
-          name: "Provider One",
-          status: "active",
-        },
-      })
-      .mockResolvedValue({});
+  it.each(["shelter", "other"])(
+    "creates sites under providers with type %s",
+    async (siteType) => {
+      send
+        .mockResolvedValueOnce({
+          Item: {
+            providerId: "provider-one",
+            name: "Provider One",
+            status: "active",
+          },
+        })
+        .mockResolvedValue({});
 
-    const res = await call(
-      createSite,
-      event(
-        {
-          name: "Main Site",
-          address: "1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102",
-        },
-        "central-admin",
-        {
-          providerId: "provider-one",
-        },
-      ),
-    );
+      const res = await call(
+        createSite,
+        event(
+          {
+            name: "Main Site",
+            siteType,
+            address: "1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102",
+          },
+          "central-admin",
+          {
+            providerId: "provider-one",
+          },
+        ),
+      );
 
-    expect(res.statusCode).toBe(201);
-    expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
-    expect(send.mock.calls[1][0]).toBeInstanceOf(TransactWriteCommand);
-    const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[1][0]);
-    expect(tx.input.TransactItems).toHaveLength(3);
-    expect(tx.input.TransactItems?.[0]).toMatchObject({
-      Put: {
-        Item: {
-          pk: "SITE#provider-one-main-site",
-          sk: "#META",
+      expect(res.statusCode).toBe(201);
+      expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
+      expect(send.mock.calls[1][0]).toBeInstanceOf(TransactWriteCommand);
+      const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[1][0]);
+      expect(tx.input.TransactItems).toHaveLength(3);
+      expect(tx.input.TransactItems?.[0]).toMatchObject({
+        Put: {
+          Item: {
+            pk: "SITE#provider-one-main-site",
+            sk: "#META",
+            deliberate311ProductionEnabled: true,
+            siteType,
+          },
+          ConditionExpression:
+            "attribute_not_exists(pk) AND attribute_not_exists(sk)",
         },
-        ConditionExpression:
-          "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-      },
-    });
-    // Sites no longer carry a places list (docs/plan-remove-places.md).
-    expect(tx.input.TransactItems?.[0]?.Put?.Item).not.toHaveProperty("places");
-    expect(tx.input.TransactItems?.[1]).toMatchObject({
-      Put: {
-        Item: {
-          pk: "PROVIDER#provider-one",
-          sk: "SITE#provider-one-main-site",
+      });
+      // Sites no longer carry a places list (docs/plan-remove-places.md).
+      expect(tx.input.TransactItems?.[0]?.Put?.Item).not.toHaveProperty(
+        "places",
+      );
+      expect(tx.input.TransactItems?.[1]).toMatchObject({
+        Put: {
+          Item: {
+            pk: "PROVIDER#provider-one",
+            sk: "SITE#provider-one-main-site",
+          },
+          ConditionExpression:
+            "attribute_not_exists(pk) AND attribute_not_exists(sk)",
         },
-        ConditionExpression:
-          "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-      },
-    });
-    expect(tx.input.TransactItems?.[2]).toMatchObject({
-      Put: {
-        Item: {
-          pk: "SITE_SEARCH#ACTIVE",
-          sk: "main site#provider-one-main-site",
+      });
+      expect(tx.input.TransactItems?.[2]).toMatchObject({
+        Put: {
+          Item: {
+            pk: "SITE_SEARCH#ACTIVE",
+            sk: "main site#provider-one-main-site",
+          },
+          ConditionExpression:
+            "attribute_not_exists(pk) AND attribute_not_exists(sk)",
         },
-        ConditionExpression:
-          "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-      },
-    });
-    expect(JSON.parse(res.body).site).toMatchObject({
-      siteId: "provider-one-main-site",
-      providerId: "provider-one",
-      name: "Main Site",
-      address: "1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102",
-      location: { latitude: 37.7793, longitude: -122.4192 },
-    });
-  });
+      });
+      expect(JSON.parse(res.body).site).toMatchObject({
+        siteId: "provider-one-main-site",
+        providerId: "provider-one",
+        name: "Main Site",
+        address: "1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102",
+        location: { latitude: 37.7793, longitude: -122.4192 },
+      });
+    },
+  );
 
   it("creates the program-to-site relationship in the site transaction", async () => {
     send
@@ -385,7 +393,7 @@ describe("provider and site management", () => {
 
     expect(res.statusCode).toBe(201);
     const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[3][0]);
-    expect(tx.input.TransactItems).toHaveLength(7);
+    expect(tx.input.TransactItems).toHaveLength(8);
     expect(tx.input.TransactItems?.[0]?.Put?.Item).toMatchObject({
       addressParts: { city: "San Francisco", state: "CA", zip: "94102" },
       publicContact: {
@@ -400,7 +408,11 @@ describe("provider and site management", () => {
       sk: "ASSIGNED_USER#user-one",
       programId: "program-one",
     });
-    expect(tx.input.TransactItems?.[5]?.Update).toMatchObject({
+    expect(tx.input.TransactItems?.[5]?.Put?.Item).toMatchObject({
+      pk: "PROGRAM#program-one",
+      sk: "USER_SITE#user-one#provider-one-main-site",
+    });
+    expect(tx.input.TransactItems?.[6]?.Update).toMatchObject({
       Key: { pk: "PROGRAM#program-one", sk: "USER#user-one" },
     });
   });
@@ -439,6 +451,63 @@ describe("provider and site management", () => {
     expect(res.statusCode).toBe(201);
     expect(JSON.parse(res.body).site.providerId).toBe("provider-one");
   });
+
+  it.each(["program-old", "program-new", ""])(
+    "previews the current previous program name when assigning %s",
+    async (leadProgramId) => {
+      send.mockImplementation(async (command) => {
+        if (command instanceof GetCommand) {
+          const pk = command.input.Key?.pk;
+          if (pk === "SITE#site-1")
+            return {
+              Item: {
+                siteId: "site-1",
+                status: "active",
+                providerId: "provider-1",
+                leadProgramId: "program-old",
+                programName: "Stale Program",
+              },
+            };
+          if (pk === "PROVIDER#provider-1")
+            return {
+              Item: {
+                providerId: "provider-1",
+                name: "Provider",
+                status: "active",
+              },
+            };
+          return {
+            Item: {
+              name:
+                pk === "PROGRAM#program-old"
+                  ? "Renamed Program"
+                  : "New Program",
+              status: "active",
+            },
+          };
+        }
+        return { Items: [] };
+      });
+      const res = await call(
+        reassignSite,
+        event(
+          { providerId: "provider-1", leadProgramId, preview: true },
+          "central-admin",
+          { siteId: "site-1" },
+        ),
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(String(res.body)).preview.previousProgram).toBe(
+        "Renamed Program",
+      );
+      expect(
+        send.mock.calls.every(
+          ([command]) =>
+            command instanceof GetCommand || command instanceof QueryCommand,
+        ),
+      ).toBe(true);
+    },
+  );
 
   it("reassigns a site preserving direct access while invalidating old provider access", async () => {
     send
@@ -504,6 +573,101 @@ describe("provider and site management", () => {
         }),
       ]),
     );
+  });
+
+  it("removes a lead program atomically while preserving provider and direct access", async () => {
+    send
+      .mockResolvedValueOnce({
+        Item: {
+          siteId: "site-1",
+          name: "Test Site",
+          providerId: "provider-1",
+          providerName: "Test Provider",
+          providerSiteId: "external-1",
+          leadProgramId: "program-old",
+          programName: "Old Program",
+          primaryContactUserId: "staff-1",
+          providerAccessGeneration: 3,
+          status: "active",
+          updatedAt: "v1",
+        },
+      })
+      .mockResolvedValueOnce({
+        Item: {
+          providerId: "provider-1",
+          name: "Test Provider",
+          status: "active",
+        },
+      })
+      .mockResolvedValueOnce({});
+    const response = await call(
+      reassignSite,
+      event(
+        {
+          providerId: "provider-1",
+          leadProgramId: "",
+          expectedUpdatedAt: "v1",
+        },
+        "central-admin",
+        { siteId: "site-1" },
+      ),
+    );
+    expect(response.statusCode).toBe(200);
+    const result = JSON.parse(String(response.body)).site;
+    expect(result).toMatchObject({
+      providerId: "provider-1",
+      leadProgramId: "",
+      programName: "",
+      primaryContactUserId: "staff-1",
+      providerAccessGeneration: 3,
+    });
+    const items = send.mock.calls[2][0].input.TransactItems;
+    expect(items).toHaveLength(4);
+    expect(items[0].Update.UpdateExpression).toContain(
+      "REMOVE leadProgramId, programName",
+    );
+    expect(items[0].Update.ConditionExpression).toContain(
+      "updatedAt = :expectedUpdatedAt",
+    );
+    expect(
+      items[0].Update.ExpressionAttributeValues[":providerGeneration"],
+    ).toBe(3);
+    expect(items[3].Delete.Key).toEqual({
+      pk: "PROGRAM#program-old",
+      sk: "SITE#site-1",
+    });
+    expect(JSON.stringify(items)).not.toMatch(
+      /MANAGER_MEMBERSHIP|DEVICE|USER#/,
+    );
+  });
+
+  it("rejects a stale program removal without writing", async () => {
+    send
+      .mockResolvedValueOnce({
+        Item: {
+          siteId: "site-1",
+          providerId: "provider-1",
+          status: "active",
+          updatedAt: "v2",
+        },
+      })
+      .mockResolvedValueOnce({
+        Item: { providerId: "provider-1", status: "active" },
+      });
+    const response = await call(
+      reassignSite,
+      event(
+        {
+          providerId: "provider-1",
+          leadProgramId: "",
+          expectedUpdatedAt: "v1",
+        },
+        "central-admin",
+        { siteId: "site-1" },
+      ),
+    );
+    expect(response.statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("rejects unknown providers before geocoding the site address", async () => {
@@ -932,6 +1096,14 @@ describe("provider and site management", () => {
     const transaction = /** @type {TransactWriteCommand} */ (
       send.mock.calls[1][0]
     );
+    // Its own close time, since later edits and term sweeps move updatedAt.
+    const meta = transaction.input.TransactItems?.find(
+      (item) => item.Update?.Key?.sk === "#META",
+    )?.Update;
+    expect(meta?.UpdateExpression).toContain("deactivatedAt = :now");
+    expect(JSON.parse(res.body).site.deactivatedAt).toBe(
+      meta?.ExpressionAttributeValues?.[":now"],
+    );
     expect(transaction.input.TransactItems).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1000,60 +1172,68 @@ describe("provider and site management", () => {
     });
   });
 
-  it("updates provider membership and public search records when renaming sites", async () => {
-    send
-      .mockResolvedValueOnce({
-        Item: {
-          siteId: "site-1",
-          name: "City Hall",
-          providerId: "provider-one",
-          providerName: "Provider One",
-          providerSiteId: "provider-site-1",
-          status: "active",
-        },
-      })
-      .mockResolvedValueOnce({});
+  it.each(["shelter", "other"])(
+    "updates site type %s and related records when renaming sites",
+    async (siteType) => {
+      send
+        .mockResolvedValueOnce({
+          Item: {
+            siteId: "site-1",
+            name: "City Hall",
+            providerId: "provider-one",
+            providerName: "Provider One",
+            providerSiteId: "provider-site-1",
+            status: "active",
+          },
+        })
+        .mockResolvedValueOnce({});
 
-    const res = await call(
-      updateSite,
-      event(
-        { name: "Civic Center", address: "1 Dr Carlton B Goodlett Pl" },
-        "central-admin",
-        { siteId: "site-1" },
-      ),
-    );
+      const res = await call(
+        updateSite,
+        event(
+          {
+            name: "Civic Center",
+            siteType,
+            address: "1 Dr Carlton B Goodlett Pl",
+          },
+          "central-admin",
+          { siteId: "site-1" },
+        ),
+      );
 
-    expect(res.statusCode).toBe(200);
-    const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[1][0]);
-    expect(tx).toBeInstanceOf(TransactWriteCommand);
-    expect(tx.input.TransactItems?.[1]).toMatchObject({
-      Update: {
-        Key: { pk: "PROVIDER#provider-one", sk: "SITE#site-1" },
-        UpdateExpression: expect.stringContaining("siteName"),
-      },
-    });
-    expect(tx.input.TransactItems?.[2]).toMatchObject({
-      Delete: {
-        Key: { pk: "SITE_SEARCH#ACTIVE", sk: "city hall#site-1" },
-      },
-    });
-    expect(tx.input.TransactItems?.[3]).toMatchObject({
-      Put: {
-        Item: {
-          pk: "SITE_SEARCH#ACTIVE",
-          sk: "civic center#site-1",
-          siteName: "Civic Center",
-          label: "Civic Center (Provider One)",
-          searchText: "civic center provider one",
+      expect(res.statusCode).toBe(200);
+      const tx = /** @type {TransactWriteCommand} */ (send.mock.calls[1][0]);
+      expect(tx).toBeInstanceOf(TransactWriteCommand);
+      expect(tx.input.TransactItems?.[1]).toMatchObject({
+        Update: {
+          Key: { pk: "PROVIDER#provider-one", sk: "SITE#site-1" },
+          UpdateExpression: expect.stringContaining("siteName"),
         },
-      },
-    });
-    expect(JSON.parse(res.body).site).toMatchObject({
-      siteId: "site-1",
-      name: "Civic Center",
-      address: "1 Dr Carlton B Goodlett Pl",
-    });
-  });
+      });
+      expect(tx.input.TransactItems?.[2]).toMatchObject({
+        Delete: {
+          Key: { pk: "SITE_SEARCH#ACTIVE", sk: "city hall#site-1" },
+        },
+      });
+      expect(tx.input.TransactItems?.[3]).toMatchObject({
+        Put: {
+          Item: {
+            pk: "SITE_SEARCH#ACTIVE",
+            sk: "civic center#site-1",
+            siteName: "Civic Center",
+            label: "Civic Center (Provider One)",
+            searchText: "civic center provider one",
+          },
+        },
+      });
+      expect(JSON.parse(res.body).site).toMatchObject({
+        siteId: "site-1",
+        name: "Civic Center",
+        siteType,
+        address: "1 Dr Carlton B Goodlett Pl",
+      });
+    },
+  );
 
   it("requires an address when creating a site", async () => {
     const res = await call(
@@ -1458,20 +1638,28 @@ function call(handler, evt) {
 }
 
 it("returns the current directory name to the dashboard site directory", async () => {
-  send.mockResolvedValueOnce({
-    Items: [
-      {
-        pk: "SITE#site-1",
-        sk: "#META",
-        oversight: {
-          cityProgramManagerId: "manager-1",
-          cityProgramManager: "Old Name",
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand && command.input.Key?.sk === "#META") {
+      return {
+        Item: {
+          pk: "SITE#site-1",
+          sk: "#META",
+          oversight: {
+            cityProgramManagerId: "manager-1",
+            cityProgramManager: "Old Name",
+          },
         },
-      },
-    ],
-  });
-  send.mockResolvedValueOnce({
-    Items: [{ userId: "manager-1", firstName: "New", lastName: "Name" }],
+      };
+    }
+    if (
+      command.input?.ExpressionAttributeValues?.[":pk"] ===
+      "ADMIN_DIRECTORY#PROGRAM_MANAGERS"
+    ) {
+      return {
+        Items: [{ userId: "manager-1", firstName: "New", lastName: "Name" }],
+      };
+    }
+    return { Items: [] };
   });
   const request = /** @type {any} */ ({
     pathParameters: { siteId: "site-1" },
@@ -1485,6 +1673,23 @@ it("returns the current directory name to the dashboard site directory", async (
   expect(JSON.parse(response.body).items[0].oversight.cityProgramManager).toBe(
     "New Name",
   );
+  // Default view must never issue an unfiltered SITE# partition scan.
+  expect(
+    send.mock.calls.some(
+      ([cmd]) =>
+        cmd.input?.KeyConditionExpression === "pk = :pk" &&
+        cmd.input?.ExpressionAttributeValues?.[":pk"] === "SITE#site-1",
+    ),
+  ).toBe(false);
+});
+
+it("rejects unknown ?view= values on GET /admin/v1/sites/{siteId}", async () => {
+  const request = event(undefined, "compliance-manager", { siteId: "s1" });
+  request.queryStringParameters = { view: "raw-dump" };
+  const response = await call(getAdminSite, request);
+  expect(response.statusCode).toBe(400);
+  expect(JSON.parse(String(response.body))).toEqual({ error: "invalid_view" });
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("loads every roster prefix page without querying the entire site history", async () => {
@@ -1647,7 +1852,7 @@ it("directory summaries paginate provider memberships and exclude document signi
   expect(presignGet).not.toHaveBeenCalled();
 });
 
-it.each(["details", "oversight", "access", "status"])(
+it.each(["details", "oversight", "access", "status", "settings"])(
   "lightweight %s site reads omit document signing and unrelated partitions",
   async (view) => {
     presignGet.mockClear();
@@ -1677,6 +1882,7 @@ it.each(["details", "oversight", "access", "status"])(
       .map(([c]) => c.input.ExpressionAttributeValues[":prefix"]);
     expect(prefixes).not.toContain("COMPLIANCE_TERMS#");
     if (view === "status") expect(prefixes).toContain("LETTER_JOB#");
+    if (view === "settings") expect(prefixes).toEqual([]);
   },
 );
 

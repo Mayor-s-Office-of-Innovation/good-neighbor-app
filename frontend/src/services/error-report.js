@@ -43,7 +43,11 @@ let windowSends = [];
  * @returns {void}
  */
 export function installErrorReporting() {
-  if (!enabledFor()) return;
+  if (
+    typeof globalThis.window?.addEventListener !== "function" ||
+    !enabledFor()
+  )
+    return;
   window.addEventListener("error", onErrorEvent);
   window.addEventListener("unhandledrejection", onUnhandledRejection);
 }
@@ -102,6 +106,20 @@ function onUnhandledRejection(e) {
         ? reason
         : "UnhandledRejection",
     isError ? /** @type {Error} */ (reason).stack : undefined,
+  );
+}
+
+/**
+ * Report a caught failure through the same scrubbed, rate-limited pipeline.
+ * @param {unknown} error
+ * @returns {void}
+ */
+export function reportCaughtError(error) {
+  if (!enabledFor()) return;
+  report(
+    "Error",
+    error instanceof Error ? error.message : "Unknown caught error",
+    error instanceof Error ? error.stack : undefined,
   );
 }
 
@@ -199,7 +217,29 @@ function scrub(raw) {
     release: raw.release,
     id: raw.id,
     ts: raw.ts,
+    ...userAgentField(),
   };
+}
+
+/** Longest user agent sent; the server caps at the same length. */
+const MAX_USER_AGENT = 500;
+
+/**
+ * The browser's user agent, as a body field. In deployed environments the
+ * report travels API Gateway → SQS, where no request header survives, so the
+ * forwarder reads it from the body (it parses it into browser/OS/device
+ * detail for the error). Omitted when the browser exposes none.
+ * @returns {{ ua?: string }}
+ */
+function userAgentField() {
+  try {
+    const ua = navigator.userAgent;
+    return typeof ua === "string" && ua
+      ? { ua: ua.slice(0, MAX_USER_AGENT) }
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 /**

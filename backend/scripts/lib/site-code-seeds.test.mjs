@@ -2,6 +2,21 @@ import { describe, expect, it, vi } from "vitest";
 import { devSiteCodeSeeds, seedSiteCodes } from "./site-code-seeds.mjs";
 
 describe("seedSiteCodes", () => {
+  it("does not seed standalone compliance requirements or sample letters", async () => {
+    const send = vi.fn(async () => ({}));
+    await seedSiteCodes({ send }, "gnp-test-app");
+    for (const [command] of send.mock.calls) {
+      if (
+        command.input.Key?.sk !== "#META" ||
+        !command.input.Key?.pk?.startsWith("SITE#")
+      )
+        continue;
+      expect(command.input.UpdateExpression).not.toContain("compliance =");
+      expect(command.input.UpdateExpression).not.toContain(
+        "complianceLetters =",
+      );
+    }
+  });
   it("gives every seeded provider more than one site and unique login codes", () => {
     const byProvider = new Map();
     for (const seed of devSiteCodeSeeds) {
@@ -57,6 +72,27 @@ describe("seedSiteCodes", () => {
       expect(input.UpdateExpression).not.toMatch(/places/);
       expect(input.ExpressionAttributeValues).not.toHaveProperty(":places");
     }
+  });
+
+  it("seeds a City Hall fallback point without overwriting local location edits", async () => {
+    const send = vi.fn(async () => ({}));
+    await seedSiteCodes({ send }, "gnp-test-app");
+    const site = send.mock.calls
+      .map(([command]) => command.input)
+      .find(
+        (input) =>
+          input.Key?.pk === "SITE#city-hall" && input.Key?.sk === "#META",
+      );
+    expect(site.ExpressionAttributeValues[":location"]).toEqual({
+      latitude: 37.7793,
+      longitude: -122.4193,
+    });
+    expect(site.UpdateExpression).toContain(
+      "#location = if_not_exists(#location, :location)",
+    );
+    expect(site.UpdateExpression).toContain(
+      "#address = if_not_exists(#address, :address)",
+    );
   });
 
   it("seeds 640 Jones with its Census-geocoded address for local proximity checks", async () => {

@@ -495,10 +495,14 @@ describe("program administration", () => {
     expect(response.statusCode).toBe(409);
   });
 
-  it("loads a program with sites and users", async () => {
+  it("loads a program with current names on its sites and users", async () => {
     send
-      .mockResolvedValueOnce({ Item: { programId: "program-1" } })
-      .mockResolvedValueOnce({ Items: [{ siteId: "site-1" }] })
+      .mockResolvedValueOnce({
+        Item: { programId: "program-1", name: "Renamed Program" },
+      })
+      .mockResolvedValueOnce({
+        Items: [{ siteId: "site-1", programName: "Old Program" }],
+      })
       .mockResolvedValueOnce({ Items: [{ userId: "user-1" }] });
     const response = await call(
       getProgram,
@@ -506,7 +510,7 @@ describe("program administration", () => {
     );
     expect(response.statusCode).toBe(200);
     expect(JSON.parse(String(response.body))).toMatchObject({
-      sites: [{ siteId: "site-1" }],
+      sites: [{ siteId: "site-1", programName: "Renamed Program" }],
       users: [{ userId: "user-1" }],
     });
   });
@@ -728,7 +732,9 @@ describe("program administration", () => {
       .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({ Item: { status: "active" } })
       .mockResolvedValueOnce({ Items: [] })
-      .mockResolvedValueOnce({ Item: { userId: "cm1", status: "active" } })
+      .mockResolvedValueOnce({
+        Item: { userId: "cm1", status: "active", cognitoSubject: "admin-1" },
+      })
       .mockResolvedValueOnce({ Item: { status: "active" } })
       .mockResolvedValueOnce({ Attributes: { userId: "user-1" } });
     const response = await call(
@@ -940,6 +946,7 @@ describe("program administration", () => {
     ).toBe("removing");
     const tx = send.mock.calls[8][0].input.TransactItems;
     expect(tx[0].Delete.Key.sk).toBe("ASSIGNED_USER#user-1");
+    expect(tx[1].Delete.Key.sk).toMatch(/^USER_SITE#user-1#/);
     expect(tx.some((/** @type {any} */ item) => item.Update)).toBe(true);
     expect(send.mock.calls[9][0]).toBeInstanceOf(DeleteCommand);
   });
@@ -1006,6 +1013,12 @@ describe("program administration", () => {
         Item: {
           programId: "program-1",
           name: "Program One",
+          contact: {
+            firstName: "Test",
+            lastName: "Person",
+            email: "test@example.org",
+          },
+          updatedAt: "v1",
           providerId: "provider-1",
           providerName: "Provider One",
           status: "active",
@@ -1014,12 +1027,21 @@ describe("program administration", () => {
       .mockResolvedValueOnce({});
     const response = await call(
       updateProgram,
-      event({ name: "Renamed" }, { programId: "program-1" }),
+      event(
+        { name: "Renamed", expectedUpdatedAt: "v1" },
+        { programId: "program-1" },
+      ),
     );
     expect(response.statusCode).toBe(200);
+    expect(JSON.parse(String(response.body)).program.contact.email).toBe(
+      "test@example.org",
+    );
     expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
     const transaction = send.mock.calls[1][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
+    expect(
+      transaction.input.TransactItems[0].Update.ConditionExpression,
+    ).toContain("updatedAt = :expected");
     expect(transaction.input.TransactItems[1].Update.Key).toEqual({
       pk: "PROVIDER#provider-1",
       sk: "PROGRAM#program-1",
@@ -1031,6 +1053,22 @@ describe("program administration", () => {
       sk: "renamed#program-1",
       name: "Renamed",
     });
+  });
+
+  it("rejects Compliance managers attempting to rename or edit a program", async () => {
+    const response = await call(
+      updateProgram,
+      event(
+        { name: "Renamed", expectedUpdatedAt: "v1" },
+        { programId: "program-1" },
+        "compliance-manager",
+      ),
+    );
+    expect(response.statusCode).toBe(403);
+    expect(JSON.parse(String(response.body))).toEqual({
+      error: "supervisor_required",
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("archives only the program and search row", async () => {
@@ -1068,7 +1106,11 @@ function event(
     requestContext: {
       authorizer: {
         jwt: {
-          claims: { "cognito:groups": groups, email: "manager@sfgov.org" },
+          claims: {
+            "cognito:groups": groups,
+            sub: "admin-1",
+            email: "manager@sfgov.org",
+          },
         },
       },
     },

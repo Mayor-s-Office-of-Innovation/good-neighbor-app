@@ -4,10 +4,14 @@ import {
   UpdateCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-const { send, execute, sendSqs } = vi.hoisted(() => ({
+const { send, execute, sendSqs, sendNote } = vi.hoisted(() => ({
   send: vi.fn(),
   sendSqs: vi.fn(),
   execute: vi.fn(),
+  sendNote: vi.fn(),
+}));
+vi.mock("../task-updates/city-help-note.js", () => ({
+  deliverCityHelpNote: sendNote,
 }));
 vi.mock("@aws-sdk/client-sqs", async (original) => ({
   ...(await original()),
@@ -17,7 +21,11 @@ vi.mock("@aws-sdk/client-sqs", async (original) => ({
 }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
 vi.mock("../config.js", () => ({
-  getConfig: () => ({ dynamoTable: "test", queueUrl: "queue" }),
+  getConfig: () => ({
+    dynamoTable: "test",
+    queueUrl: "queue",
+    sf311QueueUrl: "https://sqs.example/311",
+  }),
 }));
 vi.mock("../analysis/guidance/app-actions.js", async (original) => ({
   ...(await original()),
@@ -120,6 +128,30 @@ it("files in the background, persists the result, and skips duplicate delivery",
   await runJob(message);
   expect(execute).toHaveBeenCalledOnce();
 });
+
+it.each([false, true])(
+  "checks evidence deletion after claiming its lease (deleted: %s)",
+  async (deleted) => {
+    task.checkId = "check";
+    task.sourceArtifactIds = ["photo"];
+    const original = send.getMockImplementation();
+    if (!original) throw new Error("Missing mock implementation");
+    send.mockImplementation(async (command) => {
+      if (
+        command instanceof GetCommand &&
+        command.input.Key?.sk.startsWith("EVIDENCE_DELETION#")
+      ) {
+        expect(lock.sf311Lease).toBeTruthy();
+        expect(command.input.ConsistentRead).toBe(true);
+        return deleted ? { Item: { deletedAt: "now" } } : {};
+      }
+      return original(command);
+    });
+    await runJob(message);
+    expect(execute).toHaveBeenCalledTimes(deleted ? 0 : 1);
+    expect(job.status).toBe("complete");
+  },
+);
 it("closes an informational ticket if the user finishes while filing is running", async () => {
   execute
     .mockImplementationOnce(async (_actions, options) => {
@@ -147,6 +179,45 @@ it("closes an informational ticket if the user finishes while filing is running"
     "close_311_ticket",
   ]);
 });
+it("finishes a replayed closure job without creating its ticket again", async () => {
+  task.status = "completed";
+  task.completionMethod = "manual";
+  const failed = {
+    code: "close_311_ticket",
+    status: "failed",
+    payload: {
+      closures: [
+        {
+          serviceCode: "code",
+          srNum: "123",
+          status: "failed",
+          reason: "sf311_closure_state_unknown",
+        },
+      ],
+    },
+  };
+  job = { status: "retry", results: [ticket, failed] };
+  task.appActionResults = [ticket, failed];
+  execute.mockResolvedValueOnce([
+    {
+      code: "close_311_ticket",
+      status: "submitted",
+      payload: {
+        closures: [{ serviceCode: "code", srNum: "123", status: "closed" }],
+      },
+    },
+  ]);
+  await runJob(message);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(execute.mock.calls[0][0]).toEqual([
+    { code: "close_311_ticket", payload: {} },
+  ]);
+  expect(job.status).toBe("complete");
+  expect(task.appActionResults[0].payload.tickets[0].srNum).toBe("123");
+  await runJob(message);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
 it("does not close tickets filed explicitly for City-owned work", async () => {
   task.status = "completed";
   task.completionMethod = "311_filed";
@@ -247,6 +318,94 @@ it("delays transient failures without acknowledging them", async () => {
   });
 });
 
+it.each([
+  ["arn:aws:sqs:us-west-2:ACCOUNT_ID:311", "https://sqs.example/311"],
+  ["arn:aws:sqs:us-west-2:ACCOUNT_ID:submissions", "queue"],
+])(
+  "backs off a receipt on its actual source queue: %s",
+  async (eventSourceARN, expectedQueue) => {
+    execute.mockRejectedValue(new Error("Transient failure"));
+    await expect(
+      handler(
+        /** @type {any} */ ({
+          Records: [
+            {
+              eventSourceARN,
+              messageId: "message",
+              body: JSON.stringify(message),
+              receiptHandle: "receipt",
+              attributes: { ApproximateReceiveCount: "2" },
+            },
+          ],
+        }),
+        /** @type {any} */ ({}),
+        () => {},
+      ),
+    ).rejects.toThrow("Transient failure");
+    expect(sendSqs.mock.calls[0][0].input).toMatchObject({
+      QueueUrl: expectedQueue,
+      ReceiptHandle: "receipt",
+      VisibilityTimeout: 60,
+    });
+  },
+);
+
+it("reports exhausted closure reconciliation once per action with its durable job ID", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  task.status = "completed";
+  task.completionMethod = "manual";
+  task.appActionResults = [ticket];
+  execute.mockResolvedValue([
+    {
+      code: "close_311_ticket",
+      status: "failed",
+      payload: {
+        closures: [{ status: "failed", reason: "sf311_closure_state_unknown" }],
+      },
+    },
+  ]);
+  try {
+    await expect(deliver("5")).rejects.toThrow("retry from durable checkpoint");
+    const failures = log.mock.calls
+      .map(([line]) => JSON.parse(String(line)))
+      .filter((entry) => entry.marker === "Sf311ActionFailure");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      Operation: "close",
+      jobId: message.jobSk,
+      attempt: 5,
+      Sf311ReconciliationBlocked: 1,
+      Sf311ActionFailed: 0,
+    });
+    expect(job.status).toBe("retry");
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("alerts on a permanent failure even though the job is acknowledged", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  execute.mockResolvedValue([
+    { code: "create_311_ticket", status: "failed", reason: "missing_location" },
+  ]);
+  try {
+    await deliver();
+    expect(job.status).toBe("failed");
+    expect(sendSqs).not.toHaveBeenCalled();
+    expect(
+      log.mock.calls.map(([line]) => JSON.parse(String(line))),
+    ).toContainEqual(
+      expect.objectContaining({
+        Operation: "create",
+        Sf311ActionFailed: 1,
+        outcome: "needs_attention",
+      }),
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("waits for a competing worker lease before retrying", async () => {
   lock.sf311LeaseExpiresAt = new Date(Date.now() + 300_000).toISOString();
   const original = send.getMockImplementation();
@@ -257,7 +416,10 @@ it("waits for a competing worker lease before retrying", async () => {
       });
     return original?.(command);
   });
-  await expect(deliver()).rejects.toThrow("leased");
+  await expect(deliver()).rejects.toMatchObject({
+    message: "leased",
+    code: "sf311_lease_contended",
+  });
   expect(
     sendSqs.mock.calls[0][0].input.VisibilityTimeout,
   ).toBeGreaterThanOrEqual(300);
@@ -388,7 +550,14 @@ describe("tapped filing jobs (trigger: user_confirmed)", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  it("runs the user-confirmed actions and completes the task once filed", async () => {
+  it("runs user-confirmed actions even when global silent filing is disabled", async () => {
+    const original = send.getMockImplementation();
+    send.mockImplementation(async (command) =>
+      command instanceof GetCommand &&
+      command.input.Key?.pk === "SYSTEM#CONTROLS"
+        ? { Item: { enabled: false } }
+        : original?.(command),
+    );
     await runJob(filedMessage);
 
     expect(execute.mock.calls[0][1]).toMatchObject({
@@ -453,6 +622,28 @@ describe("tapped filing jobs (trigger: user_confirmed)", () => {
     );
   });
 
+  it("alarms on an acknowledged filing with no action result", async () => {
+    execute.mockResolvedValueOnce([]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runJob(filedMessage);
+      expect(job.status).toBe("failed");
+      expect(taskSet()).toMatchObject({ appActionStatus: "failed" });
+      const events = log.mock.calls.map(([line]) => JSON.parse(line));
+      expect(
+        events.filter((event) => event.marker === "Sf311ActionFailure"),
+      ).toEqual([
+        expect.objectContaining({
+          Operation: "create",
+          Sf311ActionFailed: 1,
+          reason: "app_action_failed",
+        }),
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([
     "missing_location",
     "sf311_creation_uncertain_requires_reconciliation",
@@ -507,5 +698,447 @@ describe("tapped filing jobs (trigger: user_confirmed)", () => {
 
     expect(job.status).toBe("failed");
     expect(sendSqs).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  { enabled: false },
+  { enabled: true, epochStartedAt: "2026-10-30T12:00:00Z" },
+])(
+  "consumes disabled or old silent work without filing or closing: %j",
+  async (control) => {
+    task.createdAt = "2026-10-29T12:00:00Z";
+    task.status = "completed";
+    task.appActionResults = [ticket];
+    const original = send.getMockImplementation();
+    send.mockImplementation(async (command) =>
+      command instanceof GetCommand &&
+      command.input.Key?.pk === "SYSTEM#CONTROLS"
+        ? { Item: control }
+        : original?.(command),
+    );
+    await runJob(message);
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      send.mock.calls.some(
+        ([command]) =>
+          command instanceof UpdateCommand &&
+          command.input.Key?.sk === message.jobSk &&
+          command.input.ExpressionAttributeValues?.[":reason"] ===
+            "silent_filing_disabled",
+      ),
+    ).toBe(true);
+    expect(finalWrites).toHaveLength(0);
+  },
+);
+
+it("preserves silent and deliberate tickets with the same service code through worker checkpoints", () => {
+  const silent = {
+    code: "create_311_ticket",
+    status: "submitted",
+    recordedAt: "2026-11-01T12:00:00Z",
+    payload: {
+      executionTrigger: "task_created",
+      tickets: [
+        { serviceCode: "same-service", srNum: "111", responsibleAgency: "76" },
+      ],
+    },
+  };
+  const deliberate = {
+    code: "create_311_ticket",
+    status: "submitted",
+    recordedAt: "2026-11-01T12:01:00Z",
+    payload: {
+      executionTrigger: "user_confirmed",
+      tickets: [
+        { serviceCode: "same-service", srNum: "222", responsibleAgency: "99" },
+      ],
+    },
+  };
+  const both = mergeBackgroundResult([silent], deliberate);
+  expect(both).toEqual([deliberate, silent]);
+  expect(mergeBackgroundResult(both, deliberate)).toEqual(both);
+  expect(mergeBackgroundResult(both, silent)).toEqual(both);
+});
+
+it("an older silent job preserves a queued deliberate filing status", async () => {
+  task.status = "in_progress";
+  task.inProgressActionKind = "311_filed";
+  task.appActionStatus = "queued";
+  task.appActionResults = [ticket];
+  lock.results = [ticket];
+  await runJob(message);
+  expect(finalWrites.at(-1).ExpressionAttributeValues[":actionStatus"]).toBe(
+    "queued",
+  );
+  expect(finalWrites.at(-1).ConditionExpression).toContain(
+    "appActionStatus = :priorStatus",
+  );
+  expect(finalWrites.at(-1).ExpressionAttributeValues[":priorStatus"]).toBe(
+    "queued",
+  );
+});
+
+it.each(["submitted", "failed"])(
+  "settles an obsolete rejected silent attempt while deliberate filing is %s",
+  async (status) => {
+    task.status = "in_progress";
+    task.inProgressActionKind = "311_filed";
+    task.appActionStatus = status;
+    task.appActions = [
+      {
+        code: "create_311_ticket",
+        payload: { executionTrigger: "user_confirmed" },
+      },
+    ];
+    const rejected = {
+      code: "create_311_ticket",
+      status: "failed",
+      reason: "21",
+      recordedAt: ticket.recordedAt,
+      payload: {
+        executionTrigger: "task_created",
+        responsibleAgencyCode: "76",
+        tickets: [
+          {
+            serviceCode: "code",
+            responsibleAgency: "76",
+            creationState: "rejected",
+          },
+        ],
+      },
+    };
+    const deliberate = {
+      ...ticket,
+      status,
+      payload: { ...ticket.payload, executionTrigger: "user_confirmed" },
+    };
+    task.appActionResults = [deliberate, rejected];
+    lock.results = [deliberate, rejected];
+    job.results = [rejected];
+    execute.mockResolvedValue([]);
+    await expect(runJob(message)).resolves.toBeUndefined();
+    expect(job.status).toBe("complete");
+    expect(task.appActionResults).toEqual([deliberate, rejected]);
+    expect(lock.results).toEqual([deliberate, rejected]);
+    expect(finalWrites.at(-1).ExpressionAttributeValues[":actionStatus"]).toBe(
+      status,
+    );
+  },
+);
+
+it("keeps an obsolete uncertain silent outcome pending for reconciliation", async () => {
+  task.appActions = [
+    {
+      code: "create_311_ticket",
+      payload: { executionTrigger: "user_confirmed" },
+    },
+  ];
+  const uncertain = {
+    code: "create_311_ticket",
+    status: "failed",
+    reason: "sf311_creation_uncertain_requires_reconciliation",
+    recordedAt: ticket.recordedAt,
+    payload: {
+      executionTrigger: "task_created",
+      responsibleAgencyCode: "76",
+      tickets: [
+        {
+          serviceCode: "code",
+          responsibleAgency: "76",
+          creationState: "pending",
+        },
+      ],
+    },
+  };
+  task.appActionResults = [uncertain];
+  lock.results = [uncertain];
+  execute.mockResolvedValue([]);
+  await expect(runJob(message)).rejects.toThrow(
+    "retry from durable checkpoint",
+  );
+  expect(job.status).toBe("retry");
+  expect(task.appActionResults).toEqual([uncertain]);
+});
+
+it("files a replacement silent service once and retains both tickets for closure", async () => {
+  const old = {
+    ...ticket,
+    payload: {
+      ...ticket.payload,
+      executionTrigger: "task_created",
+      serviceCodeOrAction: "old",
+      tickets: [{ serviceCode: "old", srNum: "111", responsibleAgency: "76" }],
+    },
+  };
+  const next = {
+    ...ticket,
+    payload: {
+      ...ticket.payload,
+      executionTrigger: "task_created",
+      serviceCodeOrAction: "new",
+      tickets: [{ serviceCode: "new", srNum: "222", responsibleAgency: "76" }],
+    },
+  };
+  task.appActionResults = [old];
+  task.appActions[0].payload.serviceCodeOrAction = "new";
+  lock.results = [old];
+  execute.mockResolvedValue([next]);
+  await runJob(message);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(task.appActionResults).toEqual([old, next]);
+  job.status = "dispatched";
+  await runJob(message);
+  expect(execute).toHaveBeenCalledOnce();
+  task.status = "completed";
+  task.completionMethod = "manual";
+  job.status = "dispatched";
+  execute.mockResolvedValue([]);
+  await runJob(message);
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(execute.mock.calls[1][0][0].code).toBe("close_311_ticket");
+  expect(execute.mock.calls[1][1].priorResults).toEqual([old, next]);
+});
+
+it("finishes a queued initial filing using the original action and description after an edit", async () => {
+  const original = globalThis.structuredClone(task.appActions);
+  task.silent311Snapshot = {
+    appActions: original,
+    description: "Original observation",
+  };
+  task.actionOverride = { ruleId: "changed" };
+  task.appActions = [
+    {
+      code: "create_311_ticket",
+      payload: {
+        executionTrigger: "task_created",
+        serviceCodeOrAction: "different",
+      },
+    },
+  ];
+  task.description = "Corrected observation";
+  await runJob(message);
+  expect(execute.mock.calls[0][0]).toEqual(original);
+  expect(execute.mock.calls[0][1].task.description).toBe(
+    "Original observation",
+  );
+  expect(task.description).toBe("Corrected observation");
+});
+
+it("does not create a silent ticket for an edited action on a later resolution job", async () => {
+  task.actionOverride = { ruleId: "changed" };
+  task.silent311Snapshot = {
+    appActions: globalThis.structuredClone(task.appActions),
+  };
+  await runJob({ ...message, jobSk: "SF311_JOB#task#resolved-edit" });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+describe("queued City notes (trigger: city_note)", () => {
+  const noteMessage = {
+    ...message,
+    jobSk: "SF311_JOB#task#note-u1",
+  };
+  const updateSk = "TASK#task#UPDATE#2026-11-04T12:00:00Z#u1";
+  /** @type {any} */
+  let note;
+  /** @type {any[]} */
+  let updates;
+  beforeEach(() => {
+    job = {
+      status: "dispatched",
+      trigger: "city_note",
+      updateId: "u1",
+      updateOccurredAt: "2026-11-04T12:00:00Z",
+    };
+    note = {
+      sk: updateSk,
+      taskId: "task",
+      updateId: "u1",
+      cityNotePayload: { SRnum: "123" },
+      cityNoteStatus: "pending",
+    };
+    // The note doesn't care what state the task is in.
+    task.status = "completing";
+    updates = [];
+    deliverAs("sent");
+    const mock = send.getMockImplementation();
+    send.mockImplementation(async (command) => {
+      if (command instanceof GetCommand && command.input.Key?.sk === updateSk)
+        return { Item: note && globalThis.structuredClone(note) };
+      if (
+        command instanceof UpdateCommand &&
+        !command.input.UpdateExpression?.includes("sf311Lease")
+      ) {
+        updates.push(command.input);
+        return {};
+      }
+      return mock?.(command);
+    });
+  });
+  /**
+   * Have delivery leave the note in `status`, as the real one does.
+   * @param {string} status
+   */
+  function deliverAs(status) {
+    sendNote.mockReset().mockImplementation(async (_t, _s, saved) => {
+      saved.cityNoteStatus = status;
+      return status === "sent";
+    });
+  }
+  /** @param {string} sk */
+  const writesTo = (sk) => updates.filter((input) => input.Key.sk === sk);
+  const jobStatus = () =>
+    writesTo(noteMessage.jobSk).at(-1)?.ExpressionAttributeValues;
+
+  it("sends the note under the task lock and completes the job", async () => {
+    await runJob(noteMessage);
+    expect(sendNote).toHaveBeenCalledWith(
+      "test",
+      "site",
+      expect.objectContaining({ updateId: "u1" }),
+      { terminal: false, failOnRejection: true },
+    );
+    expect(jobStatus()).toEqual({ ":status": "complete" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(lock.sf311Lease).toBeUndefined();
+  });
+  it("does not send while another job holds the task lock", async () => {
+    const mock = send.getMockImplementation();
+    send.mockImplementation(async (command) => {
+      if (
+        command instanceof UpdateCommand &&
+        command.input.UpdateExpression?.startsWith("SET sf311Lease")
+      )
+        throw Object.assign(new Error("leased"), {
+          name: "ConditionalCheckFailedException",
+        });
+      return mock?.(command);
+    });
+    await expect(runJob(noteMessage)).rejects.toThrow("leased");
+    expect(sendNote).not.toHaveBeenCalled();
+  });
+  it("fails a rejected note without retrying", async () => {
+    deliverAs("failed");
+    await runJob(noteMessage);
+    expect(jobStatus()).toEqual({
+      ":status": "failed",
+      ":reason": "note_rejected",
+    });
+  });
+  it.each(["unknown", "pending"])(
+    "retries a %s note before the last delivery",
+    async (status) => {
+      deliverAs(status);
+      await expect(runJob(noteMessage, { receiveCount: 4 })).rejects.toThrow(
+        "City note not confirmed",
+      );
+      expect(writesTo(noteMessage.jobSk)).toEqual([]);
+      expect(writesTo(updateSk)).toEqual([]);
+    },
+  );
+  it("leaves an uncertain note unknown for an operator on the last delivery", async () => {
+    const metrics = vi.spyOn(console, "log").mockImplementation(() => {});
+    deliverAs("unknown");
+    await runJob(noteMessage, { receiveCount: 5 });
+    expect(jobStatus()).toEqual({
+      ":status": "failed",
+      ":reason": "note_delivery_unknown",
+    });
+    expect(writesTo(updateSk)).toEqual([]);
+    const failure = metrics.mock.calls
+      .map(([line]) => String(line))
+      .find((line) => line.includes("sf311_action_failure"));
+    expect(failure).toContain('"outcome":"needs_attention"');
+    expect(failure).toContain('"reason":"note_delivery_unknown"');
+    metrics.mockRestore();
+  });
+  it("marks a never-sent note failed on the last delivery", async () => {
+    const metrics = vi.spyOn(console, "log").mockImplementation(() => {});
+    deliverAs("pending");
+    await runJob(noteMessage, { receiveCount: 5 });
+    expect(jobStatus()).toEqual({
+      ":status": "failed",
+      ":reason": "note_not_sent",
+    });
+    expect(writesTo(updateSk)[0]).toMatchObject({
+      UpdateExpression: "SET cityNoteStatus = :failed",
+      ConditionExpression:
+        "cityNoteStatus = :pending AND attribute_not_exists(cityNoteLeaseExpiresAt)",
+    });
+    metrics.mockRestore();
+  });
+
+  it("loads updateSk jobs and completes multi-ticket delivery regardless of task state", async () => {
+    job.updateSk = updateSk;
+    delete job.updateId;
+    delete job.updateOccurredAt;
+    note.cityNotes = [
+      { cityNoteStatus: "pending" },
+      { cityNoteStatus: "pending" },
+    ];
+    sendNote.mockImplementation(async (_t, _s, saved) => {
+      for (const entry of saved.cityNotes) entry.cityNoteStatus = "sent";
+      return true;
+    });
+    await runJob(noteMessage);
+    expect(jobStatus()).toEqual({ ":status": "complete" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(lock.sf311Lease).toBeUndefined();
+  });
+
+  it("keeps retrying other tickets after a rejection", async () => {
+    note.cityNotes = [
+      { cityNoteStatus: "failed" },
+      { cityNoteStatus: "unknown" },
+    ];
+    sendNote.mockImplementation(async () => false);
+    await expect(runJob(noteMessage, { receiveCount: 4 })).rejects.toThrow(
+      "City note not confirmed",
+    );
+    expect(writesTo(noteMessage.jobSk)).toEqual([]);
+  });
+
+  it("fails only never-sent nested notes on the last delivery, preserving sent and uncertain checkpoints", async () => {
+    const metrics = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      note.cityNotes = [
+        { cityNoteStatus: "sent" },
+        { cityNoteStatus: "failed" },
+        { cityNoteStatus: "unknown" },
+        { cityNoteStatus: "pending" },
+      ];
+      sendNote.mockImplementation(async () => false);
+      await runJob(noteMessage, { receiveCount: 5 });
+      expect(jobStatus()).toEqual({
+        ":status": "failed",
+        ":reason": "note_delivery_unknown",
+      });
+      expect(writesTo(updateSk)).toHaveLength(1);
+      expect(writesTo(updateSk)[0]).toMatchObject({
+        UpdateExpression: "SET cityNotes[3].cityNoteStatus = :failed",
+        ConditionExpression:
+          "cityNotes[3].cityNoteStatus = :pending AND attribute_not_exists(cityNotes[3].cityNoteLeaseExpiresAt)",
+      });
+    } finally {
+      metrics.mockRestore();
+    }
+  });
+
+  it("finishes a partially rejected multi-ticket job once other tickets settle", async () => {
+    note.cityNotes = [{ cityNoteStatus: "failed" }, { cityNoteStatus: "sent" }];
+    sendNote.mockImplementation(async () => false);
+    await runJob(noteMessage);
+    expect(jobStatus()).toEqual({
+      ":status": "failed",
+      ":reason": "note_rejected",
+    });
+  });
+
+  it("abandons a job whose update is gone", async () => {
+    note = undefined;
+    await runJob(noteMessage);
+    expect(sendNote).not.toHaveBeenCalled();
+    expect(jobStatus()).toEqual({ ":status": "abandoned" });
   });
 });

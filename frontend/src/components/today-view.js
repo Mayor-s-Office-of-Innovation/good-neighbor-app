@@ -1,9 +1,23 @@
+import { containMenus } from "../lib/menu-viewport.js";
+import { installHomeInteractionGuard } from "../services/home-interaction.js";
+import { installHomeRefresh } from "../services/home-refresh.js";
+import { reconcileHomeResults } from "./home-card-reconcile.js";
+import { showInlineError } from "./error-notice.js";
+import {
+  loadPendingQuestionItems,
+  mergePendingQuestionItems,
+  reconcileLocalGuidance,
+} from "../services/pending-guidance.js";
 import { duplicateUiEnabled } from "../services/feature-flags.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import {
   projectDuplicateTasks,
   duplicateCounts,
 } from "../domain/duplicate-issues.js";
+import {
+  observeDuplicateTasks,
+  invalidateDuplicateIssues,
+} from "../services/duplicate-invalidation.js";
 import { watchDuplicateIssues } from "../services/duplicate-issues.js";
 import { watchQueued311Filings } from "../services/queued-311-filings.js";
 import { openDuplicateIssue } from "./duplicate-issue-launcher.js";
@@ -12,9 +26,11 @@ import {
   completeCardAction,
   isCompletingAnalysisCard,
   slideCompletedCard,
+  holdCompletionCard,
 } from "./analysis-card-completion.js";
 import { taskCardTitle } from "../domain/task-title.js";
 import { groupHistory } from "../domain/task-history.js";
+import { restorePhoneCompletionErrors } from "../services/phone-completion.js";
 import { statusTicker } from "../domain/status-ticker.js";
 /*
   today-view — the home hub (the screen with the "Perimeter check" button).
@@ -32,49 +48,45 @@ import { statusTicker } from "../domain/status-ticker.js";
 import "./today-view.css";
 import {
   show311FilingToast,
-  show311SuccessToast,
   show311ErrorToast,
   showActionSaveErrorToast,
   showAnswerSaveErrorToast,
   showDeleteErrorToast,
-  showEditErrorToast,
-  showEditRefreshErrorToast,
-  showEditSavedToast,
-  showReanalysisErrorToast,
   showSiteCatalogErrorToast,
   showSiteSwitchBlockedToast,
   showSiteSwitchErrorToast,
-  showLanguageErrorToast,
 } from "../state/toasts.js";
 import {
   onDeletionsChange,
   isTaskPendingDeletion,
+  pendingDeletedConditionIds,
 } from "../state/pending-deletions.js";
 import {
   deleteAnalysisCard,
+  prepareCardDeletion,
   isDeletingAnalysisCard,
 } from "./analysis-card-deletion.js";
-import { navigate } from "../router.js";
+import { navigate, forceNextRouteTransition } from "../router.js";
 import { awaitOverlayUnwind, openOverlayDialog } from "../dialog-history.js";
 import { announceScreenHeading } from "../screen-focus.js";
 import {
   clearSiteSession,
+  countUnsentWork,
   getSite,
   hasAdminAccess,
   listBoundSites,
 } from "../db.js";
 import { retireHandoff } from "../services/session-handoff.js";
 import {
-  listChecks,
-  listTasks,
-  editAnalysisCondition,
+  fetchHome,
+  submitConditionAnswers,
   get311RequestDetails,
+  getAssessmentGuidance,
 } from "../services/api.js";
 import {
   answerAnalysisQuestion,
-  analyzeNoIssueDescriptionEdit,
-  refreshEvidenceAnalysis,
   retryEvidenceItem,
+  removeEvidenceItem,
 } from "../services/photo-analysis.js";
 import { adaptCheckHeader } from "../domain/check-adapter.js";
 import {
@@ -87,6 +99,7 @@ import {
   isOutsideSiteRadius,
   isStalePendingSession,
   lastLogSummary,
+  needsResolutionProof,
   newestBlueCheckGroup,
   newestTaskEntriesFirst,
   normalizedHomeTab,
@@ -107,6 +120,8 @@ import {
   needsTaskEvidenceHydration,
 } from "../services/task-evidence.js";
 import {
+  clearTaskStatusOverrides,
+  repairSeparatedTaskStatusOverrides,
   readTaskStatusOverrides,
   writeTaskStatusOverrides,
 } from "../state/task-status-overrides.js";
@@ -121,18 +136,16 @@ import {
   canRetry311Filing,
   filing311State,
   isAccepted311Filing,
-  isFiled311Completion,
-  submitted311ServiceRequestNumber,
 } from "../domain/task-actions.js";
 import {
   getCurrentCheck,
   hasDraft,
+  loadFinishedChecks,
   loadSubmitted,
   onCheckSessionChange,
   clearSubmittedSession,
   discardInMemorySession,
   pauseCheck,
-  removeItem,
   rejectConditionLocally,
   resolveConditionLocally,
 } from "../state/check-session.js";
@@ -159,15 +172,25 @@ import "./site-switcher.js";
 import "./location-dialog.js";
 import { fetchProviderSites } from "../services/provider-sites.js";
 import { switchToBoundSite } from "../services/site-switch.js";
-import { getLocale, setLocale, t } from "../i18n/i18n.js";
+import { t } from "../i18n/i18n.js";
 import { rulebookText } from "../i18n/rulebook.js";
-import { setQuestionAnswerBusy } from "./analysis-answer-controls.js";
-import { finalizeCaptureScorecardInBackground } from "../services/submit-check.js";
+import {
+  finishQuestionAnswerFocus,
+  setQuestionAnswerBusy,
+  showQuestionAnswerUpdated,
+} from "./analysis-answer-controls.js";
+import {
+  finalizeCaptureScorecardInBackground,
+  restoreFinalizationNotices,
+} from "../services/submit-check.js";
+import { isConnectionFailure } from "../services/photo-analysis.js";
+import { getHomeSnapshot, saveHomeSnapshot } from "../db.js";
 import {
   getSiteCheckDeviceLocation,
   getLastDeviceLocation,
   onDeviceLocationChange,
   refreshGrantedDeviceLocation,
+  startCaptureDeviceLocation,
 } from "../services/device-location.js";
 
 /**
@@ -204,15 +227,22 @@ function stashHomeState(view) {
         task311Statuses: view._311StatusByTaskId,
         duplicateLinks: new Map(view._duplicateLinks),
         remainingStatus: view._remainingStatus,
-        remainingLoadedAt: view._remainingLoadedAt,
+        tabCountSnapshot: view._tabCountSnapshot,
       }
     : null;
 }
 
-// How long the In-progress / History lists stay fresh enough to reuse on a
-// reload (route return, or an action on this screen) without re-fetching.
-// Cross-list actions expire them early — see _expireRemainingLists.
-const REMAINING_LISTS_FRESH_MS = 60_000;
+// Home reads its lists through GET /v1/home in two tiers on a cold open. The
+// first paint waits only for the check list and the open worklist (what the
+// To-do tab shows); the In-progress / History lists are the second request,
+// right after the first render, so the ever-growing completed list is never
+// on the first paint's critical path. Refreshes read everything in one
+// request. A cross-list action expires the second tier — see
+// _expireRemainingLists.
+const FIRST_PAINT_SECTIONS = ["checks", "open"];
+const REMAINING_STATUSES = ["in_progress", "completing", "completed"];
+// Page sizes for the Home reads; the same the per-list routes used.
+const HOME_LIMITS = { checksLimit: 30, tasksLimit: 50 };
 
 // The stash belongs to one site session and must never paint for the next
 // one: sign-out and re-binding replace the device's binding in the same
@@ -227,6 +257,29 @@ if (typeof window !== "undefined") {
   window.addEventListener("sitebound", () => {
     lastHomeState = null;
   });
+}
+
+/**
+ * The most recently started check header (any status), in UI shape.
+ * @param {any[] | undefined} checks
+ */
+function latestStarted(checks) {
+  return (checks || [])
+    .map(adaptCheckHeader)
+    .sort((a, b) =>
+      String(b.startedAt || "").localeCompare(String(a.startedAt || "")),
+    )[0];
+}
+
+/**
+ * Submitted check headers from GET /v1/checks, newest first, in UI shape.
+ * @param {any[] | undefined} checks
+ */
+function submittedChecks(checks) {
+  return (checks || [])
+    .map((h) => adaptCheckHeader(h))
+    .filter((c) => c.status === "submitted")
+    .sort((a, b) => (b.submittedAt || "").localeCompare(a.submittedAt || ""));
 }
 
 /** Server-relevant session changes; progress and duplicate projections stay local.
@@ -248,6 +301,9 @@ function sessionRefreshKey(session) {
 }
 
 class TodayView extends HTMLElement {
+  _wiredCards = new WeakSet();
+  _wiredTabs = new WeakSet();
+  _savedActionReceipts = new Set();
   constructor() {
     super();
     this._cardDeletedHandler = (event) => {
@@ -263,10 +319,14 @@ class TodayView extends HTMLElement {
     this._homeRefresh = null;
     this._taskListFreshness = new Map();
     this._tabRefreshes = new Map();
-    /** @type {(() => void) | null} */
-    this._tabRefreshStatus = null;
+    /** @type {string} */
+    this._pullRefreshState = "idle";
+    this._pullRefreshId = 0;
+    this._pullRefreshPromise = null;
     /** @type {(() => "pending" | "loaded" | "error") | null} */
     this._tabListStatus = null;
+    /** @type {{ promise: Promise<void> | null } | null} */
+    this._tabRefreshBatch = null;
     this._tabRefreshEpoch = 0;
     this._homeRefreshQueued = false;
     this._homeRefreshGeneration = 0;
@@ -283,11 +343,16 @@ class TodayView extends HTMLElement {
     this._hydrationGeneration = 0;
     this._answeringConditionIds = new Set();
     this._settingsMenuOpen = false;
-    this._settingsDocumentClick = null;
-    this._attributionsDialog = null;
-    this._attributionsDialogOpen = false;
-    this._languageDialog = null;
-    this._languageDialogOpen = false;
+    // A destination's Back button returns to the menu, not a bare home
+    // screen: it leaves this one-shot flag before navigating back.
+    try {
+      if (sessionStorage.getItem("gnp-reopen-settings")) {
+        sessionStorage.removeItem("gnp-reopen-settings");
+        this._settingsMenuOpen = true;
+      }
+    } catch {
+      /* storage unavailable: open as a plain home screen */
+    }
     /** @type {any} the persistent <site-switcher>, created on first render */
     this._siteSwitcher = null;
     this._providerSites = [];
@@ -298,6 +363,8 @@ class TodayView extends HTMLElement {
     this._logoutDialogOpen = false;
     this._logoutPending = false;
     this._logoutError = "";
+    /** @type {{ checks?: number, careLogs?: number }} */
+    this._logoutUnsent = {};
     this._deviceLocation = getLastDeviceLocation();
     this._locationUnsub = null;
     /** @type {any} the persistent <location-dialog>, created on first render */
@@ -314,12 +381,18 @@ class TodayView extends HTMLElement {
     this._311StatusByTaskId = new Map();
     this._311StatusGeneration = 0;
     this._refresh311OnReturn = () => {
-      this._refresh311Statuses();
-      void this._refreshChecks();
-      void this._refreshActiveTab();
+      void this._refreshHomeLists(30_000);
+      if (
+        this.isConnected &&
+        document.visibilityState !== "hidden" &&
+        navigator.onLine !== false &&
+        Date.now() - (this._last311ReturnRefresh || 0) >= 60_000
+      ) {
+        this._last311ReturnRefresh = Date.now();
+        this._refresh311Statuses();
+      }
     };
     this._checksRefreshTimer = null;
-    this._checksRefreshing = false;
     this._duplicateLinks = new Map();
     this._duplicateCloseHandler = () => {
       if (!document.querySelector("dialog[open]")) this._flushDialogRender();
@@ -336,6 +409,19 @@ class TodayView extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._stopMenuContainment?.();
+    this._stopMenuContainment = null;
+    this._pullRefreshId++;
+    this._pullRefreshState = "idle";
+    this._pullRefreshPromise = null;
+    this._stopHomeRefresh?.();
+    this._stopHomeRefresh = null;
+    this._interactionGuard?.dispose();
+    this._interactionGuard = null;
+    this._backgroundRefreshPromise = null;
+    this._lastBackgroundRefresh = 0;
+    this._backgroundFailures = 0;
+    this._nextBackgroundRefresh = 0;
     clearInterval(this._checksRefreshTimer);
     this._checksRefreshTimer = null;
     this._tabRefreshEpoch++;
@@ -351,6 +437,7 @@ class TodayView extends HTMLElement {
     this._queued311Key = "";
     document.removeEventListener("visibilitychange", this._refresh311OnReturn);
     this._stopDuplicates?.();
+    this._stopDuplicates = null;
     if (this._skeletonTabClick) {
       this.removeEventListener("click", this._skeletonTabClick);
       this._skeletonTabClick = null;
@@ -361,9 +448,9 @@ class TodayView extends HTMLElement {
     this._deletionUnsub = null;
     this._sessionUnsub?.();
     this._sessionUnsub = null;
+    window.removeEventListener("online", this._onlineReload);
+    this._onlineReload = null;
     this.removeEventListener("analysiscarddeleted", this._cardDeletedHandler);
-    document.removeEventListener("click", this._settingsDocumentClick);
-    this._settingsDocumentClick = null;
     document.removeEventListener("click", this._actionMenuDocumentClick);
     this._actionMenuDocumentClick = null;
     this._locationUnsub?.();
@@ -374,9 +461,18 @@ class TodayView extends HTMLElement {
   }
 
   connectedCallback() {
+    this._stopMenuContainment ??= containMenus(this, (menu) => {
+      if (menu.matches(".home-settings-menu")) this._removeSettingsMenu();
+    });
+    this._interactionGuard ??= installHomeInteractionGuard(this, () =>
+      this._flushDialogRender(),
+    );
+    this._stopHomeRefresh ??= installHomeRefresh(this, () =>
+      this._refreshFromPull(),
+    );
     this._checksRefreshTimer ??= setInterval(() => {
-      void this._refreshChecks();
-    }, 30_000);
+      void this._refreshHomeLists(60_000);
+    }, 60_000);
     if (this._homeRefresh) {
       this._homeRefreshQueued = true;
       return this._homeRefresh;
@@ -410,6 +506,8 @@ class TodayView extends HTMLElement {
 
   /** @param {number} generation */
   async _loadHome(generation) {
+    const guidanceGeneration = (this._guidanceGeneration =
+      (this._guidanceGeneration || 0) + 1);
     this._taskListFreshness.clear();
     this._tabRefreshEpoch++;
     this._tabRefreshes.clear();
@@ -438,13 +536,17 @@ class TodayView extends HTMLElement {
       this._locationUnsub = onDeviceLocationChange((location) => {
         this._deviceLocation = location;
         if (this.isConnected && this._homeModel) {
-          this._renderHome(this._homeModel);
+          this._renderHome(this._homeModel, { preserveInteraction: true });
         }
       });
       void refreshGrantedDeviceLocation();
     }
     if (!this._sessionUnsub) {
-      let refreshKey = sessionRefreshKey(getCurrentCheck());
+      // One key per check: finished checks uploading in the background emit
+      // their own changes alongside the one on screen.
+      const refreshKeys = new Map();
+      const initial = getCurrentCheck();
+      refreshKeys.set(initial?.id, sessionRefreshKey(initial));
       this._sessionUnsub = onCheckSessionChange((session) => {
         if (session?.status === "in-progress") return;
         if (
@@ -454,22 +556,25 @@ class TodayView extends HTMLElement {
           this._renderHome({ ...this._homeModel, pendingSession: session });
         }
         const nextKey = sessionRefreshKey(session);
-        if (nextKey === refreshKey) return;
-        refreshKey = nextKey;
-        void this.connectedCallback();
+        if (nextKey === refreshKeys.get(session?.id)) return;
+        refreshKeys.set(session?.id, nextKey);
+        // A background check only matters to home once it is the one shown.
+        if (
+          session &&
+          session !== getCurrentCheck() &&
+          this._homeModel?.pendingSession?.id !== session.id
+        )
+          return;
+        if (!this._answeringConditionIds.size) void this.connectedCallback();
       });
     }
-    if (!this._settingsDocumentClick) {
-      this._settingsDocumentClick = (event) => {
-        if (!this._settingsMenuOpen) return;
-        const path = event.composedPath?.() || [];
-        const withinSettings = path.some(
-          (node) =>
-            node instanceof Element && node.matches(".home-settings-wrap"),
-        );
-        if (!withinSettings) this._closeSettingsMenu();
+    if (!this._onlineReload) {
+      // Offline home is a saved snapshot: reload the live lists on reconnect.
+      this._onlineReload = () => {
+        this._reconnectRefreshNeeded = true;
+        void this._refreshHomeLists(0);
       };
-      document.addEventListener("click", this._settingsDocumentClick);
+      window.addEventListener("online", this._onlineReload);
     }
 
     // Refreshing a completed card is not a new screen arrival. Re-focusing
@@ -497,6 +602,7 @@ class TodayView extends HTMLElement {
       this._site.siteId || this._site.providerSiteId || this._site.id;
     if (previousSiteId && previousSiteId !== this._siteId) {
       this._stopDuplicates?.();
+      this._stopDuplicates = null;
       this._stopQueued311?.();
       this._queued311Key = "";
       this._duplicateLinks = new Map();
@@ -507,14 +613,23 @@ class TodayView extends HTMLElement {
     // not wait on the worklist round trip below. A refresh (model present)
     // or a restored snapshot already has real content on screen.
     if (!this._homeModel && !restoring) this._renderSkeleton(requestedFilter);
+    // What the switcher showed before this load; the catalog callback below
+    // re-renders only when the new catalog differs from it.
+    const catalogBefore = JSON.stringify([
+      this._providerSitesStatus,
+      this._providerName,
+      this._providerSites,
+    ]);
     this._providerSitesStatus = "loading";
     // The provider catalog only feeds the site switcher and the location
-    // prompt, so it rides in the same round trip as the worklist below
-    // instead of gating it: one network tier before first paint, not two.
-    // Neither read can reject — a failed catalog is a switcher state, and a
-    // failed bindings read must not take the worklist down with it. The
-    // latter stays `null` (unknown) rather than an empty list so a switch
-    // re-reads it instead of treating every bound site as unbound.
+    // prompt, so it does not gate the first paint: it is requested alongside
+    // the worklist and applied when it lands, re-rendering the switcher from
+    // its "loading" state. Neither read can reject — a failed catalog is a
+    // switcher state, and a failed bindings read must not take the worklist
+    // down with it. The latter stays `null` (unknown) rather than an empty
+    // list so a switch re-reads it instead of treating every bound site as
+    // unbound.
+    const bindingsRevision = this._bindingsRevision;
     const catalogLoad = Promise.all([
       fetchProviderSites().catch((error) => {
         console.error("listProviderSites failed", error);
@@ -542,79 +657,79 @@ class TodayView extends HTMLElement {
     // Legacy-stage records (uploading/analyzing/submitted) are unreachable now —
     // clear them instead of letting them linger in the review store forever.
     if (pendingSession && pendingSession.status !== "capture-complete") {
-      await clearSubmittedSession();
+      await clearSubmittedSession(pendingSession.id);
       pendingSession = null;
     }
 
-    // Checks + the open worklist are read from the backend on load (AP6/AP10) —
-    // newest first, adapted to the UI record shape. Online-only: on failure show
-    // an error, not a crash.
-    // Only the open list gates the first paint: it is all the default To-do
-    // tab shows. The In-progress and History lists (the slowest call is the
-    // ever-growing completed list) load right after the first render — see
-    // _loadRemainingTasks.
-    let submitted, tasks, latestStartedCheck;
-    let reuseRemaining = false;
-    try {
-      const [[catalog, bindings], { checks }, openTasksResult] =
-        await Promise.all([
-          catalogLoad,
-          listChecks({ limit: 30 }),
-          listTasks({ status: "open", limit: 50 }),
-        ]);
+    // The check list and the open worklist are read from the backend on load
+    // (AP6/AP10) in one request, GET /v1/home?sections=checks,open, newest
+    // first, adapted to the UI record shape. Online-only: on failure show an
+    // error, not a crash. Only those two gate the first paint: the open list
+    // is all the default To-do tab shows, and the In-progress and History
+    // lists (the slowest read is the ever-growing completed list) load in a
+    // second request right after the first render — see _loadRemainingTasks.
+    let submitted, tasks, latestStartedCheck, pendingQuestions, rawChecks;
+    let pendingGuidanceFailed = false;
+    void catalogLoad.then(([catalog, bindings]) => {
       if (generation !== this._homeRefreshGeneration) return;
       this._providerSitesStatus = catalog ? "loaded" : "error";
       this._providerSites = catalog?.sites || [];
       this._providerName =
         catalog?.providerName || this._site.providerName || "";
-      this._boundSites = bindings;
-      // The remaining lists are reused only on a route return (restored
-      // snapshot) for this site, loaded within REMAINING_LISTS_FRESH_MS and
-      // not expired by a cross-list action since; then only the open list is
-      // re-fetched. Every reload triggered from this screen follows an action
-      // (a task update, 311 filing, deletion, phone save, check finished)
-      // and re-fetches everything, so a status change made on the server is
-      // never masked by a cached list. When not reused they are dropped:
-      // In-progress and History show a placeholder and the tab counts stay
-      // hidden until the fresh lists land. Old cards are never shown.
-      const sameSite = !previousSiteId || previousSiteId === this._siteId;
-      reuseRemaining =
-        restoring &&
-        sameSite &&
-        this._remainingStatus === "loaded" &&
-        Date.now() - (this._remainingLoadedAt || 0) < REMAINING_LISTS_FRESH_MS;
-      const reused = reuseRemaining
-        ? (this._homeModel?.tasks || []).filter(
-            (task) => task.status && task.status !== "open",
-          )
-        : [];
+      if (this._bindingsRevision === bindingsRevision)
+        this._boundSites = bindings;
+      // Landed after the paint with something new: refresh the switcher and
+      // identity in place. (A refresh whose catalog is unchanged, or a cold
+      // open the catalog beat, needs no extra render.)
+      const catalogAfter = JSON.stringify([
+        this._providerSitesStatus,
+        this._providerName,
+        this._providerSites,
+      ]);
+      if (this._homeModel && catalogAfter !== catalogBefore)
+        this._renderHome(this._homeModel, { preserveInteraction: true });
+    });
+    try {
+      const home = await fetchHome({
+        ...HOME_LIMITS,
+        sections: FIRST_PAINT_SECTIONS,
+      });
+      if (generation !== this._homeRefreshGeneration) return;
+      // A failed checks or open section is the error screen, as a failed
+      // request for either was before.
+      if (!home.checks?.ok || !home.tasks?.open?.ok)
+        throw new Error("home: checks or open worklist unavailable");
+      const checks = home.checks.items || [];
       this._taskListFreshness.set("open", Date.now());
-      tasks = uniqueTasks([...(openTasksResult.tasks || []), ...reused]);
-      if (!reuseRemaining) this._remainingStatus = "pending";
-      else
-        for (const status of [
-          "in_progress",
-          "completing",
-          "completed",
-          "cannot_do",
-        ])
-          this._taskListFreshness.set(status, this._remainingLoadedAt);
-      latestStartedCheck = (checks || [])
-        .map(adaptCheckHeader)
-        .sort((a, b) =>
-          String(b.startedAt || "").localeCompare(String(a.startedAt || "")),
-        )[0];
-      submitted = (checks || [])
-        .map((h) => adaptCheckHeader(h))
-        .filter((c) => c.status === "submitted")
-        .sort((a, b) =>
-          (b.submittedAt || "").localeCompare(a.submittedAt || ""),
-        );
+      tasks = uniqueTasks(home.tasks.open.items || []);
+      // Historical recovery is a second tier. Cached online questions are not
+      // actionable until revalidated; offline snapshots remain available.
+      pendingQuestions = [];
+      // In-progress and History show a placeholder and the tab counts stay
+      // hidden until the second request lands. Old cards are never shown.
+      this._remainingStatus = "pending";
+      rawChecks = checks;
+      latestStartedCheck = latestStarted(checks);
+      submitted = submittedChecks(checks);
+      this._offline = null;
     } catch (err) {
       if (generation !== this._homeRefreshGeneration) return;
-      console.error("listChecks/listTasks failed", err);
-      this._renderError();
-      return;
+      console.error("home load failed", err);
+      // No connection: show the last saved lists (or empty ones) so Start
+      // check and checks waiting to upload stay reachable. Other failures
+      // keep the error screen.
+      if (!isConnectionFailure(err)) {
+        this._renderError();
+        return;
+      }
+      const snapshot = await getHomeSnapshot(this._siteId).catch(() => null);
+      if (generation !== this._homeRefreshGeneration) return;
+      this._offline = true;
+      latestStartedCheck = latestStarted(snapshot?.checks);
+      submitted = submittedChecks(snapshot?.checks);
+      tasks = uniqueTasks(snapshot?.tasks || []);
+      pendingQuestions = snapshot?.pendingQuestions || [];
+      this._remainingStatus = "error";
     }
 
     const last = submitted[0];
@@ -624,11 +739,10 @@ class TodayView extends HTMLElement {
         : null;
 
     if (
-      this._isStalePendingSession(effectivePendingSession, submitted, tasks)
+      !this._offline &&
+      effectivePendingSession?.status === "capture-complete" &&
+      !effectivePendingSession.scorecardDone
     ) {
-      await clearSubmittedSession();
-      effectivePendingSession = null;
-    } else if (effectivePendingSession?.status === "capture-complete") {
       finalizeCaptureScorecardInBackground(effectivePendingSession.id, {
         expectedArtifacts: effectivePendingSession.expectedArtifacts,
       });
@@ -638,41 +752,163 @@ class TodayView extends HTMLElement {
     this._taskOverrides = readTaskStatusOverrides();
     this._homeFilter =
       this._homeFilter || normalizedHomeTab(requestedFilter || "");
-    this._activeProblem = null;
+    // A background refresh keeps the open dialog mounted; keep its selection too.
+    if (
+      previousSiteId !== this._siteId ||
+      !this.querySelector?.(".analysis-dialog[open]")
+    )
+      this._activeProblem = null;
     this._hasPerimeterDraft = await hasDraft("perimeter");
     if (generation !== this._homeRefreshGeneration) return;
     if (!duplicateUiEnabled()) this._duplicateLinks = new Map();
-    this._renderHome({
+    const model = {
       last,
       checks: submitted,
       latestStartedCheck,
       tasks,
       pendingSession: effectivePendingSession,
-    });
+      pendingQuestions,
+      pendingGuidanceFailed,
+      pendingGuidanceLoading: !this._offline,
+      localGuidancePending: !this._offline,
+    };
+    this._renderHome(model);
+    if (!this._offline)
+      this._pendingGuidanceLoad = this._loadHomeGuidance(
+        model,
+        generation,
+        guidanceGeneration,
+        rawChecks,
+      ).catch((error) => {
+        console.error("guidance reconciliation failed", error);
+        if (
+          generation === this._homeRefreshGeneration &&
+          guidanceGeneration === this._guidanceGeneration
+        )
+          this._renderHome({
+            ...this._homeModel,
+            pendingGuidanceLoading: false,
+            pendingGuidanceFailed: true,
+          });
+      });
     // Evidence hydration is for the cards on screen now. The duplicate watcher
     // (a poll) and the 311 status batch wait for the complete list, so each
     // starts once per load: here when the remaining lists were reused, else
     // in _loadRemainingTasks.
-    void this._hydrateVisibleHomeTasks();
-    if (reuseRemaining) {
-      this._remainingLoad = Promise.resolve();
-      this._watchDuplicates(tasks);
-      void this._hydrate311CardStatuses(tasks);
-    } else {
-      this._startRemainingLoad();
+    if (this._offline) {
+      if (announceArrival) announceScreenHeading(this, ".home-identity__site");
+      return;
     }
+    void this._hydrateVisibleHomeTasks();
+    this._startRemainingLoad();
     if (announceArrival) announceScreenHeading(this, ".home-identity__site");
+  }
+
+  /** Load recovery independently of live tasks; stale generations never publish. */
+  async _loadHomeGuidance(
+    initialModel,
+    generation,
+    guidanceGeneration,
+    rawChecks,
+  ) {
+    const siteId = this._siteId;
+    const current = () =>
+      generation === this._homeRefreshGeneration &&
+      siteId === this._siteId &&
+      guidanceGeneration === this._guidanceGeneration;
+    let model = initialModel;
+    const publish = (patch) => {
+      if (!current()) return;
+      model = { ...model, ...(this._homeModel || {}), ...patch };
+      this._renderHome(model, { preserveInteraction: true });
+    };
+    const localItems = this._sessionItems(initialModel.pendingSession);
+    const confirmedItems = [...(this._confirmedTasks?.values() || [])]
+      .filter((task) => task.assessmentId)
+      .map((task) => ({
+        id: `confirmed:${task.taskId}`,
+        analysis: {
+          status: "analyzed",
+          assessment: { assessmentId: task.assessmentId },
+          tasks: [task],
+        },
+      }));
+    const local = reconcileLocalGuidance(
+      [...localItems, ...confirmedItems],
+      current,
+    ).then((validated) => {
+      const localIds = new Set(localItems.map((item) => item.id));
+      const items = validated.filter((item) => localIds.has(item.id));
+      if (!current()) return;
+      const tasks = uniqueTasks([
+        ...validated.flatMap((item) => item.analysis?.tasks || []),
+        ...(this._homeModel || model).tasks,
+      ]);
+      for (const confirmed of confirmedItems) {
+        const saved = validated.find((item) => item.id === confirmed.id);
+        for (const task of confirmed.analysis.tasks)
+          if (
+            !saved?.analysis.tasks?.some(
+              (current) => current.taskId === task.taskId,
+            )
+          )
+            this._confirmedTasks.delete(task.taskId);
+      }
+      this._reconcileConfirmedTasks(tasks, true);
+      publish({
+        tasks,
+        pendingSession: initialModel.pendingSession
+          ? { ...initialModel.pendingSession, items }
+          : null,
+        localGuidancePending: false,
+      });
+    });
+    // Observe both failures immediately, while rendering each successful page.
+    const history = loadPendingQuestionItems(
+      (items) => publish({ pendingQuestions: items }),
+      current,
+    );
+    const results = await Promise.allSettled([local, history]);
+    if (!current()) return;
+    const failed = results.some((result) => result.status === "rejected");
+    publish({ pendingGuidanceLoading: false, pendingGuidanceFailed: failed });
+    if (failed) return;
+    const covered = [
+      ...model.tasks,
+      ...(model.pendingQuestions || []).flatMap((item) =>
+        item.analysis.conditions.map((condition) => ({
+          conditionId: condition.conditionId,
+          assessmentId: item.analysis.assessment.assessmentId,
+        })),
+      ),
+    ];
+    const finished = await loadFinishedChecks(siteId).catch(() => []);
+    if (!current()) return;
+    for (const check of [...finished, model.pendingSession].filter(Boolean)) {
+      if (this._isStalePendingSession(check, model.checks, covered)) {
+        await clearSubmittedSession(check.id);
+        if (!current()) return;
+        if (model.pendingSession?.id === check.id)
+          publish({ pendingSession: null });
+      }
+    }
+    void saveHomeSnapshot(siteId, {
+      checks: rawChecks,
+      tasks: this._reconcileConfirmedTasks(
+        this._homeModel?.tasks || model.tasks,
+      ),
+      pendingQuestions: model.pendingQuestions,
+    }).catch(() => {});
   }
 
   /**
    * A cross-list action (a task completed, filed to 311, moved to in
-   * progress, or a card deleted) changes the In-progress / History lists:
-   * forget their freshness so the next reload re-fetches them.
+   * progress, or a card deleted) changes the In-progress / History lists.
+   * Every reload re-reads them (one GET /v1/home), so all that is left to do
+   * is retire a per-status fallback already in flight: its answer predates
+   * the change and must not land and re-stamp the lists as fresh.
    */
   _expireRemainingLists() {
-    this._remainingLoadedAt = 0;
-    // A request already in flight predates the change: its answer must not
-    // land and re-stamp the lists as fresh.
     this._remainingGeneration = (this._remainingGeneration || 0) + 1;
   }
 
@@ -740,26 +976,35 @@ class TodayView extends HTMLElement {
           this._confirmedTasks.set(task.taskId, task);
           this._applyTaskResult(task.taskId, task);
           if (filing311State(task) === "failed") show311ErrorToast();
-          else if (isFiled311Completion(task))
-            show311SuccessToast(
-              submitted311ServiceRequestNumber(task),
-              taskCardTitle(task),
-            );
-          void this._refreshAfterAction();
+
+          void this._refreshAfter311();
         })
       : null;
   }
 
   /** @param {Record<string, any>[]} tasks */
   _watchDuplicates(tasks) {
-    this._stopDuplicates?.();
+    // A changed server task is evidence to refresh; returning to Home alone is
+    // not. Include status because local authoritative action results may precede
+    // the next worklist read. Invalidate dependents as well as the changed task.
+    observeDuplicateTasks(this._siteId, tasks);
+    const key = JSON.stringify([
+      this._siteId,
+      tasks.map((t) => t.taskId).sort(),
+    ]);
+    if (this._stopDuplicates && this._duplicateWatchKey === key) return;
+    this._duplicateWatchKey = key;
+    const stopPrevious = this._stopDuplicates;
     const siteId = this._siteId;
     this._stopDuplicates = watchDuplicateIssues(
       tasks.map((t) => t.taskId),
       (links) => {
         if (!this.isConnected || this._siteId !== siteId) return;
         this._duplicateLinks = links;
-        if (document.querySelector("dialog[open]")) {
+        if (
+          this.querySelector(":scope > .home dialog[open]") ||
+          document.querySelector?.("dialog[open]")
+        ) {
           this._duplicatesNeedRender = true;
           return;
         }
@@ -768,14 +1013,16 @@ class TodayView extends HTMLElement {
           !isCompletingAnalysisCard(this) &&
           !isDeletingAnalysisCard(this)
         )
-          this._renderHome(this._homeModel);
+          this._renderHome(this._homeModel, { preserveInteraction: true });
       },
     );
+    stopPrevious?.();
   }
 
   /**
    * Second data tier: the lists behind the In-progress and History tabs,
-   * fetched after the first paint (connectedCallback loads only `open`).
+   * fetched after the first paint in one request (connectedCallback loads
+   * only `checks` and `open`).
    * Merges into the current model and re-renders; the tab counts stay
    * hidden until this lands. A failure leaves those tabs on a retry state
    * (`#retry-remaining`) — the To-do tab is unaffected.
@@ -789,64 +1036,59 @@ class TodayView extends HTMLElement {
       this._siteId === siteId &&
       this.isConnected &&
       Boolean(this._homeModel);
-    let results;
+    let home;
     try {
-      results = await Promise.all(
-        ["in_progress", "completing", "completed", "cannot_do"].map((status) =>
-          listTasks({ status, limit: 50 }),
-        ),
-      );
+      home = await fetchHome({ ...HOME_LIMITS, sections: REMAINING_STATUSES });
     } catch (err) {
-      console.error("listTasks (remaining) failed", err);
+      console.error("home (remaining lists) failed", err);
       if (!stillCurrent()) return;
       this._remainingStatus = "error";
-      this._renderHome(this._homeModel);
+      this._renderHome(this._homeModel, { preserveInteraction: true });
       // The open list is all we have; watch and hydrate that much.
       this._watchDuplicates(this._homeModel.tasks);
       void this._hydrate311CardStatuses(this._homeModel.tasks);
       return;
     }
     if (!stillCurrent()) return;
-    this._reconcileConfirmedTasks(
-      results.flatMap((result) => result.tasks || []),
-      true,
-    );
+    // Every section that came back is merged and stamped fresh. A failed one
+    // leaves those tabs on the retry state; the rows in hand stay visible.
+    const loadedAt = Date.now();
+    /** @type {Record<string, any>[]} */
+    const fresh = [];
+    let complete = true;
+    for (const status of REMAINING_STATUSES) {
+      const section = home.tasks?.[status];
+      if (!section?.ok) {
+        complete = false;
+        continue;
+      }
+      fresh.push(...(section.items || []));
+      this._taskListFreshness.set(status, loadedAt);
+    }
+    if (!complete)
+      console.error("home (remaining lists) returned a failed section", home);
+    this._reconcileConfirmedTasks(fresh, true);
     const model = this._homeModel;
     // Merge the fresh status lists with the first-tier model. _renderHome
     // retains confirmed completions while any index entries are still stale.
-    const tasks = uniqueTasks([
-      ...results.flatMap((result) => result.tasks || []),
-      ...model.tasks,
-    ]);
-    this._remainingStatus = "loaded";
-    this._remainingLoadedAt = Date.now();
-    for (const status of [
-      "in_progress",
-      "completing",
-      "completed",
-      "cannot_do",
-    ])
-      this._taskListFreshness.set(status, Date.now());
-    this._renderHome({ ...model, tasks });
+    const tasks = uniqueTasks([...fresh, ...model.tasks]);
+    this._remainingStatus = complete ? "loaded" : "error";
+    this._renderHome({ ...model, tasks }, { preserveInteraction: true });
     this._watchDuplicates(tasks);
     void this._hydrate311CardStatuses(tasks);
     void this._hydrateVisibleHomeTasks();
   }
 
-  async _refreshChecks() {
-    if (
-      !this.isConnected ||
-      document.visibilityState === "hidden" ||
-      !this._homeModel ||
-      this._checksRefreshing
-    )
-      return;
-    const siteId = this._siteId;
-    this._checksRefreshing = true;
+  /**
+   * Apply a fresh check list from a background refresh. True when the model is
+   * current afterwards: changed, already equal, or the response was an older
+   * snapshot than the one on screen and was ignored.
+   * @param {Record<string, any>[]} rows
+   */
+  _applyChecks(rows) {
+    if (!this.isConnected || !this._homeModel) return false;
     try {
-      const response = await listChecks({ limit: 30 });
-      if (!this.isConnected || this._siteId !== siteId) return;
-      const headers = (response.checks || []).map(adaptCheckHeader);
+      const headers = (rows || []).map(adaptCheckHeader);
       const latestStartedCheck = [...headers].sort((a, b) =>
         String(b.startedAt || "").localeCompare(String(a.startedAt || "")),
       )[0];
@@ -857,35 +1099,253 @@ class TodayView extends HTMLElement {
             String(a.submittedAt || ""),
           ),
         );
-      // Ignore an older snapshot and avoid rebuilding unchanged cards on each poll.
+      // An older snapshot than the one on screen is ignored; the model is
+      // still current, so the refresh counts as complete. Unchanged lists
+      // avoid rebuilding their cards on each poll.
       if (
         String(latestStartedCheck?.startedAt || "") <
         String(this._homeModel.latestStartedCheck?.startedAt || "")
       )
-        return;
+        return true;
       if (
         JSON.stringify(checks) === JSON.stringify(this._homeModel.checks) &&
         JSON.stringify(latestStartedCheck) ===
           JSON.stringify(this._homeModel.latestStartedCheck)
       )
-        return;
+        return true;
       // Use the latest model so a background response cannot undo local actions.
-      this._renderHome({
-        ...this._homeModel,
-        checks,
-        last: checks[0],
-        latestStartedCheck,
-      });
+      this._renderHome(
+        {
+          ...this._homeModel,
+          checks,
+          last: checks[0],
+          latestStartedCheck,
+        },
+        { preserveInteraction: true },
+      );
+      return true;
     } catch {
       // Retain the last confirmed list; refresh again on return or the next poll.
-    } finally {
-      this._checksRefreshing = false;
+      return false;
     }
   }
 
-  _refreshActiveTab() {
+  _refreshFromPull({ background = false } = {}) {
+    if (this._pullRefreshPromise) {
+      if (!background && this._pullRefreshState !== "refreshing") {
+        this._pullRefreshState = "refreshing";
+        if (this._homeModel)
+          this._renderHome(this._homeModel, { preserveInteraction: true });
+      }
+      return this._pullRefreshPromise;
+    }
+    const id = ++this._pullRefreshId;
+    const siteId = this._siteId;
+    const current = () =>
+      this.isConnected && this._siteId === siteId && this._pullRefreshId === id;
+    const setState = (state) => {
+      if (!current()) return;
+      this._pullRefreshState = state;
+      if (this._homeModel)
+        this._renderHome(this._homeModel, { preserveInteraction: true });
+    };
+    if (!background) setState("refreshing");
+    const pending = Promise.resolve()
+      .then(async () => {
+        // Join an initial load before starting this explicitly requested batch.
+        await Promise.all([
+          this._homeRefresh,
+          this._remainingRefresh,
+          !background && this._backgroundRefreshPromise,
+        ]);
+        if (!current()) return;
+        if (navigator.onLine === false || !this._homeModel)
+          throw new Error("Refresh unavailable");
+        const generation = this._homeRefreshGeneration;
+        const guidanceGeneration = ++this._guidanceGeneration;
+        const fetchedAt = Date.now();
+        const home = fetchHome(HOME_LIMITS);
+        const checks = home.then((response) => {
+          if (!current()) return [];
+          if (!response.checks?.ok) throw new Error("Checks unavailable");
+          const rows = response.checks.items || [];
+          const submitted = submittedChecks(rows);
+          this._renderHome(
+            {
+              ...this._homeModel,
+              checks: submitted,
+              last: submitted[0],
+              latestStartedCheck: latestStarted(rows),
+            },
+            { preserveInteraction: true },
+          );
+          return rows;
+        });
+        const tasks = Promise.all([
+          home,
+          import("../services/home-task-freshness.js"),
+        ]).then(([response, { applyHomeTaskSections }]) =>
+          current()
+            ? applyHomeTaskSections(this, response.tasks, fetchedAt)
+            : false,
+        );
+        const guidance = checks.then(async (rows) => {
+          if (!current()) return;
+          await this._loadHomeGuidance(
+            this._homeModel,
+            generation,
+            guidanceGeneration,
+            rows,
+          );
+          if (this._homeModel?.pendingGuidanceFailed)
+            throw new Error("Guidance refresh failed");
+        });
+        const results = await Promise.allSettled([checks, tasks, guidance]);
+        if (!current()) return;
+        if (
+          results.some((result) => result.status === "rejected") ||
+          (results[1].status === "fulfilled" && results[1].value !== true)
+        )
+          throw new Error("Refresh incomplete");
+        this._lastBackgroundRefresh = Date.now();
+        this._nextBackgroundRefresh = 0;
+        this._backgroundFailures = 0;
+        this._reconnectRefreshNeeded = false;
+        setState("idle");
+        this.dispatchEvent(new Event("home-refresh-recovered"));
+      })
+      .catch((error) => {
+        if (!background || this._pullRefreshState === "refreshing")
+          setState("failed");
+        throw error;
+      })
+      .finally(() => {
+        if (this._pullRefreshPromise === pending)
+          this._pullRefreshPromise = null;
+      });
+    this._pullRefreshPromise = pending;
+    return pending;
+  }
+
+  async _refreshHomeLists(maxAge = 60_000) {
+    if (
+      !this.isConnected ||
+      document.visibilityState === "hidden" ||
+      navigator.onLine === false ||
+      !this._homeModel
+    )
+      return;
+    if (this._backgroundRefreshPromise) return this._backgroundRefreshPromise;
+    if (this._pullRefreshPromise)
+      return this._pullRefreshPromise.catch(() => {});
+    const now = Date.now();
+    if (
+      now < (this._nextBackgroundRefresh || 0) ||
+      (!this._reconnectRefreshNeeded &&
+        now - (this._lastBackgroundRefresh || 0) < maxAge)
+    )
+      return;
+    const siteId = this._siteId;
+    const generation = this._homeRefreshGeneration;
+    const current = () =>
+      this.isConnected &&
+      this._siteId === siteId &&
+      this._homeRefreshGeneration === generation;
+    const pending = Promise.resolve()
+      .then(async () => {
+        let success;
+        if (
+          this._reconnectRefreshNeeded ||
+          this._pullRefreshState === "failed"
+        ) {
+          await this._refreshFromPull({ background: true });
+          success = true;
+        } else {
+          success = await this._refreshAllLists();
+          // A reconnect can arrive while the list requests are in flight.
+          // Include guidance too, unless a manual batch is already waiting
+          // for this batch (joining that promise here would deadlock).
+          if (
+            current() &&
+            this._reconnectRefreshNeeded &&
+            !this._pullRefreshPromise
+          ) {
+            await this._refreshFromPull({ background: true });
+            success = true;
+          }
+        }
+        if (!current()) return;
+        if (!success) throw new Error("Background refresh incomplete");
+        this._lastBackgroundRefresh = Date.now();
+        this._nextBackgroundRefresh = 0;
+        this._backgroundFailures = 0;
+        this._reconnectRefreshNeeded = false;
+      })
+      .catch(() => {
+        if (!current()) return;
+        this._backgroundFailures = Math.min(
+          3,
+          (this._backgroundFailures || 0) + 1,
+        );
+        this._nextBackgroundRefresh =
+          Date.now() +
+          Math.min(300_000, 60_000 * 2 ** this._backgroundFailures);
+      })
+      .finally(() => {
+        if (this._backgroundRefreshPromise === pending)
+          this._backgroundRefreshPromise = null;
+      });
+    this._backgroundRefreshPromise = pending;
+    return pending;
+  }
+
+  /**
+   * The background timer's and the return-to-app batch's read: one
+   * GET /v1/home with the check list and all four worklists, applied per
+   * section. True only when every section applied, so a partial answer is
+   * retried on the usual backoff. Skipped (false) while a full load or the
+   * per-status fallback is in flight, as the targeted refresh is.
+   */
+  async _refreshAllLists() {
+    if (
+      !this.isConnected ||
+      document.visibilityState === "hidden" ||
+      navigator.onLine === false ||
+      !this._homeModel ||
+      this._homeRefresh ||
+      this._remainingRefresh
+    )
+      return false;
+    const siteId = this._siteId;
+    const epoch = this._tabRefreshEpoch;
+    // Stamped at request time: a targeted tab refresh that lands while this
+    // read is in flight is newer, and applyTaskLists leaves its lists alone.
+    const fetchedAt = Date.now();
+    let response, applyHomeTaskSections;
+    try {
+      [response, { applyHomeTaskSections }] = await Promise.all([
+        fetchHome(HOME_LIMITS),
+        import("../services/home-task-freshness.js"),
+      ]);
+    } catch {
+      return false;
+    }
+    if (
+      !this.isConnected ||
+      this._siteId !== siteId ||
+      this._tabRefreshEpoch !== epoch
+    )
+      return false;
+    const checksApplied = response.checks?.ok
+      ? this._applyChecks(response.checks.items || []) === true
+      : false;
+    const tasksApplied = applyHomeTaskSections(this, response.tasks, fetchedAt);
+    return checksApplied && tasksApplied;
+  }
+
+  _refreshActiveTab(options = {}) {
     return import("../services/home-task-freshness.js")
-      .then(({ refreshActiveTab }) => refreshActiveTab(this))
+      .then(({ refreshActiveTab }) => refreshActiveTab(this, options))
       .catch(() => {});
   }
 
@@ -912,7 +1372,8 @@ class TodayView extends HTMLElement {
     }
     if (generation !== this._311StatusGeneration || !this.isConnected) return;
     this._311StatusByTaskId = map311StatusResponse(response);
-    if (this._homeModel) this._renderHome(this._homeModel);
+    if (this._homeModel)
+      this._renderHome(this._homeModel, { preserveInteraction: true });
   }
 
   /**
@@ -927,7 +1388,13 @@ class TodayView extends HTMLElement {
    * @returns {void}
    */
   _restoreHomeState(snapshot, requestedFilter) {
-    this._homeModel = snapshot.model;
+    this._homeModel = {
+      ...snapshot.model,
+      // Local evidence and recovered questions need fresh server validation.
+      pendingQuestions: [],
+      localGuidancePending: true,
+      pendingGuidanceLoading: true,
+    };
     this._homeFilter = snapshot.homeFilter;
     // An explicit URL filter request wins over the restored tab; a plain
     // back-navigation carries none and keeps the tab that was on screen —
@@ -951,16 +1418,23 @@ class TodayView extends HTMLElement {
     this._boundSites = snapshot.boundSites;
     this._311StatusByTaskId = snapshot.task311Statuses;
     this._remainingStatus = snapshot.remainingStatus;
-    this._remainingLoadedAt = snapshot.remainingLoadedAt;
+    this._tabCountSnapshot = snapshot.tabCountSnapshot;
     this._duplicateLinks = duplicateUiEnabled()
       ? new Map(snapshot.duplicateLinks ?? [])
       : new Map();
     this._renderHome(this._homeModel);
   }
 
-  _renderHome(model) {
+  _renderHome(model, { preserveInteraction = false } = {}) {
     if (this._confirmedTasks?.size)
-      model = { ...model, tasks: this._reconcileConfirmedTasks(model.tasks) };
+      model = {
+        ...model,
+        tasks: this._reconcileConfirmedTasks(
+          model.tasks,
+          false,
+          !model.localGuidancePending,
+        ),
+      };
     // Worklist rows omit hydrated evidence; do not blank photos on each refresh.
     const previous = new Map(
       (this._homeModel?.tasks || []).map((task) => [task.taskId, task]),
@@ -982,12 +1456,22 @@ class TodayView extends HTMLElement {
         "mediaState",
         "mediaRetryAt",
       ])
-        if (!task[key] && old[key]) cached[key] = old[key];
+        if (!Object.hasOwn(task, key) && Object.hasOwn(old, key))
+          cached[key] = old[key];
       return Object.keys(cached).length ? { ...task, ...cached } : task;
     });
     if (tasks.some((task, index) => task !== model.tasks[index]))
       model = { ...model, tasks };
     this._homeModel = model;
+    if (
+      preserveInteraction &&
+      this._homeMarkup &&
+      this._interactionGuard?.busy()
+    ) {
+      this._pendingDialogRender = true;
+      return;
+    }
+    if (this._answeringConditionIds.size) return;
     this._watchQueued311(model.tasks);
     // Keep the native dialog and its action buttons mounted while a location
     // decision is pending. A background location update can otherwise replace
@@ -1000,7 +1484,10 @@ class TodayView extends HTMLElement {
     // edit): the innerHTML swap would remove it unseen, orphaning its overlay
     // history entry and any close handler. The paint resumes on its `close`
     // (wired below) with whatever model arrived meanwhile.
-    if (this.querySelector(":scope > .home dialog[open]")) {
+    if (
+      this.querySelector(":scope > .home dialog[open]") ||
+      document.querySelector?.("dialog[open]")
+    ) {
       this._pendingDialogRender = true;
       return;
     }
@@ -1012,18 +1499,52 @@ class TodayView extends HTMLElement {
     // action metadata) at click time.
     this._tasksById = new Map(model.tasks.map((t) => [t.taskId, t]));
     const markup = this._render(model);
-    if (markup === this._homeMarkup && this.querySelector(":scope > .home"))
+    if (markup === this._homeMarkup && this.querySelector(":scope > .home")) {
+      this._restoreQuestionAnchor();
       return;
-    this._homeMarkup = markup;
-    this.innerHTML = markup;
-    this._tabRefreshStatus?.();
-
-    // Hand the bound site id to the feedback sheet so submissions carry it as
-    // optional context (the server treats it as advisory, pattern-checked).
-    const feedbackDialog = /** @type {any} */ (
-      this.querySelector("feedback-dialog")
+    }
+    // Background list/evidence updates must not dismiss an open action menu
+    // or strand keyboard focus when its DOM is replaced.
+    const previousActionMenu = /** @type {HTMLElement | null} */ (
+      this.querySelector("#home-action-menu")
     );
-    if (feedbackDialog) feedbackDialog.siteId = this._siteId;
+    const actionMenuOpen = previousActionMenu && !previousActionMenu.hidden;
+    const focusedActionId = previousActionMenu?.contains(document.activeElement)
+      ? document.activeElement?.id
+      : null;
+    // Preserve a keyboard user's phone action across background card hydration.
+    const focused = document.activeElement;
+    const phoneCard = focused?.closest?.(".analysis-card[data-task-id]");
+    const phoneNumber = focused?.getAttribute("data-phone-number");
+    const phoneFocus =
+      phoneCard && this.contains(phoneCard) && phoneNumber
+        ? `.analysis-card[data-task-id="${CSS.escape(phoneCard.getAttribute("data-task-id") || "")}"] button[data-phone-number="${CSS.escape(phoneNumber)}"]`
+        : "";
+    const reconciled = reconcileHomeResults(
+      this,
+      this._homeMarkup || "",
+      markup,
+    );
+    this._homeMarkup = markup;
+    if (reconciled) {
+      this._wireHomeTabs();
+      this._restoreFocusAfterRender();
+      restoreFinalizationNotices(model.pendingSession, this);
+      this._wireCards();
+      this._applyBusyCards();
+      restorePhoneCompletionErrors(this, this._siteId);
+      if (phoneFocus) {
+        const replacement = this.querySelector(phoneFocus);
+        if (replacement instanceof HTMLElement)
+          replacement.focus({ preventScroll: true });
+      }
+      for (const conditionId of this._answeringConditionIds)
+        setQuestionAnswerBusy(this, conditionId, true);
+      this._restoreQuestionAnchor();
+      return;
+    }
+    this.innerHTML = markup;
+    restoreFinalizationNotices(model.pendingSession, this);
 
     const grouping = this.querySelector("#history-grouping");
     if (grouping) {
@@ -1057,82 +1578,83 @@ class TodayView extends HTMLElement {
         this._siteSwitcher?.setOpen(true);
       },
     );
+    const settings = /** @type {HTMLDialogElement | null} */ (
+      this.querySelector("dialog.home-settings-menu")
+    );
+    this.querySelector("#settings-close")?.addEventListener("click", () =>
+      this._closeSettingsMenu(),
+    );
+    settings?.addEventListener("close", () => {
+      if (this.isConnected) this._closeSettingsMenu();
+    });
+    settings?.addEventListener("click", (event) => {
+      if (event.target !== settings) return;
+      const box = settings.getBoundingClientRect();
+      if (
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom
+      )
+        this._closeSettingsMenu();
+    });
+    if (settings && !settings.open) settings.showModal();
     this.querySelector("#settings-logout")?.addEventListener("click", () => {
-      this._settingsMenuOpen = false;
-      this._logoutDialogOpen = true;
-      this._renderHome(this._homeModel);
+      // Count first: logging out deletes work that hasn't uploaded yet.
+      void countUnsentWork()
+        .catch(() => ({}))
+        .then((unsent) => {
+          this._logoutUnsent = unsent;
+          this._removeSettingsMenu();
+          this._logoutDialogOpen = true;
+          this._renderHome(this._homeModel);
+        });
     });
     this.querySelector("#settings-help")?.addEventListener("click", () => {
       this._settingsMenuOpen = false;
+      forceNextRouteTransition("push");
       navigate("/help");
     });
     this.querySelector("#settings-feedback")?.addEventListener("click", () => {
-      this._removeSettingsMenu();
-      feedbackDialog?.open();
+      this._settingsMenuOpen = false;
+      forceNextRouteTransition("push");
+      navigate("/feedback");
     });
+    // Language and About & attributions are pushed screens now, not dialogs.
     this.querySelector("#settings-attributions")?.addEventListener(
       "click",
       () => {
-        this._removeSettingsMenu();
-        this._attributionsDialogOpen = true;
-        openOverlayDialog(
-          /** @type {HTMLDialogElement} */ (this._attributionsDialog),
-          "attributions",
-        );
+        this._settingsMenuOpen = false;
+        forceNextRouteTransition("push");
+        navigate("/attributions");
       },
     );
     this.querySelector("#settings-language")?.addEventListener("click", () => {
-      this._removeSettingsMenu();
-      this._languageDialogOpen = true;
-      openOverlayDialog(
-        /** @type {HTMLDialogElement} */ (this._languageDialog),
-        "language",
-      );
+      this._settingsMenuOpen = false;
+      forceNextRouteTransition("push");
+      navigate("/language");
     });
-    this.querySelector("#settings-access")?.addEventListener("click", () =>
-      navigate("/manage-access"),
-    );
-    this.querySelector("#settings-site-admin")?.addEventListener("click", () =>
-      navigate("/site-admin"),
-    );
-    this.querySelector("#settings-reports")?.addEventListener("click", () =>
-      navigate("/reports"),
-    );
-    this._languageDialog = /** @type {HTMLDialogElement | null} */ (
-      this.querySelector(":scope > .home > #language-dialog")
-    );
-    this._languageDialog?.addEventListener("click", (event) => {
-      if (event.target === this._languageDialog) this._languageDialog.close();
+    // Destinations slide in from the right over the open menu sheet.
+    this.querySelector("#settings-access")?.addEventListener("click", () => {
+      forceNextRouteTransition("push");
+      navigate("/manage-access");
     });
-    this._languageDialog?.addEventListener("close", () => {
-      this._languageDialogOpen = false;
-      const chosen = this._languageDialog?.returnValue || "";
-      if (this._languageDialog) this._languageDialog.returnValue = "";
-      if (chosen && chosen !== getLocale()) {
-        // app-root re-renders the view on "localechange". A failed catalog
-        // load (offline first use of a language) changes nothing; say so.
-        void setLocale(chosen).then((ok) => {
-          if (!ok) showLanguageErrorToast();
-        });
-        return;
+    this.querySelector("#settings-site-admin")?.addEventListener(
+      "click",
+      () => {
+        forceNextRouteTransition("push");
+        navigate("/site-admin");
+      },
+    );
+    this.querySelector("#settings-reports")?.addEventListener("click", () => {
+      // System Back bypasses the Reports header's return handler.
+      try {
+        sessionStorage.setItem("gnp-reopen-settings", "1");
+      } catch {
+        /* storage unavailable: return to a plain home screen */
       }
-      /** @type {HTMLElement | null} */ (
-        this.querySelector("#home-settings")
-      )?.focus();
-    });
-    this._attributionsDialog = /** @type {HTMLDialogElement | null} */ (
-      this.querySelector(":scope > .home > #attributions-dialog")
-    );
-    this._attributionsDialog?.addEventListener("click", (event) => {
-      if (event.target === this._attributionsDialog) {
-        this._attributionsDialog.close();
-      }
-    });
-    this._attributionsDialog?.addEventListener("close", () => {
-      this._attributionsDialogOpen = false;
-      /** @type {HTMLElement | null} */ (
-        this.querySelector("#home-settings")
-      )?.focus();
+      forceNextRouteTransition("push");
+      navigate("/reports");
     });
     this._logoutDialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector(":scope > .home > #logout-dialog")
@@ -1142,10 +1664,11 @@ class TodayView extends HTMLElement {
     });
     this._logoutDialog?.addEventListener("close", () => {
       this._logoutDialogOpen = false;
+      if (!this.isConnected || this._logoutPending) return;
+      this._settingsMenuOpen = true;
+      this._renderHome(this._homeModel);
     });
     this._restoreLogoutDialog();
-    this._restoreAttributionsDialog();
-    this._restoreLanguageDialog();
     this._taskSheets().mount();
     this._mountLocationDialog();
     this.querySelector("#logout-confirm")?.addEventListener("click", () =>
@@ -1163,10 +1686,20 @@ class TodayView extends HTMLElement {
     const actionMenu = /** @type {HTMLElement | null} */ (
       this.querySelector("#home-action-menu")
     );
+    if (actionMenuOpen && actionMenu && actionMenuTrigger) {
+      actionMenu.hidden = false;
+      actionMenuTrigger.setAttribute("aria-expanded", "true");
+      if (focusedActionId)
+        /** @type {HTMLElement | null} */ (
+          actionMenu.querySelector(`#${focusedActionId}`)
+        )?.focus({ preventScroll: true });
+    }
+    this._stopMenuContainment?.update();
     actionMenuTrigger?.addEventListener("click", () => {
       const opening = actionMenu.hidden;
       actionMenu.hidden = !opening;
       actionMenuTrigger.setAttribute("aria-expanded", String(opening));
+      this._stopMenuContainment?.update();
       if (opening)
         /** @type {HTMLElement | null} */ (
           actionMenu.querySelector('[role="menuitem"]')
@@ -1189,6 +1722,7 @@ class TodayView extends HTMLElement {
         if (path.includes(trigger) || path.includes(menu)) return;
         menu.hidden = true;
         trigger?.setAttribute("aria-expanded", "false");
+        this._stopMenuContainment?.update();
       };
       document.addEventListener("click", this._actionMenuDocumentClick);
     }
@@ -1203,6 +1737,7 @@ class TodayView extends HTMLElement {
       if (keyEvent.key === "Escape") {
         actionMenu.hidden = true;
         actionMenuTrigger.setAttribute("aria-expanded", "false");
+        this._stopMenuContainment?.update();
         actionMenuTrigger.focus();
       }
       if (keyEvent.key === "ArrowDown" || keyEvent.key === "ArrowUp") {
@@ -1233,56 +1768,22 @@ class TodayView extends HTMLElement {
         void this._startCapture("single-problem", control);
       });
     });
+    this.querySelector("#retry-guidance")?.addEventListener("click", () => {
+      void this.connectedCallback();
+    });
     this.querySelector("#retry-remaining")?.addEventListener("click", () =>
       this._retryRemaining(),
     );
-    this.querySelectorAll("[data-home-filter]").forEach((button) => {
-      button.addEventListener("click", () => {
-        this._activateHomeTab(
-          button.getAttribute("data-home-filter") || "todo",
-        );
-      });
-      button.addEventListener("keydown", (event) => {
-        const key = /** @type {KeyboardEvent} */ (event).key;
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
-          return;
-        }
-        event.preventDefault();
-        const currentIndex = HOME_TABS.findIndex(
-          ({ id }) => id === this._homeFilter,
-        );
-        const nextIndex =
-          key === "Home"
-            ? 0
-            : key === "End"
-              ? HOME_TABS.length - 1
-              : (currentIndex +
-                  (key === "ArrowRight" ? 1 : -1) +
-                  HOME_TABS.length) %
-                HOME_TABS.length;
-        this._activateHomeTab(HOME_TABS[nextIndex].id);
-      });
-    });
+    this._wireHomeTabs();
     this._analysisDeleteDialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector(":scope > .home > #analysis-delete-dialog")
     );
     this._analysisSuccessDialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector(":scope > .home > #analysis-success-dialog")
     );
-    this._analysisEditDialog = /** @type {HTMLDialogElement | null} */ (
-      this.querySelector(":scope > .home > #analysis-edit-dialog")
-    );
-    this._analysisEditDescription = /** @type {HTMLTextAreaElement | null} */ (
-      this.querySelector(
-        ":scope > .home > #analysis-edit-dialog #analysis-edit-description",
-      )
-    );
     this.querySelector(
       ":scope > .home > #analysis-delete-dialog #analysis-delete-confirm",
     )?.addEventListener("click", () => this._confirmDeleteProblem());
-    this.querySelector(
-      ":scope > .home > #analysis-edit-dialog #analysis-edit-save",
-    )?.addEventListener("click", () => this._saveProblemEdit());
     this.querySelectorAll(":scope > .home > .analysis-dialog").forEach(
       (dialog) => {
         dialog.addEventListener("click", (e) => {
@@ -1294,11 +1795,18 @@ class TodayView extends HTMLElement {
       },
     );
     this._wireCards();
+    this._restoreQuestionAnchor();
     this._applyBusyCards();
+    restorePhoneCompletionErrors(this, this._siteId);
     for (const conditionId of this._answeringConditionIds) {
       setQuestionAnswerBusy(this, conditionId, true);
     }
 
+    if (phoneFocus) {
+      const replacement = this.querySelector(phoneFocus);
+      if (replacement instanceof HTMLElement)
+        replacement.focus({ preventScroll: true });
+    }
     this._restoreFocusAfterRender();
     const requestedIssue = new URLSearchParams(window.location.search).get(
       "issue",
@@ -1315,6 +1823,8 @@ class TodayView extends HTMLElement {
     const model = this._homeModel;
     if (!model) return;
     const hydrationGeneration = ++this._hydrationGeneration;
+    const siteId = this._siteId;
+    const refreshGeneration = this._homeRefreshGeneration;
     const visibleTasks = visibleTaskEntriesForHydration(
       this._homeTasks(model.tasks),
       this._homeFilter,
@@ -1323,27 +1833,44 @@ class TodayView extends HTMLElement {
       .filter((task) => needsTaskEvidenceHydration(task));
     if (!visibleTasks.length) return;
 
-    const hydratedTasks = await hydrateTaskEvidence(uniqueTasks(visibleTasks));
+    const hydratedTasks = await hydrateTaskEvidence(uniqueTasks(visibleTasks), {
+      batch: true,
+    });
     if (
       hydrationGeneration !== this._hydrationGeneration ||
       !this.isConnected ||
-      this._homeModel !== model
+      this._siteId !== siteId ||
+      this._homeRefreshGeneration !== refreshGeneration ||
+      !this._homeModel
     ) {
       return;
     }
-    const tasks = mergeHydratedTasks(model.tasks, hydratedTasks);
+    const current = this._homeModel;
+    const tasks = mergeHydratedTasks(current.tasks, hydratedTasks);
     this._sheets?.updateTask(
       tasks.find((task) => task.taskId === this._sheets?.ticketTaskId),
     );
-    this._renderHome({ ...model, tasks });
+    this._renderHome({ ...current, tasks }, { preserveInteraction: true });
   }
 
-  _render({ last, checks = [], tasks, pendingSession, latestStartedCheck }) {
+  _render({
+    last,
+    checks = [],
+    tasks,
+    pendingSession,
+    latestStartedCheck,
+    pendingQuestions = [],
+  }) {
     const allRecentItems = pendingSession
-      ? this._sessionItems(pendingSession)
+      ? this._sessionItems(pendingSession).filter(
+          (item) =>
+            !this._homeModel?.localGuidancePending ||
+            item.analysis?.status !== "analyzed" ||
+            !item.analysis?.assessment?.assessmentId,
+        )
       : [];
     const taskArtifactIds = taskArtifactIdSet(tasks);
-    const recentItems = allRecentItems.filter((item) => {
+    const localRecentItems = allRecentItems.filter((item) => {
       const artifactId = item.analysis?.artifactId || item.upload?.artifactId;
       if (item.analysis?.status === "analyzed") {
         return (
@@ -1353,6 +1880,11 @@ class TodayView extends HTMLElement {
       }
       return !taskArtifactIds.has(artifactId);
     });
+    const recentItems = mergePendingQuestionItems(
+      localRecentItems,
+      pendingQuestions,
+      tasks,
+    );
     const homeTasks = this._homeTasks(tasks);
     const taskCheckIds = new Set(
       homeTasks.map((entry) => taskCheckGroupId(entry.task)),
@@ -1369,9 +1901,28 @@ class TodayView extends HTMLElement {
         (entry) => homeTabForStatus(entry.homeStatus) === this._homeFilter,
       ),
     );
-    const tabCounts = { todo: 0, in_progress: 0 };
+    const tabCounts = {
+      todo: recentItems.reduce(
+        (count, item) =>
+          count +
+          (item.analysis?.conditions || []).filter(
+            (condition) =>
+              condition.needsAnswer &&
+              !pendingDeletedConditionIds({
+                checkId: item.analysis?.checkId || pendingSession?.id,
+                artifactId:
+                  item.analysis?.artifactId || item.upload?.artifactId,
+              }).includes(condition.conditionId),
+          ).length,
+        0,
+      ),
+      in_progress: 0,
+      history: 0,
+    };
     for (const entry of homeTasks) {
       const tab = homeTabForStatus(entry.homeStatus);
+      if (tab === "history" && needsResolutionProof(entry.task))
+        tabCounts.history += 1;
       if (tab === "todo") tabCounts.todo += 1;
       if (
         tab === "in_progress" &&
@@ -1426,16 +1977,26 @@ class TodayView extends HTMLElement {
       )
     )
       displayRecentItems = [];
-    const visibleRecentItems =
-      this._homeFilter === "todo" ? displayRecentItems : [];
+    // Only this check's evidence decides whether it is clear. Recovered
+    // questions from older checks must not hide its result while saving.
     const hasPendingClearResult =
       this._homeFilter === "todo" &&
       !pendingSuperseded &&
-      displayRecentItems.length > 0 &&
-      displayRecentItems.every(
+      !pendingHasTaskCards &&
+      allRecentItems.length > 0 &&
+      allRecentItems.every(
         (item) =>
           item.analysis?.status === "analyzed" && !hasProblemResults(item),
       );
+    const visibleRecentItems =
+      this._homeFilter !== "todo"
+        ? []
+        : hasPendingClearResult
+          ? displayRecentItems.filter(
+              (item) =>
+                item.analysis?.status !== "analyzed" || hasProblemResults(item),
+            )
+          : displayRecentItems;
     // A submitted check supersedes the prior result before analysis finishes.
     const newerSubmission =
       pendingSession &&
@@ -1477,22 +2038,26 @@ class TodayView extends HTMLElement {
       results: this._homeResults({
         pendingSession,
         tabCounts,
-        recentCheckTime:
-          newestCheck.time ||
-          pendingSession?.startedAt ||
-          last?.submittedAt ||
-          "",
+        recentCheckTime: recentItems.some(
+          (item) => item.checkId && item.checkId !== newestCheck.id,
+        )
+          ? ""
+          : newestCheck.time ||
+            pendingSession?.startedAt ||
+            last?.submittedAt ||
+            "",
         checks,
         recentItems: visibleRecentItems,
         newTaskEntries,
         visibleTasks,
         activeClearCheck,
-        hasPendingClearResult,
+        pendingClearCheck: hasPendingClearResult ? pendingSession : null,
         showActiveClearTray,
       }),
       showAnalysisDialogs: Boolean(hasPendingAssessment || hasResultCards),
       logoutError: this._logoutError,
       logoutPending: this._logoutPending,
+      logoutUnsent: this._logoutUnsent,
     });
   }
 
@@ -1503,6 +2068,7 @@ class TodayView extends HTMLElement {
     this._settingsMenuOpen = false;
     this._homeMarkup = null;
     this.querySelector(".home-settings-menu")?.remove();
+    this._stopMenuContainment?.update();
     this.querySelector("#home-settings")?.setAttribute(
       "aria-expanded",
       "false",
@@ -1547,7 +2113,14 @@ class TodayView extends HTMLElement {
   _closeSettingsMenu() {
     if (!this._settingsMenuOpen) return;
     this._settingsMenuOpen = false;
+    const dialog = /** @type {HTMLDialogElement | null} */ (
+      this.querySelector("dialog.home-settings-menu")
+    );
+    if (dialog?.open) dialog.close();
     if (this._homeModel) this._renderHome(this._homeModel);
+    /** @type {HTMLElement | null} */ (
+      this.querySelector("#home-settings")
+    )?.focus({ preventScroll: true });
   }
 
   _restoreLogoutDialog() {
@@ -1555,22 +2128,6 @@ class TodayView extends HTMLElement {
     openOverlayDialog(
       /** @type {HTMLDialogElement} */ (this._logoutDialog),
       "logout",
-    );
-  }
-
-  _restoreAttributionsDialog() {
-    if (!this._attributionsDialogOpen || this._attributionsDialog?.open) return;
-    openOverlayDialog(
-      /** @type {HTMLDialogElement} */ (this._attributionsDialog),
-      "attributions",
-    );
-  }
-
-  _restoreLanguageDialog() {
-    if (!this._languageDialogOpen || this._languageDialog?.open) return;
-    openOverlayDialog(
-      /** @type {HTMLDialogElement} */ (this._languageDialog),
-      "language",
     );
   }
 
@@ -1603,22 +2160,47 @@ class TodayView extends HTMLElement {
     newTaskEntries,
     visibleTasks,
     activeClearCheck,
-    hasPendingClearResult,
+    pendingClearCheck,
     showActiveClearTray,
   }) {
     const newTaskCards = this._newTaskCardEntries(newTaskEntries);
     const remainingStatus = /** @type {"pending" | "loaded" | "error"} */ (
       this._remainingStatus || "loaded"
     );
+    const counts =
+      this._tabCountSnapshot?.siteId === this._siteId
+        ? { ...this._tabCountSnapshot.counts }
+        : {};
+    if (remainingStatus === "loaded") {
+      counts.in_progress = tabCounts.in_progress;
+      counts.history = tabCounts.history;
+      if (
+        !this._homeModel?.pendingGuidanceFailed &&
+        !this._homeModel?.pendingGuidanceLoading
+      )
+        counts.todo = tabCounts.todo;
+    }
+    if (this._homeModel?.pendingGuidanceFailed) delete counts.todo;
+    this._tabCountSnapshot = { siteId: this._siteId, counts };
     return homeResults({
+      pullRefreshState: this._pullRefreshState,
       historyGrouping: this._historyGrouping || "resolved",
       homeFilter: this._homeFilter,
-      // Counts only once every list is in — a partial count would be wrong.
-      tabCounts: remainingStatus === "loaded" ? tabCounts : {},
+      // Retain confirmed counts during refresh; update each once its lists land.
+      tabCounts: counts,
+      pendingGuidanceFailed: Boolean(this._homeModel?.pendingGuidanceFailed),
+      pendingGuidanceLoading: Boolean(this._homeModel?.pendingGuidanceLoading),
       remainingStatus: this._tabListStatus?.() || remainingStatus,
       siteName: this._site?.name || "",
       siteAddress: this._site?.address || "",
+      finalizationPending:
+        pendingSession?.status === "capture-complete" &&
+        !pendingSession.scorecardDone &&
+        !["manual", "blocked"].includes(
+          pendingSession.finalizationRecovery?.state,
+        ),
       pendingSessionId: pendingSession?.id || "",
+      pendingFlowType: pendingSession?.flowType,
       hasPendingSession: Boolean(pendingSession),
       recentCheckTime,
       recentItems,
@@ -1629,7 +2211,7 @@ class TodayView extends HTMLElement {
       newTaskCount: newTaskEntries.length,
       counts: duplicateCounts(newTaskEntries.map((e) => e.task)),
       activeClearCheck,
-      hasPendingClearResult,
+      pendingClearCheck,
       showActiveClearTray,
       historyGroups: this._historyGroups(visibleTasks, checks),
     });
@@ -1646,14 +2228,12 @@ class TodayView extends HTMLElement {
         task: this._taskWith311CardStatus({
           ...entry.task,
           createdAt: entry.createdAt,
-          ...(entry.homeStatus === "in_progress"
-            ? { status: "in_progress" }
-            : {}),
           siteAddress: entry.task.siteAddress || this._site?.address || "",
         }),
         siteName: this._site?.name || "",
         action:
-          entry.homeStatus === "needs_action"
+          entry.homeStatus === "needs_action" ||
+          (entry.homeStatus === "in_progress" && entry.task.status === "open")
             ? this._primaryCardAction(entry.task)
             : entry.homeStatus === "in_progress"
               ? canRetry311Filing(entry.task)
@@ -1731,6 +2311,8 @@ class TodayView extends HTMLElement {
   async _startCapture(flowType, launcher = null) {
     if (this._startingCapture) return;
     this._startingCapture = true;
+    // Start acquiring GPS early, so we get accurate location faster when user takes a photo.
+    void startCaptureDeviceLocation();
     try {
       const position = await getSiteCheckDeviceLocation();
       if (!position) {
@@ -1862,6 +2444,17 @@ class TodayView extends HTMLElement {
     return splitSiteIdentity(name) || { org: "", site: name };
   }
 
+  /** Update only the site menu; preserve the current screen and draft. */
+  async refreshSiteBindings() {
+    const bindings = await listBoundSites();
+    if (!this.isConnected) return;
+    this._bindingsRevision = (this._bindingsRevision || 0) + 1;
+    this._boundSites = bindings;
+    if (!this._siteSwitcher) return;
+    this._mountSiteSwitcher();
+    this._siteSwitcher?.render();
+  }
+
   _mountSiteSwitcher() {
     if (!this._siteSwitcher) {
       const switcher = document.createElement("site-switcher");
@@ -1877,7 +2470,15 @@ class TodayView extends HTMLElement {
     }
     const switcher = this._siteSwitcher;
     switcher.providerName = this._siteIdentity().org;
-    switcher.sites = this._providerSites;
+    switcher.sites = [
+      ...this._providerSites,
+      ...(this._boundSites || [])
+        .filter(
+          (bound) =>
+            !this._providerSites.some((site) => site.siteId === bound.siteId),
+        )
+        .map((bound) => ({ siteId: bound.siteId, name: bound.name })),
+    ];
     switcher.currentSite = { siteId: this._siteId, name: this._site?.name };
     switcher.status = this._providerSitesStatus;
     // Swapping the same instance in for the placeholder keeps its open state
@@ -1923,9 +2524,11 @@ class TodayView extends HTMLElement {
    */
   /** A home dialog closed: paint whatever `_renderHome` held while it was open. */
   _flushDialogRender() {
-    if (!this._pendingDialogRender) return;
+    if (!this._pendingDialogRender || this._interactionGuard?.busy()) return;
     this._pendingDialogRender = false;
+    const scroll = { left: window.scrollX, top: window.scrollY };
     if (this._homeModel) this._renderHome(this._homeModel);
+    window.scrollTo?.(scroll);
   }
 
   _onLocationDialogClosed({ changingSite }) {
@@ -1987,6 +2590,17 @@ class TodayView extends HTMLElement {
       currentSiteId: this._siteId,
       boundSites: this._boundSites,
       destination: "/today",
+      onError: () => {
+        const destination =
+          this._providerSites.find((site) => site.siteId === siteId)?.name ||
+          t("today.site.fallback");
+        const locationOpen =
+          this._locationDialog?.querySelector("dialog")?.open;
+        const picker = locationOpen ? this._locationDialog : this._siteSwitcher;
+        if (picker?.showSwitchError)
+          picker.showSwitchError(destination, () => this._switchToSite(siteId));
+        else showSiteSwitchErrorToast();
+      },
     });
     if (outcome === "same") {
       this._siteSwitcher?.close();
@@ -2013,9 +2627,21 @@ class TodayView extends HTMLElement {
   }
 
   _homeTasks(tasks) {
+    // Repair overrides left by older clients before duplicate separation.
+    const separated = tasks.filter(
+      (task) =>
+        task.status === "open" &&
+        this._duplicateLinks?.get(task.taskId)?.state === "separated",
+    );
+    if (separated.length)
+      this._taskOverrides = repairSeparatedTaskStatusOverrides(
+        ...separated.map((task) => task.taskId),
+      );
     const now = new Date();
     return projectDuplicateTasks(tasks, this._duplicateLinks)
-      .filter((task) => !isTaskPendingDeletion(task))
+      .filter(
+        (task) => task.status !== "superseded" && !isTaskPendingDeletion(task),
+      )
       .map((task) => ({
         task,
         createdAt: taskCreatedAt(task),
@@ -2028,7 +2654,40 @@ class TodayView extends HTMLElement {
       }));
   }
 
+  _wireHomeTabs() {
+    this.querySelectorAll("[data-home-filter]").forEach((button) => {
+      if (this._wiredTabs.has(button)) return;
+      this._wiredTabs.add(button);
+      button.addEventListener("click", () => {
+        this._activateHomeTab(
+          button.getAttribute("data-home-filter") || "todo",
+        );
+      });
+      button.addEventListener("keydown", (event) => {
+        const key = /** @type {KeyboardEvent} */ (event).key;
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
+          return;
+        }
+        event.preventDefault();
+        const currentIndex = HOME_TABS.findIndex(
+          ({ id }) => id === this._homeFilter,
+        );
+        const nextIndex =
+          key === "Home"
+            ? 0
+            : key === "End"
+              ? HOME_TABS.length - 1
+              : (currentIndex +
+                  (key === "ArrowRight" ? 1 : -1) +
+                  HOME_TABS.length) %
+                HOME_TABS.length;
+        this._activateHomeTab(HOME_TABS[nextIndex].id);
+      });
+    });
+  }
+
   _activateHomeTab(tabId) {
+    for (const dismiss of this._savedActionReceipts) dismiss();
     this._homeFilter = normalizedHomeTab(tabId);
     const url = new URL(window.location.href);
     url.searchParams.set("filter", this._homeFilter);
@@ -2169,7 +2828,10 @@ class TodayView extends HTMLElement {
   }
 
   _wireCards() {
+    this._wiredCards ??= new WeakSet();
     this.querySelectorAll(".duplicate-earlier-link").forEach((link) => {
+      if (this._wiredCards.has(link)) return;
+      this._wiredCards.add(link);
       link.addEventListener("click", (event) => {
         if (!(event instanceof MouseEvent)) return;
         if (
@@ -2189,12 +2851,14 @@ class TodayView extends HTMLElement {
     ).forEach((card) => {
       const taskId = card.getAttribute("data-task-id");
       const task = this._tasksById.get(taskId);
-      if (!task) return;
+      if (!task || this._wiredCards.has(card)) return;
       this._wireCardButtons(card, task);
     });
     this.querySelectorAll(
       ":scope > .home > .home-region--results .analysis-card",
     ).forEach((card) => {
+      if (this._wiredCards.has(card)) return;
+      this._wiredCards.add(card);
       if (!card.querySelector("[data-analysis-action]")) return;
       const taskId = card.getAttribute("data-task-id");
       const task = taskId ? this._tasksById.get(taskId) || null : null;
@@ -2202,8 +2866,7 @@ class TodayView extends HTMLElement {
     });
   }
 
-  // (Re)attach click handlers to every [data-action] button currently inside a
-  // card — used on first render and after swapping in the reason picker.
+  // Attach click handlers to every [data-action] button currently inside a card.
   _wireCardButtons(card, task) {
     card.querySelectorAll("[data-action]").forEach((btn) => {
       btn.addEventListener("click", () => this._onAction(card, task, btn));
@@ -2222,7 +2885,9 @@ class TodayView extends HTMLElement {
     task = this._tasksById?.get(card.getAttribute("data-task-id")) || task;
     const action = btn.getAttribute("data-analysis-action");
     const problem = this._problemFromCard(card, task);
-    if (action === "mark-resolved") {
+    if (action === "add-proof" && task) {
+      void this._taskSheets().openUpdates(task, btn, "results");
+    } else if (action === "mark-resolved") {
       const current =
         task ||
         this._sessionItem(problem)?.analysis?.tasks?.find(
@@ -2235,8 +2900,21 @@ class TodayView extends HTMLElement {
       this._openDeleteProblem(problem);
     } else if (action === "edit") {
       if (task && btn instanceof HTMLElement) {
-        void import("./task-details-dialog.js").then(({ openTaskDetails }) =>
-          openTaskDetails(task, problem, btn, () => this.connectedCallback()),
+        void import("./task-details-dialog.js").then(
+          ({ openTaskDetails, showSavedActionCard }) =>
+            openTaskDetails(
+              task,
+              problem,
+              btn,
+              (result, options) =>
+                this._onTaskDetailsSaved(
+                  card,
+                  result,
+                  options,
+                  showSavedActionCard,
+                ),
+              () => holdCompletionCard(this, card),
+            ),
         );
       } else {
         this._openEditProblem(problem);
@@ -2260,18 +2938,21 @@ class TodayView extends HTMLElement {
       } else this._resolveAnalysisProblem(problem, card);
     } else if (action === "answer") {
       this._answerAnalysisQuestion(problem, btn);
+    } else if (action === "delete-failed-item") {
+      if (!problem.itemId || btn.disabled) return;
+      btn.disabled = true;
+      void removeEvidenceItem(problem.itemId).catch(() => {
+        btn.disabled = false;
+        showInlineError(t("card.failed.deleteError"), {
+          target: this,
+          key: "delete-failed-item",
+          duration: 5000,
+        });
+      });
     } else if (action === "retry") {
-      if (problem.itemId) retryEvidenceItem(problem.itemId);
-    } else if (action === "remove-item") {
-      if (problem.itemId) this._removeFailedItem(problem);
+      if (problem.itemId && retryEvidenceItem(problem.itemId))
+        btn.setAttribute("disabled", "");
     }
-  }
-
-  /** Drop a failed, never-uploaded item from the pending session. */
-  _removeFailedItem(problem) {
-    const item = this._sessionItem(problem);
-    if (!item || item.upload?.status === "uploaded") return;
-    removeItem(problem.itemId);
   }
 
   // Home cards may be backed by a backend task; fill any coordinates the
@@ -2310,21 +2991,72 @@ class TodayView extends HTMLElement {
         title: problem.title,
       });
     }
+    void prepareCardDeletion(this, problem);
     openOverlayDialog(
       /** @type {HTMLDialogElement} */ (this._analysisDeleteDialog),
       "analysis-delete",
     );
   }
 
-  _openEditProblem(problem) {
-    this._activeProblem = problem;
-    this._setDialogError("analysis-edit-error", "");
-    if (this._analysisEditDescription) {
-      this._analysisEditDescription.value = problem.description;
+  async _onTaskDetailsSaved(card, result, options, showSavedActionCard) {
+    if (!options?.customAction || !result?.task || !this.isConnected) {
+      if (this.isConnected) await this.connectedCallback();
+      return false;
     }
-    openOverlayDialog(
-      /** @type {HTMLDialogElement} */ (this._analysisEditDialog),
-      "analysis-edit",
+    const siteId = this._siteId;
+    const release = holdCompletionCard(this, card);
+    const controller = new AbortController();
+    const dismiss = () => {
+      release();
+      controller.abort();
+    };
+    this._savedActionReceipts.add(dismiss);
+    let receipt;
+    try {
+      this._applyTaskResult(card.getAttribute("data-task-id"), result.task);
+      receipt = await showSavedActionCard(card, result.task, {
+        signal: controller.signal,
+      });
+    } finally {
+      this._savedActionReceipts.delete(dismiss);
+      release();
+    }
+    if (!this.isConnected || this._siteId !== siteId) return Boolean(receipt);
+    if (controller.signal.aborted) {
+      // Navigation cancels only the receipt. A duplicate edit can also update
+      // rows absent from the returned root, so reconcile every worklist even
+      // when the newly selected tab's cached statuses are still fresh.
+      void this.connectedCallback();
+      return Boolean(receipt);
+    }
+    const restoreFocus =
+      card.contains(document.activeElement) ||
+      document.activeElement === document.body;
+    if (receipt?.viewRequested) {
+      this._activateHomeTab(receipt.destination);
+      this._focusIssueCard(result.task.taskId);
+    } else {
+      if (restoreFocus) this._focusAfterRender = "home-tab-current";
+      if (this._homeModel) this._renderHome(this._homeModel);
+    }
+    // The response is authoritative; refresh all lists behind the receipt.
+    void this.connectedCallback();
+    return Boolean(receipt);
+  }
+
+  _openEditProblem(problem) {
+    const trigger = document.activeElement;
+    void import("./task-details-dialog.js").then(
+      async ({ openDescriptionDetails }) => {
+        const itemId = await this._localQuestionItemId(problem.itemId);
+        openDescriptionDetails(
+          { ...problem, itemId: itemId || problem.itemId },
+          trigger,
+          () => {
+            if (this.isConnected) return this.connectedCallback();
+          },
+        );
+      },
     );
   }
 
@@ -2350,15 +3082,26 @@ class TodayView extends HTMLElement {
       await deleteAnalysisCard(
         this,
         problem,
-        () =>
-          rejectProblemCondition(problem, {
+        async () => {
+          const localProblem = {
+            ...problem,
+            itemId: (await this._localQuestionItemId(problem.itemId)) || "",
+          };
+          let removed = false;
+          const deleteLocally = () => {
+            if (removed) return;
+            removed = true;
+            this._deleteProblemLocally(localProblem);
+          };
+          await rejectProblemCondition(localProblem, {
             requestId: this._requestId("delete", problem),
-            deleteLocally: () => this._deleteProblemLocally(problem),
-            onRefreshFailure: () => {
-              if (getCurrentCheck()?.id === problem.checkId)
-                this._deleteProblemLocally(problem);
-            },
-          }),
+            deleteLocally,
+            onRefreshFailure: deleteLocally,
+          });
+          // Retained finished checks must also remember the rejection, even
+          // when the shared refresh helper only updates the current check.
+          deleteLocally();
+        },
         () => {
           if (this._homeModel) this._renderHome(this._homeModel);
         },
@@ -2370,96 +3113,6 @@ class TodayView extends HTMLElement {
       showDeleteErrorToast();
     } finally {
       this._deletingProblem = false;
-      setBusy(button, false);
-    }
-  }
-
-  async _saveProblemEdit() {
-    const problem = this._activeProblem;
-    if (!problem) return;
-    const description = this._analysisEditDescription?.value?.trim() || "";
-    if (description.length < 5) {
-      this._setDialogError(
-        "analysis-edit-error",
-        t("analysis.editDialog.tooShort"),
-      );
-      return;
-    }
-    if (description === problem.description.trim()) {
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      return;
-    }
-    if (!problem.conditionId) {
-      if (!problem.itemId) {
-        this._setDialogError(
-          "analysis-edit-error",
-          missingConditionMessage(problem, "edited"),
-        );
-        return;
-      }
-      const button = this.querySelector(
-        ":scope > .home > #analysis-edit-dialog #analysis-edit-save",
-      );
-      setBusy(button, true);
-      this._setDialogError("analysis-edit-error", "");
-      try {
-        await analyzeNoIssueDescriptionEdit(problem.itemId, description);
-        this._analysisEditDialog?.close();
-        this._activeProblem = null;
-        await this.connectedCallback();
-        showEditSavedToast();
-      } catch (err) {
-        console.error("text-only no-issue reanalysis failed", err);
-        showReanalysisErrorToast();
-      } finally {
-        setBusy(button, false);
-      }
-      return;
-    }
-    if (!problem.checkId || !problem.artifactId || !problem.conditionId) {
-      this._setDialogError(
-        "analysis-edit-error",
-        missingConditionMessage(problem, "edited"),
-      );
-      return;
-    }
-
-    const button = this.querySelector(
-      ":scope > .home > #analysis-edit-dialog #analysis-edit-save",
-    );
-    setBusy(button, true);
-    this._setDialogError("analysis-edit-error", "");
-    try {
-      const result = await editAnalysisCondition(
-        problem.checkId,
-        problem.artifactId,
-        problem.conditionId,
-        {
-          description,
-          language: getLocale(),
-          caller: { request_id: this._requestId("edit", problem) },
-        },
-      );
-      if (problem.itemId) {
-        try {
-          await refreshEvidenceAnalysis(problem.itemId, result);
-        } catch (error) {
-          console.error("refresh after saved edit failed", error);
-          this._analysisEditDialog?.close();
-          this._activeProblem = null;
-          showEditRefreshErrorToast();
-          return;
-        }
-      }
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      await this.connectedCallback();
-      showEditSavedToast();
-    } catch (err) {
-      console.error("edit analysis condition failed", err);
-      showEditErrorToast();
-    } finally {
       setBusy(button, false);
     }
   }
@@ -2480,6 +3133,7 @@ class TodayView extends HTMLElement {
     }
 
     if (problem.actionKind === "escalation") {
+      show311FilingToast(problem);
       const result = await completeCardAction(problem.taskId, {
         completionMethod: "311_filed",
       }).catch((err) => {
@@ -2490,7 +3144,6 @@ class TodayView extends HTMLElement {
         show311ErrorToast();
         return;
       }
-      show311FilingToast(result.task);
       this._expireRemainingLists(); // filed → In-progress on the server
       if (card.isConnected) await slideCompletedCard(card);
       this._markAnalysisProblemResolved(problem, { taskStatus: null });
@@ -2532,22 +3185,280 @@ class TodayView extends HTMLElement {
     }
     if (this._answeringConditionIds.has(problem.conditionId)) return;
 
+    const answerSiteId = this._siteId;
+    const answerGeneration = this._homeRefreshGeneration;
+    const questions = [
+      ...this.querySelectorAll(".analysis-card[data-condition-id]"),
+    ].filter((card) => card.querySelector('[data-analysis-action="answer"]'));
+    const currentIndex = questions.indexOf(button.closest?.(".analysis-card"));
+    const nextQuestion =
+      questions[currentIndex + 1] ||
+      questions[currentIndex - 1] ||
+      questions[currentIndex];
+    this._questionAnchor = nextQuestion
+      ? {
+          id: nextQuestion.getAttribute("data-condition-id"),
+          itemId: nextQuestion.getAttribute("data-item-id"),
+          checkId: nextQuestion.getAttribute("data-check-id"),
+          top: nextQuestion.getBoundingClientRect().top,
+          keyboard: button.matches?.(":focus-visible"),
+        }
+      : null;
     this._answeringConditionIds.add(problem.conditionId);
     setQuestionAnswerBusy(this, problem.conditionId, true);
     this._setInlineProblemError(problem, "");
+    let confirmationPending = false;
     try {
-      await answerAnalysisQuestion(
-        problem.itemId,
-        problem.conditionId,
-        answerKey,
-        answerValue,
+      const persisted = (this._homeModel?.pendingQuestions || []).find(
+        (item) => item.id === problem.itemId,
       );
+      const localItemId = persisted
+        ? await this._localQuestionItemId(problem.itemId)
+        : problem.itemId;
+      const validated = this._sessionItems(
+        this._homeModel?.pendingSession,
+      ).find((item) => item.id === localItemId);
+      const result =
+        persisted && !localItemId
+          ? await submitConditionAnswers(
+              (persisted || validated).analysis.assessment.assessmentId,
+              problem.conditionId,
+              { answers: { [answerKey]: answerValue } },
+            )
+          : await answerAnalysisQuestion(
+              localItemId,
+              problem.conditionId,
+              answerKey,
+              answerValue,
+              !this._homeModel?.localGuidancePending
+                ? validated?.analysis
+                : undefined,
+            );
+      if (
+        answerSiteId !== this._siteId ||
+        answerGeneration !== this._homeRefreshGeneration
+      )
+        return;
+      const currentItem = this._sessionItems(
+        this._homeModel?.pendingSession,
+      ).find((item) => item.id === localItemId);
+      const expectedId = (validated || persisted)?.analysis?.assessment
+        ?.assessmentId;
+      if (
+        currentItem?.analysis?.assessment?.assessmentId &&
+        expectedId &&
+        currentItem.analysis.assessment.assessmentId !== expectedId &&
+        currentItem.analysis.assessment.assessmentId !==
+          result.assessmentItem?.assessmentId
+      )
+        return;
+      // Recovery reads issued before this answer must not restore the old question.
+      this._guidanceGeneration = (this._guidanceGeneration || 0) + 1;
+      if (persisted || validated) {
+        // Publish the authoritative answer immediately, even while GSI2 catches up.
+        if (this._homeModel)
+          this._homeModel = {
+            ...this._homeModel,
+            pendingSession: this._homeModel.pendingSession
+              ? {
+                  ...this._homeModel.pendingSession,
+                  items: this._sessionItems(this._homeModel.pendingSession).map(
+                    (item) =>
+                      item.id === localItemId
+                        ? {
+                            ...item,
+                            analysis: {
+                              ...item.analysis,
+                              assessment:
+                                result.assessmentItem ||
+                                item.analysis.assessment,
+                              conditions: (item.analysis.conditions || []).map(
+                                (condition) =>
+                                  condition.conditionId === problem.conditionId
+                                    ? result.conditionItem || condition
+                                    : condition,
+                              ),
+                              tasks: [
+                                ...(item.analysis.tasks || []).filter(
+                                  (task) =>
+                                    task.conditionId !== problem.conditionId,
+                                ),
+                                ...(result.taskItem ? [result.taskItem] : []),
+                              ],
+                            },
+                          }
+                        : item,
+                  ),
+                }
+              : null,
+            pendingQuestions: (this._homeModel.pendingQuestions || []).flatMap(
+              (item) => {
+                if (item.id !== persisted?.id) return [item];
+                return result.conditionItem?.status === "needs_answer"
+                  ? [
+                      {
+                        ...item,
+                        analysis: {
+                          ...item.analysis,
+                          conditions: [result.conditionItem],
+                          assessment:
+                            result.assessmentItem || item.analysis.assessment,
+                        },
+                      },
+                    ]
+                  : [];
+              },
+            ),
+          };
+        if (result.taskItem) {
+          this._confirmedTasks ??= new Map();
+          this._confirmedTasks.set(result.taskItem.taskId, result.taskItem);
+          this._applyTaskResult(result.taskItem.taskId, result.taskItem);
+        }
+        const assessmentId = result.assessmentItem?.assessmentId || expectedId;
+        if (assessmentId)
+          void this._quietQuestionRefresh(
+            assessmentId,
+            result.assessmentItem?.assessmentRevision || 0,
+          );
+      }
+      if (
+        answerSiteId === this._siteId &&
+        answerGeneration === this._homeRefreshGeneration
+      ) {
+        showQuestionAnswerUpdated(this, problem.conditionId, {
+          itemId: problem.itemId,
+          onComplete: () =>
+            this._finishQuestionConfirmation(
+              problem.conditionId,
+              answerSiteId,
+              answerGeneration,
+            ),
+        });
+        confirmationPending = true;
+      }
     } catch (err) {
+      if (
+        answerSiteId !== this._siteId ||
+        answerGeneration !== this._homeRefreshGeneration
+      )
+        return;
+      this._questionAnchor = null;
       console.error("answer condition failed", err);
       showAnswerSaveErrorToast();
     } finally {
-      this._answeringConditionIds.delete(problem.conditionId);
-      setQuestionAnswerBusy(this, problem.conditionId, false);
+      if (!confirmationPending) {
+        this._answeringConditionIds.delete(problem.conditionId);
+        if (!this._answeringConditionIds.size && this._homeModel)
+          this._renderHome(this._homeModel);
+        setQuestionAnswerBusy(this, problem.conditionId, false);
+      }
+    }
+  }
+
+  _finishQuestionConfirmation(conditionId, siteId, generation) {
+    finishQuestionAnswerFocus(this, conditionId);
+    this._answeringConditionIds.delete(conditionId);
+    if (
+      !this.isConnected ||
+      this._siteId !== siteId ||
+      this._homeRefreshGeneration !== generation
+    )
+      return;
+    // Another visible confirmation still owns the current order.
+    if (this._answeringConditionIds.size) return;
+    const active = document.activeElement;
+    if (
+      this._questionAnchor?.keyboard &&
+      active &&
+      active !== document.body &&
+      active.closest(".analysis-card")?.getAttribute("data-condition-id") !==
+        conditionId
+    )
+      this._questionAnchor.keyboard = false;
+    const anchorCard =
+      this._questionAnchor &&
+      [...this.querySelectorAll(".analysis-card[data-condition-id]")].find(
+        (card) =>
+          card.getAttribute("data-condition-id") === this._questionAnchor.id &&
+          card.getAttribute("data-item-id") === this._questionAnchor.itemId &&
+          card.getAttribute("data-check-id") === this._questionAnchor.checkId,
+      );
+    if (anchorCard)
+      this._questionAnchor.top = anchorCard.getBoundingClientRect().top;
+    this._renderHome(this._homeModel);
+    setQuestionAnswerBusy(this, conditionId, false);
+  }
+
+  _restoreQuestionAnchor() {
+    const anchor = this._questionAnchor;
+    if (!anchor) return;
+    this._questionAnchor = null;
+    const card = [
+      ...this.querySelectorAll(".analysis-card[data-condition-id]"),
+    ].find(
+      (node) =>
+        node.getAttribute("data-condition-id") === anchor.id &&
+        node.getAttribute("data-item-id") === anchor.itemId &&
+        node.getAttribute("data-check-id") === anchor.checkId,
+    );
+    if (!card) {
+      const next = this.querySelector(".analysis-card button:not([disabled])");
+      if (anchor.keyboard && next instanceof HTMLElement)
+        next.focus({ preventScroll: true });
+      return;
+    }
+    window.scrollBy({
+      top: card.getBoundingClientRect().top - anchor.top,
+      behavior: "instant",
+    });
+    if (anchor.keyboard) {
+      const button = card.querySelector("button:not([disabled])");
+      if (button instanceof HTMLElement) button.focus({ preventScroll: true });
+    }
+  }
+
+  async _quietQuestionRefresh(assessmentId, revision) {
+    const siteId = this._siteId;
+    const generation = this._guidanceGeneration;
+    try {
+      const latest = await getAssessmentGuidance(assessmentId);
+      if (
+        !this.isConnected ||
+        this._siteId !== siteId ||
+        generation !== this._guidanceGeneration ||
+        latest.assessment?.assessmentId !== assessmentId ||
+        !this._homeModel ||
+        (latest.assessment?.assessmentRevision || 0) < revision
+      )
+        return;
+      // The answer response already supplied the new task. Refresh remaining
+      // questions without clearing the list or introducing loading placeholders.
+      const pendingQuestions = this._homeModel.pendingQuestions.flatMap(
+        (item) => {
+          if (item.analysis.assessment.assessmentId !== assessmentId)
+            return [item];
+          const id = item.analysis.conditions[0]?.conditionId;
+          const condition = (latest.conditions || []).find(
+            (entry) => entry.conditionId === id,
+          );
+          return condition?.status === "needs_answer"
+            ? [
+                {
+                  ...item,
+                  analysis: {
+                    ...item.analysis,
+                    assessment: latest.assessment,
+                    conditions: [condition],
+                  },
+                },
+              ]
+            : [];
+        },
+      );
+      this._renderHome({ ...this._homeModel, pendingQuestions });
+    } catch {
+      /* The authoritative answer remains visible; later refreshes reconcile. */
     }
   }
 
@@ -2558,10 +3469,33 @@ class TodayView extends HTMLElement {
     }
   }
 
-  _sessionItem(problem) {
-    return this._sessionItems(getCurrentCheck()).find(
-      (item) => item.id === problem.itemId,
+  /** Resolve synthetic recovered-card ids to their retained local evidence. */
+  async _localQuestionItemId(itemId) {
+    const persisted = (this._homeModel?.pendingQuestions || []).find(
+      (item) => item.id === itemId,
     );
+    if (!persisted) return itemId;
+    const items = [
+      ...this._sessionItems(getCurrentCheck()),
+      ...(await loadFinishedChecks(this._siteId)).flatMap((check) =>
+        this._sessionItems(check),
+      ),
+    ];
+    return (
+      items.find(
+        (item) =>
+          item.analysis?.assessment?.assessmentId ===
+          persisted.analysis.assessment.assessmentId,
+      )?.id || null
+    );
+  }
+
+  _sessionItem(problem) {
+    return [
+      ...(this._homeModel?.pendingQuestions || []),
+      ...this._sessionItems(this._homeModel?.pendingSession),
+      ...this._sessionItems(getCurrentCheck()),
+    ].find((item) => item.id === problem.itemId);
   }
 
   _setInlineProblemError(problem, message) {
@@ -2605,13 +3539,18 @@ class TodayView extends HTMLElement {
       ).find((t) => t.taskId === task.taskId);
       if (!decorated?.duplicate) return;
       openDuplicateIssue(decorated, btn, {
-        onSeparated: () => {
+        onSeparated: (restored) => {
+          this._taskOverrides = readTaskStatusOverrides();
+          this._confirmedTasks?.delete(task.taskId);
+          if (restored) this._applyTaskResult(restored.taskId, restored);
           this._duplicateLinks.delete(task.taskId);
           if (this.isConnected) void this.connectedCallback();
         },
         onOriginal: (original, trigger) =>
           void this._openTaskUpdate(original, trigger),
       });
+    } else if (action === "add-proof") {
+      void this._taskSheets().openUpdates(task, btn, "results");
     } else if (action === "mark-resolved") {
       void this._taskSheets().openUpdates(task, btn, "resolve");
     } else if (action === "update") {
@@ -2623,7 +3562,7 @@ class TodayView extends HTMLElement {
         task,
         onSaved: (taskResult) => {
           this._setTaskOverride(
-            task.taskId,
+            taskResult.taskId || task.taskId,
             taskResult.status === "in_progress" ? "in_progress" : "resolved",
           );
           this._applyTaskResult(task.taskId, taskResult);
@@ -2638,6 +3577,7 @@ class TodayView extends HTMLElement {
       // progress, so its card stays put.
       const title = taskCardTitle(task);
       const retry = filing311State(task) === "failed";
+      show311FilingToast(task, title);
       void this._run(
         card,
         () =>
@@ -2648,28 +3588,29 @@ class TodayView extends HTMLElement {
           requireSubmitted311: true,
           animateOnSuccess: !retry,
           pending: { button: btn, label: t("today.action.filing") },
-          onSuccess: (result) => show311FilingToast(result.task, title),
         },
       ).then((result) => {
         if (!result) return;
         this._applyTaskResult(task.taskId, result.task);
         // A retry replaces the failed outcome the watcher held over lists.
-        if (this._confirmedTasks?.has(task.taskId))
-          this._confirmedTasks.set(task.taskId, result.task);
+        const savedId = result.task.taskId || task.taskId;
+        if (this._confirmedTasks?.has(savedId))
+          this._confirmedTasks.set(savedId, result.task);
         // Filed → In-progress on the server. The override (which also expires
         // the remaining lists) keeps the card there if a reload's open-list
         // read lands before the worklist index has caught up.
-        this._setTaskOverride(task.taskId, "in_progress");
-        void this._refreshAfterAction();
+        this._setTaskOverride(savedId, "in_progress");
+        void this._refreshAfter311();
       });
     }
   }
 
   /** Keep confirmed completions through missing or stale status-index reads.
    * @param {Record<string, any>[]} tasks
-   * @param {boolean} [acknowledge] only a full status-list read can retire entries
+   * @param {boolean} [acknowledge] authoritative reads can retire older confirmations
+   * @param {boolean} [includeOpen] unvalidated optimistic open tasks must not reappear
    */
-  _reconcileConfirmedTasks(tasks, acknowledge = false) {
+  _reconcileConfirmedTasks(tasks, acknowledge = false, includeOpen = true) {
     const confirmed = this._confirmedTasks;
     if (!confirmed?.size) return tasks;
     if (acknowledge) {
@@ -2679,15 +3620,18 @@ class TodayView extends HTMLElement {
           matches.length &&
           matches.every(
             (entry) =>
-              entry.status === task.status && entry.updatedAt >= task.updatedAt,
+              entry.status === "superseded" ||
+              (entry.updatedAt && entry.updatedAt >= task.updatedAt),
           )
         )
           confirmed.delete(id);
       }
     }
     const merged = new Map(tasks.map((task) => [task.taskId, task]));
-    for (const [id, task] of confirmed)
+    for (const [id, task] of confirmed) {
+      if (!includeOpen && task.status === "open") continue;
       merged.set(id, { ...merged.get(id), ...task });
+    }
     return [...merged.values()];
   }
 
@@ -2698,11 +3642,20 @@ class TodayView extends HTMLElement {
    * fields (thumbnail, 311 status) the response does not carry.
    */
   _applyTaskResult(taskId, task) {
+    if (task?.taskId && task.taskId !== taskId) {
+      this._taskOverrides = clearTaskStatusOverrides(taskId);
+      this._confirmedTasks?.delete(taskId);
+    }
     const model = this._homeModel;
     if (!model || !taskId || !task) return;
     // Shared duplicate actions return the original task, not the clicked
     // observation. Never merge its identity or evidence into that observation.
     taskId = task.taskId || taskId;
+    // Keep the authoritative action result over cached or lagging list reads.
+    // Otherwise a refresh after the exit animation can briefly repaint the
+    // pre-action card (or an older queued-filing confirmation can win).
+    this._confirmedTasks ??= new Map();
+    this._confirmedTasks.set(taskId, task);
     const known = model.tasks.some((entry) => entry.taskId === taskId);
     const tasks = known
       ? model.tasks.map((entry) =>
@@ -2731,6 +3684,59 @@ class TodayView extends HTMLElement {
   _refreshAfterAction() {
     if (this._homeModel) this._renderHome(this._homeModel);
     return this.connectedCallback();
+  }
+
+  /** A filing changes task lists, not the whole home screen. Keep confirmed
+   * cards visible while refreshing and leave other tabs stale until opened. */
+  _refreshAfter311() {
+    for (const status of this._taskListFreshness.keys())
+      this._taskListFreshness.set(status, 0);
+    if (this._homeModel) this._renderHome(this._homeModel);
+    const siteId = this._siteId;
+    const generation = this._homeRefreshGeneration;
+    const previous = this._filingRefresh;
+    if (
+      previous &&
+      previous.siteId === siteId &&
+      previous.generation === generation
+    ) {
+      previous.dirty = true;
+      return previous.promise;
+    }
+    const entry = { siteId, generation, dirty: true, promise: null };
+    this._filingRefresh = entry;
+    const current = () =>
+      this.isConnected &&
+      this._siteId === siteId &&
+      this._homeRefreshGeneration === generation;
+    const run = async () => {
+      while (current() && entry.dirty) {
+        let blockers;
+        while (
+          current() &&
+          (blockers = [
+            this._homeRefresh,
+            this._remainingRefresh,
+            this._tabRefreshBatch?.promise,
+          ].filter(Boolean)).length
+        ) {
+          await Promise.allSettled(blockers);
+        }
+        if (!current()) return;
+        // Reads started before filing may have stamped their lists fresh.
+        // Invalidate after they settle and coalesce all filings seen so far.
+        entry.dirty = false;
+        for (const status of this._taskListFreshness.keys())
+          this._taskListFreshness.set(status, 0);
+        await this._refreshActiveTab();
+        // A home load can begin while the lazy refresh module is loading.
+        if (this._homeRefresh || this._remainingRefresh) entry.dirty = true;
+      }
+    };
+    entry.promise = run().finally(() => {
+      if (this._filingRefresh === entry) this._filingRefresh = null;
+    });
+    return entry.promise;
   }
 
   /**
@@ -2768,7 +3774,8 @@ class TodayView extends HTMLElement {
   _setTaskOverride(taskId, status) {
     const overrides = {
       ...readTaskStatusOverrides(),
-      [taskId]: { status, updatedAt: new Date().toISOString() },
+      // Only new action results get this marker; never stamp legacy entries.
+      [taskId]: { status, updatedAt: new Date().toISOString(), version: 1 },
     };
     writeTaskStatusOverrides(overrides);
     this._taskOverrides = overrides;
@@ -2841,12 +3848,13 @@ class TodayView extends HTMLElement {
           if (this._remainingStatus === "pending") this._startRemainingLoad();
           if (task.taskId && task.taskId !== taskId && this._homeModel) {
             // Cancel duplicate reads started before the failed shared action.
+            invalidateDuplicateIssues(this._siteId);
             this._watchDuplicates(this._homeModel.tasks);
           }
         }
         restore();
-        if (requireSubmitted311) show311ErrorToast();
-        else showActionSaveErrorToast();
+        if (requireSubmitted311) show311ErrorToast(card);
+        else showActionSaveErrorToast(undefined, card);
         return;
       }
       onSuccess?.(result);
@@ -2857,8 +3865,8 @@ class TodayView extends HTMLElement {
     } catch (e) {
       console.error("task action failed", e);
       restore();
-      if (requireSubmitted311) show311ErrorToast();
-      else showActionSaveErrorToast();
+      if (requireSubmitted311) show311ErrorToast(card);
+      else showActionSaveErrorToast(undefined, card);
       return false;
     } finally {
       release();

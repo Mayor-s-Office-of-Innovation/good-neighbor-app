@@ -1,3 +1,12 @@
+import {
+  assignmentPointerDelete,
+  assignmentPointerPut,
+} from "../lib/assignment-pointers.js";
+import { perimeterAttribution } from "../lib/perimeter-attribution.js";
+import {
+  readCompliancePeriods,
+  activeCompliancePeriod,
+} from "../lib/site-compliance.js";
 import { getPerson } from "../lib/people.js";
 import { closeComplianceTerms } from "../domain/end-compliance-terms.js";
 import { sitePrimaryContactChange } from "../lib/site-primary-contact.js";
@@ -22,6 +31,7 @@ import {
   supervisorOnly,
 } from "../lib/admin-auth.js";
 import { pacificToday } from "../lib/pacific-dates.js";
+import { complianceTermsExpiryGsi } from "./keys.js";
 
 /** Replace the Compliance managers assigned to one Site. */
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -173,18 +183,12 @@ export const replaceSiteComplianceManagers = (event) =>
 export const listSiteTerms = (event) =>
   adminOnly(event, async () => {
     const siteId = event.pathParameters?.siteId ?? "";
-    const result = await ddb.send(
-      new QueryCommand({
-        TableName: getDynamoTableName(),
-        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-        ExpressionAttributeValues: {
-          ":pk": `SITE#${siteId}`,
-          ":prefix": "COMPLIANCE_TERMS#",
-        },
-        ScanIndexForward: false,
-      }),
-    );
-    return jsonResponse(200, { terms: result.Items ?? [] });
+    const periods = await readCompliancePeriods(siteId);
+    return jsonResponse(200, {
+      terms: periods.sort((a, b) =>
+        String(b.effectiveStart).localeCompare(String(a.effectiveStart)),
+      ),
+    });
   });
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -228,18 +232,10 @@ export const createSiteTerms = (event) =>
         new GetCommand({
           TableName: tableName,
           Key: { pk: `SITE#${siteId}`, sk: "#META" },
+          ConsistentRead: true,
         }),
       ),
-      ddb.send(
-        new QueryCommand({
-          TableName: tableName,
-          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          ExpressionAttributeValues: {
-            ":pk": `SITE#${siteId}`,
-            ":prefix": "COMPLIANCE_TERMS#",
-          },
-        }),
-      ),
+      readCompliancePeriods(siteId, tableName).then((Items) => ({ Items })),
     ]);
     if (!siteResult.Item || siteResult.Item.status === "inactive") {
       return jsonResponse(404, { error: "site_not_found" });
@@ -385,6 +381,18 @@ export const createSiteTerms = (event) =>
     const termsVersionId = randomUUID();
     const observedLatestVersion =
       siteResult.Item.latestComplianceTermsVersionId;
+    // The Site record and the terms list are two reads, not one snapshot. If
+    // the record names a latest version the list does not contain, a creation
+    // landed between them: stop rather than build on a partial view, which
+    // would leave that version unshortened and still in the GSI3 expiry index.
+    if (
+      observedLatestVersion !== undefined &&
+      !(termsResult.Items ?? []).some(
+        (item) => item.termsVersionId === observedLatestVersion,
+      )
+    ) {
+      return jsonResponse(409, { error: "terms_write_conflict" });
+    }
     const actor = adminPrincipal(event).subject || "central-admin";
     const [email, leadProgramResult] = await Promise.all([
       complianceLetterEmail(
@@ -415,6 +423,11 @@ export const createSiteTerms = (event) =>
       effectiveStart,
       ...(periodEnd ? { periodEnd } : {}),
       ...(expiresOnExclusive ? { expiresOnExclusive } : {}),
+      // Sparse GSI3 entry for the scheduled expiry sweep. Open-ended terms
+      // never expire on their own, so they stay out of the index.
+      ...(expiresOnExclusive
+        ? complianceTermsExpiryGsi(siteId, expiresOnExclusive, termsVersionId)
+        : {}),
       status: termsStatus(effectiveStart, expiresOnExclusive),
       createdAt: now,
       createdBy: actor,
@@ -500,8 +513,10 @@ export const createSiteTerms = (event) =>
         Update: {
           TableName: tableName,
           Key: { pk: String(prior.pk), sk: String(prior.sk) },
+          // The superseded version leaves the expiry index (GSI3): the sweep
+          // only closes a site's latest version, so it could never act on it.
           UpdateExpression:
-            "SET expiresOnExclusive = :expiry, updatedAt = :now",
+            "SET expiresOnExclusive = :expiry, updatedAt = :now REMOVE gsi3pk, gsi3sk",
           ConditionExpression:
             "attribute_not_exists(expiresOnExclusive) OR expiresOnExclusive > :expiry",
           ExpressionAttributeValues: { ":expiry": effectiveStart, ":now": now },
@@ -538,32 +553,13 @@ export const endSiteTerms = (event) =>
           Key: { pk: `SITE#${siteId}`, sk: "#META" },
         }),
       ),
-      ddb.send(
-        new QueryCommand({
-          TableName: tableName,
-          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          ExpressionAttributeValues: {
-            ":pk": `SITE#${siteId}`,
-            ":prefix": "COMPLIANCE_TERMS#",
-          },
-          ConsistentRead: true,
-        }),
-      ),
+      readCompliancePeriods(siteId, tableName).then((Items) => ({ Items })),
     ]);
     if (!siteResult.Item || siteResult.Item.status === "inactive") {
       return jsonResponse(404, { error: "site_not_found" });
     }
     const today = pacificToday();
-    const active = (termsResult.Items ?? [])
-      .filter(
-        (item) =>
-          item.status !== "cancelled" &&
-          item.effectiveStart <= today &&
-          (!item.expiresOnExclusive || item.expiresOnExclusive > today),
-      )
-      .sort((a, b) =>
-        String(b.effectiveStart).localeCompare(String(a.effectiveStart)),
-      )[0];
+    const active = activeCompliancePeriod(termsResult.Items ?? [], today);
     if (!active) return jsonResponse(409, { error: "no_active_checks_period" });
     const now = new Date().toISOString();
     const actor = String(
@@ -649,6 +645,12 @@ export const assignSiteUser = (event) =>
     /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
     const items = [
       put(assignment),
+      assignmentPointerPut(tableName, {
+        programId: site.leadProgramId,
+        userId,
+        siteId,
+        now,
+      }),
       {
         Update: {
           TableName: tableName,
@@ -788,6 +790,11 @@ export const unassignSiteUser = (event) =>
                 ConditionExpression: "attribute_exists(pk)",
               },
             },
+            assignmentPointerDelete(tableName, {
+              programId: assignment.programId,
+              userId,
+              siteId,
+            }),
             {
               Update: {
                 TableName: tableName,
@@ -836,6 +843,7 @@ export const getSitePerimeter = (event) =>
       updatedAt: result.Item.updatedAt,
       perimeterUpdatedAt: result.Item.perimeterUpdatedAt,
       perimeterUpdatedBy: result.Item.perimeterUpdatedBy,
+      ...(await perimeterAttribution(result.Item, siteId)),
     });
   });
 
@@ -872,13 +880,14 @@ export const putSitePerimeter = (event) =>
                 TableName: tableName,
                 Key: { pk: `SITE#${siteId}`, sk: "#META" },
                 UpdateExpression:
-                  "SET perimeter = :perimeter, perimeterUpdatedAt = :now, perimeterUpdatedBy = :actor, updatedAt = :now",
+                  "SET perimeter = :perimeter, perimeterUpdatedAt = :now, perimeterUpdatedBy = :actor, perimeterUpdatedSource = :source, updatedAt = :now",
                 ConditionExpression:
                   "attribute_exists(pk) AND updatedAt = :expectedUpdatedAt",
                 ExpressionAttributeValues: {
                   ":perimeter": perimeter,
                   ":now": now,
                   ":actor": actor,
+                  ":source": "dashboard",
                   ":expectedUpdatedAt": expectedUpdatedAt,
                 },
               },
@@ -909,6 +918,8 @@ export const putSitePerimeter = (event) =>
       updatedAt: now,
       perimeterUpdatedAt: now,
       perimeterUpdatedBy: actor,
+      perimeterUpdatedSource: "dashboard",
+      perimeterUpdatedDeviceLabel: "",
     });
   });
 
@@ -1096,6 +1107,8 @@ export const resendSiteLetter = (event) =>
         }),
       )
     ).Item;
+    if (!term || !activeCompliancePeriod([term]))
+      return jsonResponse(409, { error: "current_letter_required" });
     if (!term?.email)
       return jsonResponse(409, { error: "letter_email_unavailable" });
     const job = {
@@ -1152,4 +1165,82 @@ export const resendSiteLetter = (event) =>
         return jsonResponse(409, { error: "current_letter_changed" });
     }
     return jsonResponse(202, { queued: true, jobId: requestId });
+  });
+
+/** Supervisor-owned delivery setting, atomically audited and version checked.
+ * @type {import("aws-lambda").APIGatewayProxyHandlerV2}
+ */
+export const putSiteDeliberate311 = (event) =>
+  supervisorOnly(event, async (body) => {
+    const enabled = body.deliberate311ProductionEnabled;
+    if (typeof enabled !== "boolean")
+      return jsonResponse(400, { error: "boolean_required" });
+    const siteId = event.pathParameters?.siteId ?? "";
+    const tableName = getDynamoTableName();
+    const Key = { pk: `SITE#${siteId}`, sk: "#META" };
+    const { Item: site } = await ddb.send(
+      new GetCommand({ TableName: tableName, Key, ConsistentRead: true }),
+    );
+    if (!site || site.status === "inactive")
+      return jsonResponse(404, { error: "site_not_found" });
+    if (body.expectedUpdatedAt !== (site.updatedAt || ""))
+      return jsonResponse(409, { error: "site_changed" });
+    const now = new Date().toISOString();
+    const actor = adminPrincipal(event).subject;
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: tableName,
+                Key,
+                UpdateExpression:
+                  "SET deliberate311ProductionEnabled = :enabled, updatedAt = :now",
+                ConditionExpression: site.updatedAt
+                  ? "attribute_exists(pk) AND updatedAt = :expected"
+                  : "attribute_exists(pk) AND attribute_not_exists(updatedAt)",
+                ExpressionAttributeValues: {
+                  ":enabled": enabled,
+                  ":now": now,
+                  ...(site.updatedAt ? { ":expected": site.updatedAt } : {}),
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: tableName,
+                Item: {
+                  pk: Key.pk,
+                  sk: `AUDIT#${now}#${randomUUID()}`,
+                  type: "siteAuditEvent",
+                  eventType: "site_deliberate_311_delivery_changed",
+                  siteId,
+                  actor,
+                  createdAt: now,
+                  previousEnabled:
+                    site.deliberate311ProductionEnabled !== false,
+                  enabled,
+                },
+                ConditionExpression: "attribute_not_exists(pk)",
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.name === "TransactionCanceledException"
+      )
+        return jsonResponse(409, { error: "site_changed" });
+      throw error;
+    }
+    return jsonResponse(200, {
+      site: {
+        ...site,
+        deliberate311ProductionEnabled: enabled,
+        updatedAt: now,
+      },
+    });
   });

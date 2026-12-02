@@ -28,6 +28,7 @@ vi.mock("../analyzer-client.js", () => ({ createAnalyzerClient }));
 
 import {
   eligibleTicketsForClosure,
+  mergeAppActionResults,
   executeAppActions,
   initialAppActionStatus,
   is311SubmissionEnabled,
@@ -56,6 +57,475 @@ const SUBMITTED_311_RESULT = {
 
 describe("app action execution", () => {
   const now = new Date("2026-08-18T12:00:00.000Z");
+
+  it.each([true, false])(
+    "resumes an unattempted planned service without guessing a legacy plan (saved plan: %s)",
+    async (planned) => {
+      const classifyEvidence = vi.fn();
+      createAnalyzerClient.mockReturnValue({ classifyEvidence });
+      getAnalyzerApiKey.mockResolvedValue("synthetic-key");
+      const city = vi.fn().mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: { return_code: "0", SRNum: "furniture-ticket" },
+            }),
+            { status: 200 },
+          ),
+      );
+      vi.stubGlobal("fetch", city);
+      const payload = {
+        serviceCodeOrAction: "Run bulky item analysis",
+        executionTrigger: "task_created",
+        responsibleAgencyCode: "76",
+      };
+      try {
+        const [result] = await executeAppActions(
+          [{ code: "create_311_ticket", payload }],
+          {
+            env: {
+              GNP_311_SUBMISSION_ENABLED: "true",
+              DYNAMO_TABLE: "table",
+              S3_UPLOAD_BUCKET: "bucket",
+              SQS_QUEUE_URL: "queue",
+              SF311_CREATESR_URL: "https://hub.example.test/createsr",
+              SF311_BASIC_AUTH_USER: "user",
+              SF311_BASIC_AUTH_PASS: "pass",
+            },
+            now,
+            tableName: "table",
+            siteId: "site",
+            trigger: "task_created",
+            task: {
+              taskId: "task",
+              location: { latitude: 37.7, longitude: -122.4 },
+            },
+            priorResults: [
+              {
+                code: "create_311_ticket",
+                status: "partial",
+                reason: "fanout_incomplete",
+                recordedAt: now.toISOString(),
+                payload: {
+                  ...payload,
+                  ...(planned
+                    ? { resolvedServiceCodes: ["1.1.4.7.10.0", "1.1.4.7.7.0"] }
+                    : {}),
+                  tickets: [
+                    {
+                      serviceCode: "1.1.4.7.10.0",
+                      srNum: "mattress-ticket",
+                      attachments: [],
+                    },
+                  ],
+                },
+              },
+            ],
+            onCheckpoint: async () => {},
+          },
+        );
+        expect(classifyEvidence).not.toHaveBeenCalled();
+        if (planned) {
+          expect(result.status).toBe("submitted");
+          expect(city).toHaveBeenCalledOnce();
+          expect(JSON.parse(city.mock.calls[0][1].body).NatureofRequest).toBe(
+            "1.1.4.7.7.0",
+          );
+          expect(result.payload?.tickets).toHaveLength(2);
+        } else {
+          expect(result.reason).toBe(
+            "sf311_creation_uncertain_requires_reconciliation",
+          );
+          expect(city).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+        createAnalyzerClient.mockReset();
+        getAnalyzerApiKey.mockReset();
+      }
+    },
+  );
+
+  it.each([
+    ["task_created", false],
+    ["user_confirmed", false],
+    ["task_created", true],
+    ["user_confirmed", true],
+  ])(
+    "keeps the default filing selection stable on %s retries (numeric mapping: %s)",
+    async (trigger, numericMapping) => {
+      const classifyEvidence = vi
+        .fn()
+        .mockResolvedValueOnce({
+          labels: numericMapping ? ["Graffiti - Offensive - Pole"] : [],
+        })
+        .mockResolvedValue({ labels: ["Graffiti - Offensive - Pole"] });
+      createAnalyzerClient.mockReturnValue({ classifyEvidence });
+      getAnalyzerApiKey.mockResolvedValue("synthetic-key");
+      const city = vi.fn().mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: { return_code: "0", SRNum: "existing-ticket" },
+            }),
+            { status: 200 },
+          ),
+      );
+      vi.stubGlobal("fetch", city);
+      const action = {
+        code: "create_311_ticket",
+        payload: {
+          serviceCodeOrAction: "Run graffiti analysis",
+          executionTrigger: trigger,
+          responsibleAgencyCode: "76",
+        },
+      };
+      const options = {
+        now,
+        siteId: "site",
+        tableName: "table",
+        trigger: /** @type {"task_created" | "user_confirmed"} */ (trigger),
+        env: {
+          GNP_311_SUBMISSION_ENABLED: "true",
+          DYNAMO_TABLE: "table",
+          S3_UPLOAD_BUCKET: "bucket",
+          SQS_QUEUE_URL: "queue",
+          ...(numericMapping
+            ? {
+                SF311_CLASSIFIER_SERVICE_CODE_MAP: JSON.stringify({
+                  graffiti: { "Graffiti - Offensive - Pole": 1.1 },
+                }),
+              }
+            : {}),
+          ANALYZER_BASE_URL: "https://analyzer.example.test",
+          SF311_CREATESR_URL: "https://hub.example.test/createsr",
+          SF311_BASIC_AUTH_USER: "user",
+          SF311_BASIC_AUTH_PASS: "pass",
+        },
+        task: {
+          taskId: "task",
+          description: "Synthetic graffiti",
+          location: { latitude: 37.7, longitude: -122.4 },
+        },
+        onCheckpoint: async (
+          /** @type {import("./app-actions.js").AppActionResult} */ checkpoint,
+        ) => {
+          expect(checkpoint.payload?.resolvedServiceCodes).toEqual([
+            "1.5.1.1.18.0",
+          ]);
+        },
+      };
+      try {
+        const [first] = await executeAppActions([action], options);
+        expect(first.status).toBe("submitted");
+        const [retry] = await executeAppActions([action], {
+          ...options,
+          priorResults: [
+            {
+              ...first,
+              status: "failed",
+              reason: "attachment_submission_failed",
+            },
+          ],
+        });
+        expect(retry).toMatchObject({
+          status: "submitted",
+          payload: {
+            tickets: [
+              { serviceCode: "1.5.1.1.18.0", srNum: "existing-ticket" },
+            ],
+          },
+        });
+        expect(city).toHaveBeenCalledOnce();
+        expect(classifyEvidence).toHaveBeenCalledOnce();
+      } finally {
+        vi.unstubAllGlobals();
+        createAnalyzerClient.mockReset();
+        getAnalyzerApiKey.mockReset();
+      }
+    },
+  );
+
+  it.each(["task_created", "user_confirmed"])(
+    "retains the full two-service plan after a partial %s filing",
+    async (trigger) => {
+      const classifyEvidence = vi
+        .fn()
+        .mockResolvedValueOnce({ labels: ["Mattress", "Furniture"] })
+        .mockResolvedValue({ labels: [] });
+      createAnalyzerClient.mockReturnValue({ classifyEvidence });
+      getAnalyzerApiKey.mockResolvedValue("synthetic-key");
+      let calls = 0;
+      const city = vi.fn().mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data:
+                ++calls === 2
+                  ? { return_code: "24" }
+                  : {
+                      return_code: "0",
+                      SRNum:
+                        calls === 1 ? "mattress-ticket" : "furniture-ticket",
+                    },
+            }),
+            { status: 200 },
+          ),
+      );
+      vi.stubGlobal("fetch", city);
+      const plan = ["1.1.4.7.10.0", "1.1.4.7.7.0"];
+      const action = {
+        code: "create_311_ticket",
+        payload: {
+          serviceCodeOrAction: "Run bulky item analysis",
+          executionTrigger: trigger,
+          responsibleAgencyCode: "76",
+        },
+      };
+      const options = {
+        now,
+        siteId: "site",
+        tableName: "table",
+        trigger: /** @type {"task_created" | "user_confirmed"} */ (trigger),
+        env: {
+          GNP_311_SUBMISSION_ENABLED: "true",
+          DYNAMO_TABLE: "table",
+          S3_UPLOAD_BUCKET: "bucket",
+          SQS_QUEUE_URL: "queue",
+          ANALYZER_BASE_URL: "https://analyzer.example.test",
+          SF311_CREATESR_URL: "https://hub.example.test/createsr",
+          SF311_BASIC_AUTH_USER: "user",
+          SF311_BASIC_AUTH_PASS: "pass",
+        },
+        task: {
+          taskId: "task",
+          description: "Synthetic bulky items",
+          location: { latitude: 37.7, longitude: -122.4 },
+        },
+        onCheckpoint: async (
+          /** @type {import("./app-actions.js").AppActionResult} */ checkpoint,
+        ) => {
+          expect(checkpoint.payload?.resolvedServiceCodes).toEqual(plan);
+        },
+      };
+      try {
+        const [first] = await executeAppActions([action], options);
+        expect(first.status).toBe("failed");
+        expect(first.payload?.tickets).toHaveLength(2);
+        const [retry] = await executeAppActions([action], {
+          ...options,
+          priorResults: [first],
+        });
+        expect(retry.status).toBe("submitted");
+        expect(retry.payload?.tickets).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              serviceCode: plan[0],
+              srNum: "mattress-ticket",
+            }),
+            expect.objectContaining({
+              serviceCode: plan[1],
+              srNum: "furniture-ticket",
+            }),
+          ]),
+        );
+        expect(city).toHaveBeenCalledTimes(3);
+        expect(classifyEvidence).toHaveBeenCalledOnce();
+        expect(JSON.parse(city.mock.calls[2][1].body).NatureofRequest).toBe(
+          plan[1],
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        createAnalyzerClient.mockReset();
+        getAnalyzerApiKey.mockReset();
+      }
+    },
+  );
+
+  it.each(["accepted", "pending"])(
+    "does not create a default ticket over a prior %s specific filing",
+    async (state) => {
+      getAnalyzerApiKey.mockResolvedValue("synthetic-key");
+      createAnalyzerClient.mockReturnValue({
+        classifyEvidence: vi
+          .fn()
+          .mockRejectedValue(new Error("classifier unavailable")),
+      });
+      const payload = {
+        serviceCodeOrAction: "Run graffiti analysis",
+        responsibleAgencyCode: "76",
+        executionTrigger: "task_created",
+      };
+      const city = vi.fn();
+      vi.stubGlobal("fetch", city);
+      try {
+        const result = await executeAppActions(
+          [{ code: "create_311_ticket", payload }],
+          {
+            env: {
+              GNP_311_SUBMISSION_ENABLED: "true",
+              DYNAMO_TABLE: "table",
+              S3_UPLOAD_BUCKET: "bucket",
+              SQS_QUEUE_URL: "queue",
+              ANALYZER_BASE_URL: "https://analyzer.example.test",
+              SF311_CREATESR_URL: "https://hub.example.test/createsr",
+            },
+            now,
+            siteId: "site",
+            tableName: "table",
+            trigger: "task_created",
+            task: {
+              taskId: "task",
+              description: "Synthetic graffiti",
+              location: { latitude: 37.7, longitude: -122.4 },
+            },
+            priorResults: [
+              {
+                code: "create_311_ticket",
+                status: "partial",
+                recordedAt: now.toISOString(),
+                payload: {
+                  ...payload,
+                  tickets: [
+                    {
+                      serviceCode: "1.5.2.1.3.0",
+                      ...(state === "accepted"
+                        ? { srNum: "synthetic-sr", attachments: [] }
+                        : { creationState: "pending" }),
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        );
+        expect(city).not.toHaveBeenCalled();
+        if (state === "accepted")
+          expect(result[0]).toMatchObject({
+            status: "submitted",
+            payload: {
+              tickets: [{ serviceCode: "1.5.2.1.3.0", srNum: "synthetic-sr" }],
+            },
+          });
+        else
+          expect(result[0]).toMatchObject({
+            status: "failed",
+            reason: "sf311_creation_uncertain_requires_reconciliation",
+          });
+      } finally {
+        vi.unstubAllGlobals();
+        getAnalyzerApiKey.mockReset();
+        createAnalyzerClient.mockReset();
+      }
+    },
+  );
+
+  it.each([
+    ["Run graffiti analysis", "1.5.1.1.18.0"],
+    ["Run bulky item analysis", "1.1.4.7.21.0"],
+  ])(
+    "files %s with its default when classification cannot route",
+    async (command, fallback) => {
+      const env = {
+        GNP_311_SUBMISSION_ENABLED: "true",
+        DYNAMO_TABLE: "table",
+        S3_UPLOAD_BUCKET: "bucket",
+        SQS_QUEUE_URL: "queue",
+        ANALYZER_BASE_URL: "https://analyzer.example.test",
+        SF311_CREATESR_URL: "https://hub.example.test/createsr",
+        SF311_BASIC_AUTH_USER: "user",
+        SF311_BASIC_AUTH_PASS: "pass",
+      };
+      for (const mode of [
+        "empty",
+        "malformed",
+        "unknown",
+        "error",
+        "no_evidence",
+      ]) {
+        const classifyEvidence = vi.fn();
+        if (mode === "error")
+          classifyEvidence.mockRejectedValue(
+            new Error("private analyzer error"),
+          );
+        else
+          classifyEvidence.mockResolvedValue(
+            mode === "malformed"
+              ? null
+              : { labels: mode === "unknown" ? ["unknown"] : [] },
+          );
+        createAnalyzerClient.mockReturnValue({ classifyEvidence });
+        getAnalyzerApiKey.mockResolvedValue("synthetic-key");
+        const city = vi.fn().mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({
+                data: { return_code: "0", SRNum: "synthetic-sr" },
+              }),
+              { status: 200 },
+            ),
+        );
+        vi.stubGlobal("fetch", city);
+        try {
+          for (const trigger of ["task_created", "user_confirmed"]) {
+            /** @type {import("./app-actions.js").AppActionResult[]} */
+            const checkpoints = [];
+            const result = await executeAppActions(
+              [
+                {
+                  code: "create_311_ticket",
+                  payload: {
+                    serviceCodeOrAction: command,
+                    responsibleAgencyCode: "76",
+                    executionTrigger: trigger,
+                  },
+                },
+              ],
+              {
+                env,
+                now,
+                tableName: "table",
+                siteId: "site",
+                trigger: /** @type {"task_created" | "user_confirmed"} */ (
+                  trigger
+                ),
+                task: {
+                  taskId: "task",
+                  ...(mode === "no_evidence"
+                    ? {}
+                    : { description: "Synthetic issue description" }),
+                  location: { latitude: 37.7, longitude: -122.4 },
+                },
+                onCheckpoint: async (result) => {
+                  checkpoints.push(result);
+                },
+              },
+            );
+            expect(result[0].status, mode).toBe("submitted");
+            const payload = JSON.parse(
+              city.mock.calls[city.mock.calls.length - 1][1].body,
+            );
+            expect(payload.NatureofRequest, mode).toBe(fallback);
+            expect(checkpoints[0]).toMatchObject({
+              reason: "creation_pending",
+              payload: { tickets: [{ serviceCode: fallback }] },
+            });
+            expect(checkpoints[1]).toMatchObject({
+              payload: { tickets: [{ srNum: "synthetic-sr" }] },
+            });
+          }
+          expect(city).toHaveBeenCalledTimes(2);
+          expect(classifyEvidence).toHaveBeenCalledTimes(
+            mode === "no_evidence" ? 0 : 2,
+          );
+        } finally {
+          vi.unstubAllGlobals();
+          createAnalyzerClient.mockReset();
+          getAnalyzerApiKey.mockReset();
+        }
+      }
+    },
+  );
 
   it("checkpoints automatic creation before and after City acceptance and refuses uncertain retries", async () => {
     const env = {
@@ -107,6 +577,28 @@ describe("app action execution", () => {
         reason: "attachments_pending",
         payload: { tickets: [{ srNum: "2000008106" }] },
       });
+      const legacyPending = globalThis.structuredClone(checkpoints[0]);
+      legacyPending.payload = {
+        ...legacyPending.payload,
+        tickets: [
+          {
+            serviceCode: "1.1.4.7.20.0",
+            responsibleAgency: "76",
+            sourceRequestId: "task-1147200",
+            creationState: "pending",
+          },
+        ],
+      };
+      const beforeLegacyRetry = globalThis.structuredClone(legacyPending);
+      const legacyResult = await executeAppActions(actions, {
+        ...options,
+        priorResults: [legacyPending],
+      });
+      expect(legacyResult[0]).toMatchObject({
+        status: "failed",
+        reason: "sf311_creation_uncertain_requires_reconciliation",
+      });
+      expect(legacyPending).toEqual(beforeLegacyRetry);
       const uncertain = await executeAppActions(actions, {
         ...options,
         priorResults: [checkpoints[0]],
@@ -341,6 +833,307 @@ describe("app action execution", () => {
     }
   });
 
+  it("logs when 311 falls back to the site point, without coordinates", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send
+      .mockResolvedValueOnce({
+        Item: { location: { latitude: 37.7, longitude: -122.4 } },
+      })
+      .mockResolvedValue({ Items: [] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ data: { return_code: "0", SRNum: "2000008106" } }),
+            { status: 200 },
+          ),
+      ),
+    );
+    const run = (/** @type {Record<string, unknown>} */ task) =>
+      executeAppActions(
+        [
+          {
+            code: "create_311_ticket",
+            payload: {
+              serviceCodeOrAction: "1.1.4.7.20.0",
+              responsibleAgencyCode: "76",
+            },
+          },
+        ],
+        {
+          env: {
+            GNP_311_SUBMISSION_ENABLED: "true",
+            DYNAMO_TABLE: "table",
+            S3_UPLOAD_BUCKET: "bucket",
+            SQS_QUEUE_URL: "queue",
+            SF311_CREATESR_URL: "https://hub.example/createsr",
+            SF311_BASIC_AUTH_USER: "user",
+            SF311_BASIC_AUTH_PASS: "pass",
+          },
+          now,
+          tableName: "table",
+          siteId: "site",
+          task,
+        },
+      );
+    const fallbackLines = () =>
+      log.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.includes("LocationFallbackToSite"));
+    try {
+      await run({ taskId: "task", checkId: "check" });
+      expect(fallbackLines()).toHaveLength(1);
+      expect(JSON.parse(fallbackLines()[0])).toMatchObject({
+        marker: "LocationFallbackToSite",
+        siteId: "site",
+        taskId: "task",
+        checkId: "check",
+      });
+      expect(fallbackLines()[0]).not.toContain("37.7");
+
+      await run({
+        taskId: "task-2",
+        location: { latitude: 37.78, longitude: -122.41 },
+      });
+      expect(fallbackLines()).toHaveLength(1);
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  /**
+   * File one 311 ticket for a task with the given source photos.
+   * @param {string[]} sourceArtifactIds
+   * @param {Record<string, unknown>} [source]
+   * @param {Record<string, unknown>} [location] the task's top-level location
+   * @returns {Promise<{ result: Record<string, unknown>, sent: string }>}
+   */
+  async function fileWithPhotos(sourceArtifactIds, source = {}, location) {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ data: { return_code: "0", SRNum: "2000008106" } }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchImpl);
+    const [result] = await executeAppActions(
+      [
+        {
+          code: "create_311_ticket",
+          payload: {
+            serviceCodeOrAction: "1.1.4.7.20.0",
+            responsibleAgencyCode: "76",
+          },
+        },
+      ],
+      {
+        env: {
+          GNP_311_SUBMISSION_ENABLED: "true",
+          DYNAMO_TABLE: "table",
+          S3_UPLOAD_BUCKET: "bucket",
+          SQS_QUEUE_URL: "queue",
+          SF311_CREATESR_URL: "https://hub.example/createsr",
+          SF311_BASIC_AUTH_USER: "user",
+          SF311_BASIC_AUTH_PASS: "pass",
+        },
+        now,
+        tableName: "table",
+        siteId: "site",
+        task: {
+          taskId: "task",
+          checkId: "check",
+          sourceArtifactIds,
+          source,
+          ...(location ? { location } : {}),
+        },
+      },
+    );
+    return { result, sent: JSON.stringify(fetchImpl.mock.calls) };
+  }
+
+  it("files 311 at the most accurate of several source photos", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          artifactId: "artifact-1",
+          latitude: 37.7001,
+          longitude: -122.4001,
+          accuracyMeters: 120,
+        },
+        {
+          artifactId: "artifact-2",
+          latitude: 37.7793,
+          longitude: -122.4192,
+          accuracyMeters: 9,
+        },
+      ],
+    });
+    try {
+      const { result, sent } = await fileWithPhotos([
+        "artifact-1",
+        "artifact-2",
+      ]);
+      expect(result.status).toBe("submitted");
+      expect(sent).toContain("37.7793");
+      expect(sent).not.toContain("37.7001");
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("files 311 at a photo's fix that is more accurate than the task's", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          artifactId: "artifact-1",
+          latitude: 37.7793,
+          longitude: -122.4192,
+          accuracyMeters: 8,
+        },
+      ],
+    });
+    try {
+      const { result, sent } = await fileWithPhotos(["artifact-1"], {
+        latitude: 37.7001,
+        longitude: -122.4001,
+        accuracyMeters: 400,
+      });
+      expect(result.status).toBe("submitted");
+      expect(sent).toContain("37.7793");
+      expect(sent).not.toContain("37.7001");
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("doesn't score a task's top-level location with its source accuracy", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          artifactId: "artifact-1",
+          latitude: 37.7793,
+          longitude: -122.4192,
+          accuracyMeters: 8,
+        },
+      ],
+    });
+    try {
+      const { sent } = await fileWithPhotos(
+        ["artifact-1"],
+        {
+          accuracyMeters: 5,
+        },
+        { latitude: 37.7001, longitude: -122.4001 },
+      );
+      expect(sent).toContain("37.7793");
+      expect(sent).not.toContain("37.7001");
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("files 311 at a photo on a later page of the check's artifacts", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send
+      .mockResolvedValueOnce({ Items: [], LastEvaluatedKey: { sk: "page-1" } })
+      .mockResolvedValueOnce({
+        Items: [
+          { artifactId: "artifact-1", latitude: 37.7793, longitude: -122.4192 },
+        ],
+      });
+    try {
+      const { result, sent } = await fileWithPhotos(["artifact-1"]);
+      expect(result.status).toBe("submitted");
+      expect(sent).toContain("37.7793");
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("files 311 at a location sent after the task was written", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          artifactId: "artifact-1",
+          text: "Trash by the door",
+          latitude: 37.7793,
+          longitude: -122.4192,
+          accuracyMeters: 9,
+        },
+      ],
+    });
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ data: { return_code: "0", SRNum: "2000008106" } }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchImpl);
+    try {
+      const [result] = await executeAppActions(
+        [
+          {
+            code: "create_311_ticket",
+            payload: {
+              serviceCodeOrAction: "1.1.4.7.20.0",
+              responsibleAgencyCode: "76",
+            },
+          },
+        ],
+        {
+          env: {
+            GNP_311_SUBMISSION_ENABLED: "true",
+            DYNAMO_TABLE: "table",
+            S3_UPLOAD_BUCKET: "bucket",
+            SQS_QUEUE_URL: "queue",
+            SF311_CREATESR_URL: "https://hub.example/createsr",
+            SF311_BASIC_AUTH_USER: "user",
+            SF311_BASIC_AUTH_PASS: "pass",
+          },
+          now,
+          tableName: "table",
+          siteId: "site",
+          task: {
+            taskId: "task",
+            checkId: "check",
+            sourceArtifactIds: ["artifact-1"],
+            source: {},
+          },
+        },
+      );
+      expect(result.status).toBe("submitted");
+      expect(JSON.stringify(fetchImpl.mock.calls)).toContain("37.7793");
+      // One read of the artifact; the site's point is never needed.
+      expect(send).toHaveBeenCalledOnce();
+      expect(
+        log.mock.calls.some(([line]) =>
+          String(line).includes("LocationFallbackToSite"),
+        ),
+      ).toBe(false);
+    } finally {
+      log.mockRestore();
+      send.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records a failed 311 submission when config is incomplete", async () => {
     expect(
       await executeAppActions(
@@ -439,7 +1232,7 @@ describe("app action execution", () => {
             code: "4001",
             request: {
               SourceAgency: "76",
-              SourceRequestID: "task-1-1147200",
+              SourceRequestID: "d6582cbe7a261acae34e",
               SourceOperator: "Good Neighbor App",
               ResponsibleAgency: "",
               ResponsibleAgencyRequestID: "",
@@ -498,16 +1291,18 @@ describe("app action execution", () => {
     }
   });
 
-  it("fails classifier-backed 311 actions when no service codes are produced", async () => {
-    send.mockResolvedValueOnce({
-      Items: [
-        {
-          artifactId: "artifact-1",
-          s3Key: "checks/site-1/check-1/North/artifact-1",
-          contentType: "image/jpeg",
-        },
-      ],
-    });
+  it("finds classifier evidence on a later page of the check's artifacts", async () => {
+    send
+      .mockResolvedValueOnce({ Items: [], LastEvaluatedKey: { sk: "page-1" } })
+      .mockResolvedValueOnce({
+        Items: [
+          {
+            artifactId: "artifact-1",
+            s3Key: "checks/site-1/check-1/North/artifact-1",
+            contentType: "image/jpeg",
+          },
+        ],
+      });
     getObjectBytes.mockResolvedValueOnce({
       bytes: Buffer.from("image"),
       contentType: "image/jpeg",
@@ -518,12 +1313,327 @@ describe("app action execution", () => {
     });
     getAnalyzerApiKey.mockResolvedValueOnce("analyzer-key");
     const classifyEvidence = vi.fn().mockResolvedValueOnce({ labels: [] });
-    createAnalyzerClient.mockReturnValueOnce({
-      classifyEvidence,
-    });
+    createAnalyzerClient.mockReturnValueOnce({ classifyEvidence });
 
     try {
-      expect(
+      await executeAppActions(
+        [
+          {
+            code: "create_311_ticket",
+            payload: { serviceCodeOrAction: "Run graffiti analysis" },
+          },
+        ],
+        {
+          env: {
+            GNP_311_SUBMISSION_ENABLED: "true",
+            DYNAMO_TABLE: "table",
+            S3_UPLOAD_BUCKET: "bucket",
+            SQS_QUEUE_URL: "queue",
+            ANALYZER_BASE_URL: "https://analyzer.example.test",
+            ANALYZER_API_KEY: "analyzer-key",
+            SF311_CREATESR_URL: "https://hub.example.test/createsr",
+            SF311_AGENCY_LOOKUP_URL: "https://hub.example.test/lookup",
+            SF311_BASIC_AUTH_USER: "user",
+            SF311_BASIC_AUTH_PASS: "pass",
+          },
+          now,
+          tableName: "table",
+          siteId: "site-1",
+          task: {
+            taskId: "task-1",
+            checkId: "check-1",
+            description: "Graffiti",
+            sourceArtifactIds: ["artifact-1"],
+          },
+        },
+      );
+      expect(classifyEvidence).toHaveBeenCalled();
+    } finally {
+      send.mockReset();
+    }
+  });
+
+  it.each([false, true])(
+    "tries saved text once after inconclusive image classification (mapped: %s)",
+    async (mapped) => {
+      const description = "Synthetic graffiti on a building";
+      send.mockReset().mockResolvedValue({ Items: [] });
+      send.mockResolvedValueOnce({
+        Items: [
+          {
+            artifactId: "image",
+            s3Key: "checks/site/check/image",
+            contentType: "image/jpeg",
+          },
+        ],
+      });
+      getObjectBytes.mockResolvedValueOnce({
+        bytes: Buffer.from("image"),
+        contentType: "image/jpeg",
+      });
+      downscaleImage.mockResolvedValueOnce({
+        bytes: Buffer.from("image"),
+        contentType: "image/jpeg",
+      });
+      getAnalyzerApiKey.mockResolvedValueOnce("synthetic-key");
+      const classifyEvidence = vi
+        .fn()
+        .mockResolvedValueOnce({ labels: [] })
+        .mockResolvedValueOnce({
+          labels: mapped ? ["Graffiti - Offensive - Building_Other"] : [],
+        });
+      createAnalyzerClient.mockReturnValueOnce({ classifyEvidence });
+      const city = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            data: { return_code: "0", SRNum: "synthetic-sr" },
+          }),
+          { status: 200 },
+        ),
+      );
+      vi.stubGlobal("fetch", city);
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const results = await executeAppActions(
+          [
+            {
+              code: "create_311_ticket",
+              payload: {
+                serviceCodeOrAction: "Run graffiti analysis",
+                responsibleAgencyCode: "76",
+              },
+            },
+          ],
+          {
+            now,
+            siteId: "site",
+            tableName: "table",
+            task: {
+              taskId: "task",
+              checkId: "check",
+              sourceArtifactIds: ["image"],
+              description,
+              location: { latitude: 37.7, longitude: -122.4 },
+            },
+            env: {
+              GNP_311_SUBMISSION_ENABLED: "true",
+              DYNAMO_TABLE: "table",
+              S3_UPLOAD_BUCKET: "bucket",
+              SQS_QUEUE_URL: "queue",
+              ANALYZER_BASE_URL: "https://analyzer.example.test",
+              ANALYZER_API_KEY: "synthetic-key",
+              SF311_CREATESR_URL: "https://hub.example.test/createsr",
+              SF311_BASIC_AUTH_USER: "user",
+              SF311_BASIC_AUTH_PASS: "pass",
+            },
+          },
+        );
+        expect(classifyEvidence).toHaveBeenCalledTimes(2);
+        expect(classifyEvidence.mock.calls[1][0].evidence).toEqual({
+          type: "text",
+          text: description,
+        });
+        expect(results[0].status).toBe("submitted");
+        expect(city).toHaveBeenCalledOnce();
+        expect(JSON.parse(city.mock.calls[0][1].body).NatureofRequest).toBe(
+          mapped ? "1.5.2.1.3.0" : "1.5.1.1.18.0",
+        );
+        const event = log.mock.calls
+          .map(([line]) => JSON.parse(line))
+          .find((line) => line.marker === "Sf311Classification");
+        expect(event).toMatchObject({
+          textFallback: true,
+          Outcome: mapped ? "classified" : "default_service_code",
+        });
+        expect(JSON.stringify(event)).not.toContain(description);
+        expect(JSON.stringify(event)).not.toContain(
+          Buffer.from("image").toString("base64"),
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        log.mockRestore();
+        send.mockReset();
+        createAnalyzerClient.mockReset();
+        getObjectBytes.mockReset();
+        getAnalyzerApiKey.mockReset();
+      }
+    },
+  );
+
+  it.each(["Run graffiti analysis", "Run bulky item analysis"])(
+    "includes saved description with the image for %s before using its default",
+    async (command) => {
+      send.mockResolvedValue({ Items: [] });
+      send.mockResolvedValueOnce({
+        Items: [
+          {
+            artifactId: "artifact-1",
+            s3Key: "checks/site-1/check-1/North/artifact-1",
+            contentType: "image/jpeg",
+          },
+        ],
+      });
+      getObjectBytes.mockResolvedValueOnce({
+        bytes: Buffer.from("image"),
+        contentType: "image/jpeg",
+      });
+      downscaleImage.mockResolvedValueOnce({
+        bytes: Buffer.from("resized-image"),
+        contentType: "image/jpeg",
+      });
+      getAnalyzerApiKey.mockResolvedValueOnce("analyzer-key");
+      const classifyEvidence = vi.fn().mockResolvedValueOnce({ labels: [] });
+      createAnalyzerClient.mockReturnValueOnce({
+        classifyEvidence,
+      });
+
+      try {
+        expect(
+          await executeAppActions(
+            [
+              {
+                code: "create_311_ticket",
+                payload: { serviceCodeOrAction: command },
+              },
+            ],
+            {
+              env: {
+                GNP_311_SUBMISSION_ENABLED: "true",
+                DYNAMO_TABLE: "table",
+                S3_UPLOAD_BUCKET: "bucket",
+                SQS_QUEUE_URL: "queue",
+                ANALYZER_BASE_URL: "https://analyzer.example.test",
+                ANALYZER_API_KEY: "analyzer-key",
+                SF311_CREATESR_URL: "https://hub.example.test/createsr",
+                SF311_AGENCY_LOOKUP_URL: "https://hub.example.test/lookup",
+                SF311_BASIC_AUTH_USER: "user",
+                SF311_BASIC_AUTH_PASS: "pass",
+              },
+              now,
+              tableName: "table",
+              siteId: "site-1",
+              task: {
+                taskId: "task-1",
+                checkId: "check-1",
+                description: "Graffiti",
+                sourceArtifactIds: ["artifact-1"],
+              },
+            },
+          ),
+        ).toEqual([
+          {
+            code: "create_311_ticket",
+            status: "failed",
+            reason: "missing_location",
+            payload: {
+              serviceCodeOrAction: command,
+              resolvedServiceCodes: [
+                command === "Run graffiti analysis"
+                  ? "1.5.1.1.18.0"
+                  : "1.1.4.7.21.0",
+              ],
+            },
+            recordedAt: "2026-08-18T12:00:00.000Z",
+          },
+        ]);
+        expect(downscaleImage).toHaveBeenCalledWith(
+          Buffer.from("image"),
+          "image/jpeg",
+        );
+        expect(classifyEvidence).toHaveBeenCalledWith(
+          expect.objectContaining({
+            evidence: {
+              type: "image",
+              image: {
+                content_type: "image/jpeg",
+                base64: Buffer.from("resized-image").toString("base64"),
+                metadata: { description: "Graffiti" },
+              },
+            },
+          }),
+        );
+      } finally {
+        createAnalyzerClient.mockReset();
+        getAnalyzerApiKey.mockReset();
+        getObjectBytes.mockReset();
+        send.mockReset();
+      }
+    },
+  );
+
+  it("uses the saved description when an older task has no source artifact identifiers", async () => {
+    send.mockResolvedValue({ Items: [] });
+    getAnalyzerApiKey.mockResolvedValueOnce("analyzer-key");
+    const classifyEvidence = vi.fn().mockResolvedValueOnce({ labels: [] });
+    createAnalyzerClient.mockReturnValueOnce({ classifyEvidence });
+
+    try {
+      const results = await executeAppActions(
+        [
+          {
+            code: "create_311_ticket",
+            payload: { serviceCodeOrAction: "Run graffiti analysis" },
+          },
+        ],
+        {
+          env: {
+            GNP_311_SUBMISSION_ENABLED: "true",
+            DYNAMO_TABLE: "table",
+            S3_UPLOAD_BUCKET: "bucket",
+            SQS_QUEUE_URL: "queue",
+            ANALYZER_BASE_URL: "https://analyzer.example.test",
+            ANALYZER_API_KEY: "analyzer-key",
+            SF311_CREATESR_URL: "https://hub.example.test/createsr",
+            SF311_AGENCY_LOOKUP_URL: "https://hub.example.test/lookup",
+            SF311_BASIC_AUTH_USER: "user",
+            SF311_BASIC_AUTH_PASS: "pass",
+          },
+          now,
+          tableName: "table",
+          siteId: "site-1",
+          task: {
+            taskId: "task-1",
+            description: "Graffiti on a metal utility box.",
+          },
+        },
+      );
+
+      expect(classifyEvidence).toHaveBeenCalledWith({
+        classifierId: "graffiti",
+        evidence: {
+          type: "text",
+          text: "Graffiti on a metal utility box.",
+        },
+        requestId: "task-1",
+        appId: "good-neighbor-app",
+      });
+      expect(results[0]).toMatchObject({
+        status: "failed",
+        reason: "missing_location",
+      });
+    } finally {
+      createAnalyzerClient.mockReset();
+      getAnalyzerApiKey.mockReset();
+    }
+  });
+
+  it.each(["missing identifiers", "no image", "artifact fallback"])(
+    "bounds classifier text by Unicode code points (%s)",
+    async (source) => {
+      const text = "😀".repeat(4000) + "overflow";
+      send.mockReset();
+      send.mockResolvedValue({ Items: [{ artifactId: "artifact-1", text }] });
+      getAnalyzerApiKey.mockResolvedValueOnce("analyzer-key");
+      const classifyEvidence = vi.fn().mockResolvedValueOnce({ labels: [] });
+      createAnalyzerClient.mockReturnValueOnce({ classifyEvidence });
+      const task = {
+        taskId: "task-long",
+        ...(source !== "artifact fallback" ? { description: text } : {}),
+        ...(source !== "missing identifiers"
+          ? { checkId: "check-1", sourceArtifactIds: ["artifact-1"] }
+          : {}),
+      };
+      try {
         await executeAppActions(
           [
             {
@@ -547,50 +1657,27 @@ describe("app action execution", () => {
             now,
             tableName: "table",
             siteId: "site-1",
-            task: {
-              taskId: "task-1",
-              checkId: "check-1",
-              description: "Graffiti",
-              sourceArtifactIds: ["artifact-1"],
-            },
+            task,
           },
-        ),
-      ).toEqual([
-        {
-          code: "create_311_ticket",
-          status: "failed",
-          reason: "insufficient_classifier_information",
-          payload: { serviceCodeOrAction: "Run graffiti analysis" },
-          recordedAt: "2026-08-18T12:00:00.000Z",
-        },
-      ]);
-      expect(downscaleImage).toHaveBeenCalledWith(
-        Buffer.from("image"),
-        "image/jpeg",
-      );
-      expect(classifyEvidence).toHaveBeenCalledWith(
-        expect.objectContaining({
-          evidence: {
-            type: "image",
-            image: {
-              content_type: "image/jpeg",
-              base64: Buffer.from("resized-image").toString("base64"),
-            },
-          },
-        }),
-      );
-    } finally {
-      createAnalyzerClient.mockReset();
-      getAnalyzerApiKey.mockReset();
-      getObjectBytes.mockReset();
-      send.mockReset();
-    }
-  });
+        );
+        expect(classifyEvidence).toHaveBeenCalledWith(
+          expect.objectContaining({
+            evidence: { type: "text", text: "😀".repeat(4000) },
+          }),
+        );
+        if (source !== "artifact fallback") expect(task.description).toBe(text);
+      } finally {
+        send.mockReset();
+        createAnalyzerClient.mockReset();
+        getAnalyzerApiKey.mockReset();
+      }
+    },
+  );
 
   it("classifies description-only evidence and files without an attachment", async () => {
     const textArtifact = {
       artifactId: "artifact-1",
-      text: "A mattress has been left on the sidewalk.",
+      text: "Original capture description before the correction.",
     };
     send
       .mockResolvedValueOnce({ Items: [textArtifact] })
@@ -698,6 +1785,7 @@ describe("app action execution", () => {
           },
         ],
       })
+      .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({
         Item: {
           location: {
@@ -706,7 +1794,6 @@ describe("app action execution", () => {
           },
         },
       })
-      .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({});
     getObjectBytes.mockResolvedValueOnce({
       bytes: Buffer.from("image"),
@@ -792,7 +1879,7 @@ describe("app action execution", () => {
               {
                 serviceCode: "1.1.4.7.10.0",
                 responsibleAgency: "76",
-                sourceRequestId: "task-1-1147100",
+                sourceRequestId: "c12def3fe33c85c95cac",
                 srNum: "2000008106",
                 attachments: [],
               },
@@ -828,14 +1915,6 @@ describe("app action execution", () => {
   it("attaches source images to submitted SF311 service requests", async () => {
     send
       .mockResolvedValueOnce({
-        Item: {
-          location: {
-            latitude: 37.76656393517443,
-            longitude: -122.4213267021692,
-          },
-        },
-      })
-      .mockResolvedValueOnce({
         Items: [
           {
             artifactId: "artifact-1",
@@ -843,6 +1922,14 @@ describe("app action execution", () => {
             contentType: "image/jpeg",
           },
         ],
+      })
+      .mockResolvedValueOnce({
+        Item: {
+          location: {
+            latitude: 37.76656393517443,
+            longitude: -122.4213267021692,
+          },
+        },
       });
     create311MediaLink.mockResolvedValueOnce(
       "https://uploads.example.test/image.jpg?X-Amz-Signature=secret",
@@ -918,7 +2005,7 @@ describe("app action execution", () => {
               {
                 serviceCode: "1.1.4.7.20.0",
                 responsibleAgency: "76",
-                sourceRequestId: "task-1-1147200",
+                sourceRequestId: "d6582cbe7a261acae34e",
                 srNum: "2000008106",
                 attachments: [
                   {
@@ -962,14 +2049,6 @@ describe("app action execution", () => {
   it("keeps created SF311 tickets retryable when image attachment fails", async () => {
     send
       .mockResolvedValueOnce({
-        Item: {
-          location: {
-            latitude: 37.76656393517443,
-            longitude: -122.4213267021692,
-          },
-        },
-      })
-      .mockResolvedValueOnce({
         Items: [
           {
             artifactId: "artifact-1",
@@ -977,6 +2056,14 @@ describe("app action execution", () => {
             contentType: "image/jpeg",
           },
         ],
+      })
+      .mockResolvedValueOnce({
+        Item: {
+          location: {
+            latitude: 37.76656393517443,
+            longitude: -122.4213267021692,
+          },
+        },
       });
     create311MediaLink.mockResolvedValueOnce(
       "https://uploads.example.test/image.jpg?X-Amz-Signature=secret",
@@ -1053,7 +2140,7 @@ describe("app action execution", () => {
               {
                 serviceCode: "1.1.4.7.20.0",
                 responsibleAgency: "76",
-                sourceRequestId: "task-1-1147200",
+                sourceRequestId: "d6582cbe7a261acae34e",
                 srNum: "2000008106",
                 attachments: [
                   {
@@ -1084,9 +2171,6 @@ describe("app action execution", () => {
       const url = `https://media.example/v1/311-media?token=${token}`;
       send
         .mockResolvedValueOnce({
-          Item: { location: { latitude: 37.7, longitude: -122.4 } },
-        })
-        .mockResolvedValueOnce({
           Items: [
             {
               artifactId: "artifact-1",
@@ -1094,6 +2178,9 @@ describe("app action execution", () => {
               contentType: "image/jpeg",
             },
           ],
+        })
+        .mockResolvedValueOnce({
+          Item: { location: { latitude: 37.7, longitude: -122.4 } },
         })
         .mockResolvedValue({});
       create311MediaLink.mockResolvedValueOnce(url);
@@ -1192,14 +2279,6 @@ describe("app action execution", () => {
   it("retries failed image attachments without recreating the SF311 ticket", async () => {
     send
       .mockResolvedValueOnce({
-        Item: {
-          location: {
-            latitude: 37.76656393517443,
-            longitude: -122.4213267021692,
-          },
-        },
-      })
-      .mockResolvedValueOnce({
         Items: [
           {
             artifactId: "artifact-1",
@@ -1207,6 +2286,14 @@ describe("app action execution", () => {
             contentType: "image/jpeg",
           },
         ],
+      })
+      .mockResolvedValueOnce({
+        Item: {
+          location: {
+            latitude: 37.76656393517443,
+            longitude: -122.4213267021692,
+          },
+        },
       });
     create311MediaLink.mockResolvedValueOnce(
       "https://uploads.example.test/image.jpg?X-Amz-Signature=secret",
@@ -1293,6 +2380,7 @@ describe("app action execution", () => {
             tickets: [
               {
                 serviceCode: "1.1.4.7.20.0",
+                sourceRequestId: "task-1-1147200",
                 srNum: "2000008106",
                 attachments: [
                   {
@@ -1406,121 +2494,66 @@ describe("311 ticket closure", () => {
     expect(eligibleTicketsForClosure(results).size).toBe(1);
   });
 
-  it("closes eligible agency-76 tickets with UpdateType 11", async () => {
-    const fetchImpl = vi.fn().mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          UpdateID: 4321,
-          error_description: "",
-          return_code: 0,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
-    vi.stubGlobal("fetch", fetchImpl);
-
-    const results = await executeAppActions(
-      [{ code: "close_311_ticket", payload: {} }],
-      { env: ENV, now, priorResults: [SUBMITTED_311_RESULT] },
-    );
-    expect(results).toEqual([
-      {
-        code: "close_311_ticket",
-        status: "submitted",
-        payload: {
-          closures: [
-            {
-              serviceCode: "1.1.4.7.20.0",
-              srNum: "2000008106",
-              closedReasonCode: "1",
-              status: "closed",
-              updateId: "4321",
-            },
-          ],
-        },
-        recordedAt: "2026-08-18T12:00:00.000Z",
-      },
-    ]);
-    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
-      SRnum: "2000008106",
-      UpdateType: "11",
-      SendingAgency: "76",
-      SourceOperator: "Good Neighbor App",
-      NumericSubType: "1",
-      TextSubType: "",
-      EffectiveDate: "2026-08-18 12:00:00",
-      ToAgencyDate: "",
-      Notes: "",
-    });
-  });
-
-  it("reconciles an expired lease without closing an already-closed SR again", async () => {
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ requests: [{ SRNum: "2000008106", Status: "4" }] }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
-      );
-    vi.stubGlobal("fetch", fetchImpl);
-
-    const results = await executeAppActions(
-      [{ code: "close_311_ticket", payload: {} }],
-      {
-        env: ENV,
-        now,
-        priorResults: [SUBMITTED_311_RESULT],
-        reconcile311Closures: true,
-      },
-    );
-
-    expect(results).toEqual([
-      {
-        code: "close_311_ticket",
-        status: "submitted",
-        payload: {
-          closures: [
-            {
-              serviceCode: "1.1.4.7.20.0",
-              srNum: "2000008106",
-              status: "closed",
-              reconciled: true,
-            },
-          ],
-        },
-        recordedAt: "2026-08-18T12:00:00.000Z",
-      },
-    ]);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(fetchImpl.mock.calls[0][1].method).toBe("GET");
-  });
-
-  it.each([
-    { ClosedReason: "8" },
-    {
-      ClosedReason: "1",
-      Updates: [
-        {
-          UpdateType: "11",
-          NumericSubType: "8",
-          EffectiveDate: "2026-08-18T12:00:00Z",
-        },
-      ],
-    },
-  ])(
-    "preserves the observed HUB reason during recovery: %j",
-    async (fields) => {
+  it.each(["1", "3"])(
+    "closes eligible agency-76 tickets with reason %s",
+    async (closedReasonCode) => {
       const fetchImpl = vi.fn().mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            requests: [{ SRNum: "2000008106", Status: "4", ...fields }],
+            UpdateID: 4321,
+            error_description: "",
+            return_code: 0,
           }),
-          {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          },
+          { status: 200, headers: { "content-type": "application/json" } },
         ),
+      );
+      vi.stubGlobal("fetch", fetchImpl);
+
+      const results = await executeAppActions(
+        [{ code: "close_311_ticket", payload: { closedReasonCode } }],
+        { env: ENV, now, priorResults: [SUBMITTED_311_RESULT] },
+      );
+      expect(results).toEqual([
+        {
+          code: "close_311_ticket",
+          status: "submitted",
+          payload: {
+            closedReasonCode,
+            closures: [
+              {
+                serviceCode: "1.1.4.7.20.0",
+                srNum: "2000008106",
+                closedReasonCode,
+                status: "closed",
+                updateId: "4321",
+              },
+            ],
+          },
+          recordedAt: "2026-08-18T12:00:00.000Z",
+        },
+      ]);
+      expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+        SRnum: "2000008106",
+        UpdateType: "11",
+        SendingAgency: "76",
+        SourceOperator: "Good Neighbor App",
+        NumericSubType: closedReasonCode,
+        TextSubType: "",
+        EffectiveDate: "2026-08-18 12:00:00",
+        ToAgencyDate: "",
+        Notes: "",
+      });
+    },
+  );
+
+  it.each(["sf311_closure_state_unknown", "sf311_timeout"])(
+    "retries a saved %s closure directly without consulting the updates feed",
+    async (reason) => {
+      const fetchImpl = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ UpdateID: 4321, return_code: 0 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
       );
       vi.stubGlobal("fetch", fetchImpl);
       const results = await executeAppActions(
@@ -1528,50 +2561,112 @@ describe("311 ticket closure", () => {
         {
           env: ENV,
           now,
-          priorResults: [SUBMITTED_311_RESULT],
-          reconcile311Closures: true,
+          priorResults: [
+            SUBMITTED_311_RESULT,
+            {
+              code: "close_311_ticket",
+              status: "failed",
+              recordedAt: now.toISOString(),
+              payload: {
+                closures: [
+                  {
+                    serviceCode: "1.1.4.7.20.0",
+                    srNum: "2000008106",
+                    status: "failed",
+                    reason,
+                  },
+                ],
+              },
+            },
+          ],
         },
       );
-      expect(results[0].payload?.closures).toEqual([
-        {
-          serviceCode: "1.1.4.7.20.0",
-          srNum: "2000008106",
-          closedReasonCode: "8",
-          status: "closed",
-          reconciled: true,
-        },
-      ]);
+      expect(results[0]).toMatchObject({
+        status: "submitted",
+        payload: { closures: [{ srNum: "2000008106", status: "closed" }] },
+      });
       expect(fetchImpl).toHaveBeenCalledTimes(1);
-      expect(fetchImpl.mock.calls[0][1].method).toBe("GET");
+      expect(fetchImpl.mock.calls[0][1].method).toBe("POST");
+      expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toMatchObject({
+        SRnum: "2000008106",
+        UpdateType: "11",
+        SendingAgency: "76",
+        NumericSubType: "1",
+      });
     },
   );
 
-  it("does not issue a duplicate close when recovery cannot find the SR", async () => {
-    const fetchImpl = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ requests: [] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
-    );
+  it("retries a lost closure response and skips the saved success thereafter", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("connection lost after request"))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ UpdateID: 4321, return_code: 0 }), {
+          status: 200,
+        }),
+      );
     vi.stubGlobal("fetch", fetchImpl);
+    const action = [{ code: "close_311_ticket", payload: {} }];
+    const first = await executeAppActions(action, {
+      env: ENV,
+      now,
+      priorResults: [SUBMITTED_311_RESULT],
+    });
+    expect(first[0].status).toBe("failed");
+    const second = await executeAppActions(action, {
+      env: ENV,
+      now,
+      priorResults: [SUBMITTED_311_RESULT, ...first],
+    });
+    expect(second[0].status).toBe("submitted");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchImpl.mock.calls) {
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body)).toMatchObject({
+        UpdateType: "11",
+        SRnum: "2000008106",
+      });
+    }
+    await executeAppActions(action, {
+      env: ENV,
+      now,
+      priorResults: [SUBMITTED_311_RESULT, ...second],
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 
-    const results = await executeAppActions(
-      [{ code: "close_311_ticket", payload: {} }],
-      {
-        env: ENV,
-        now,
-        priorResults: [SUBMITTED_311_RESULT],
-        reconcile311Closures: true,
-      },
-    );
-
-    expect(results[0]).toMatchObject({
+  it("keeps an unconfirmed closure failed until HUB returns success", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ UpdateID: 4321 }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ return_code: 0 }), { status: 200 }),
+      );
+    vi.stubGlobal("fetch", fetchImpl);
+    const actions = [{ code: "close_311_ticket", payload: {} }];
+    const failed = await executeAppActions(actions, {
+      env: ENV,
+      now,
+      priorResults: [SUBMITTED_311_RESULT],
+    });
+    expect(failed[0]).toMatchObject({
       status: "failed",
       payload: {
-        closures: [{ status: "failed", reason: "sf311_closure_state_unknown" }],
+        closures: [{ status: "failed", reason: "missing_return_code" }],
       },
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const retried = await executeAppActions(actions, {
+      env: ENV,
+      now,
+      priorResults: [SUBMITTED_311_RESULT, ...failed],
+    });
+    expect(retried[0]).toMatchObject({
+      status: "submitted",
+      payload: { closures: [{ status: "closed" }] },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it("closes every eligible ticket on classifier fan-out", async () => {
@@ -1990,4 +3085,136 @@ describe("311 ticket closure", () => {
     ]);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+});
+
+it("files a separate deliberate ticket after silent filing and preserves both through checkpoint merges", async () => {
+  const silent = {
+    ...SUBMITTED_311_RESULT,
+    payload: {
+      ...SUBMITTED_311_RESULT.payload,
+      executionTrigger: "task_created",
+      responsibleAgencyCode: "76",
+    },
+  };
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({ data: { return_code: "0", SRNum: "2000009999" } }),
+        { status: 200 },
+      ),
+  );
+  vi.stubGlobal("fetch", fetchImpl);
+  const results = await executeAppActions(
+    [
+      {
+        code: "create_311_ticket",
+        payload: {
+          executionTrigger: "user_confirmed",
+          serviceCodeOrAction: "1.1.4.7.20.0",
+          responsibleAgencyCode: "99",
+        },
+      },
+    ],
+    {
+      env: {
+        GNP_311_SUBMISSION_ENABLED: "true",
+        DYNAMO_TABLE: "table",
+        S3_UPLOAD_BUCKET: "bucket",
+        SQS_QUEUE_URL: "queue",
+        SF311_CREATESR_URL: "https://hub.example/createsr",
+        SF311_BASIC_AUTH_USER: "user",
+        SF311_BASIC_AUTH_PASS: "pass",
+      },
+      tableName: "table",
+      siteId: "site",
+      trigger: "user_confirmed",
+      task: {
+        taskId: "task-1",
+        location: { latitude: 37.7, longitude: -122.4 },
+      },
+      priorResults: [silent],
+      onCheckpoint: async () => {},
+    },
+  );
+  expect(results[0].status).toBe("submitted");
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  const merged = mergeAppActionResults([silent], results[0]);
+  expect(merged).toHaveLength(2);
+  expect(merged[0]).toMatchObject({
+    payload: {
+      tickets: [
+        { srNum: "2000009999", sourceRequestId: "e3759633525536c48306" },
+      ],
+    },
+  });
+  expect(merged[1]).toEqual(silent);
+  expect(mergeAppActionResults(merged, results[0])).toEqual(merged);
+});
+
+it("files a changed silent service after silent filing and preserves both through checkpoint merges", async () => {
+  const silent = {
+    ...SUBMITTED_311_RESULT,
+    payload: {
+      ...SUBMITTED_311_RESULT.payload,
+      executionTrigger: "task_created",
+      responsibleAgencyCode: "76",
+    },
+  };
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({ data: { return_code: "0", SRNum: "2000009999" } }),
+        { status: 200 },
+      ),
+  );
+  vi.stubGlobal("fetch", fetchImpl);
+  const results = await executeAppActions(
+    [
+      {
+        code: "create_311_ticket",
+        payload: {
+          executionTrigger: "task_created",
+          serviceCodeOrAction: "1.1.4.7.30.0",
+          responsibleAgencyCode: "76",
+        },
+      },
+    ],
+    {
+      env: {
+        GNP_311_SUBMISSION_ENABLED: "true",
+        DYNAMO_TABLE: "table",
+        S3_UPLOAD_BUCKET: "bucket",
+        SQS_QUEUE_URL: "queue",
+        SF311_CREATESR_URL: "https://hub.example/createsr",
+        SF311_BASIC_AUTH_USER: "user",
+        SF311_BASIC_AUTH_PASS: "pass",
+      },
+      tableName: "table",
+      siteId: "site",
+      trigger: "task_created",
+      task: {
+        taskId: "task-1",
+        location: { latitude: 37.7, longitude: -122.4 },
+      },
+      priorResults: [silent],
+      onCheckpoint: async () => {},
+    },
+  );
+  expect(results[0].status).toBe("submitted");
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  const merged = mergeAppActionResults([silent], results[0]);
+  expect(merged).toHaveLength(2);
+  expect(merged[1]).toMatchObject({
+    payload: {
+      tickets: [
+        {
+          srNum: "2000009999",
+          sourceRequestId: "6d3a174297d05e7f8156",
+        },
+      ],
+    },
+  });
+  expect(merged[0]).toEqual(silent);
+  expect(eligibleTicketsForClosure(merged).size).toBe(2);
+  expect(mergeAppActionResults(merged, results[0])).toEqual(merged);
 });

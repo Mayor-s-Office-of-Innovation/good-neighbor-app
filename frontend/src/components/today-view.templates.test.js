@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { t } from "../i18n/i18n.js";
 import { escapeHtml } from "../lib/html.js";
 import {
+  clearCheckTray,
   actionButton,
   attributionDialog,
   emptyResults,
@@ -27,6 +28,32 @@ describe("homeActions", () => {
 });
 
 describe("settingsMenu", () => {
+  it("describes the menu with a non-interactive sibling release footer", () => {
+    vi.stubEnv("VITE_RELEASE_VERSION", "v0.2.2");
+    try {
+      const markup = settingsMenu({ open: true });
+      const actions = markup.slice(
+        markup.indexOf('role="menu"'),
+        markup.indexOf('class="home-settings-footer"'),
+      );
+      expect(actions).toContain('aria-describedby="settings-release-version"');
+      expect(actions).toContain('id="settings-logout"');
+      expect(actions.trim()).toMatch(/<\/div>\s*<div$/);
+      expect(actions).not.toContain('id="settings-release-version"');
+      const footer = markup.slice(
+        markup.indexOf('class="home-settings-footer"'),
+      );
+      expect(footer).toContain('id="settings-release-version"');
+      expect(footer).toContain("v0.2.2");
+      expect(footer).not.toMatch(/tabindex|role="menuitem"/);
+      expect(settingsMenu({ open: false })).not.toContain(
+        'id="settings-release-version"',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("renders the menu only while open", () => {
     expect(settingsMenu({ open: false })).not.toContain('role="menu"');
     const open = settingsMenu({ open: true, adminAccess: true });
@@ -71,6 +98,39 @@ describe("logoutDialog", () => {
     expect(pending).toContain(escapeHtml(t("today.logout.pending")));
     expect(pending).toMatch(/id="logout-confirm"[^>]*disabled/);
     expect(pending).toContain('class="logout-dialog__error" role="alert"');
+  });
+
+  it("warns about work that hasn't uploaded yet", () => {
+    const none = logoutDialog({ error: "", pending: false });
+    expect(none).not.toContain('id="logout-unsent"');
+    expect(none).toContain('aria-describedby="logout-copy"');
+
+    const markup = logoutDialog({
+      error: "",
+      pending: false,
+      unsent: { checks: 2, careLogs: 1 },
+    });
+    expect(markup).toContain('id="logout-unsent"');
+    expect(markup).toContain('aria-describedby="logout-copy logout-unsent"');
+    expect(markup).toContain(
+      escapeHtml(t("today.logout.unsentChecks", { count: 2 })),
+    );
+    expect(markup).toContain(
+      escapeHtml(t("today.logout.unsentCareLogs", { count: 1 })),
+    );
+    expect(markup).toContain(escapeHtml(t("today.logout.unsentHint")));
+
+    const checksOnly = logoutDialog({
+      error: "",
+      pending: false,
+      unsent: { checks: 1, careLogs: 0 },
+    });
+    expect(checksOnly).toContain(
+      escapeHtml(t("today.logout.unsentChecks", { count: 1 })),
+    );
+    expect(checksOnly).not.toContain(
+      escapeHtml(t("today.logout.unsentCareLogs", { count: 0 })),
+    );
   });
 
   it("escapes the error text", () => {
@@ -131,7 +191,7 @@ describe("homeResults", () => {
     newTaskCardsMarkup: "",
     newTaskCount: 0,
     activeClearCheck: null,
-    hasPendingClearResult: false,
+    pendingClearCheck: null,
     historyGroups: [],
   };
 
@@ -226,7 +286,7 @@ describe("errorView", () => {
     expect(markup).toContain("home-identity__org");
     expect(markup).toContain('id="retry"');
     expect(markup).toContain(escapeHtml(t("today.error.title")));
-    expect(markup).toContain(escapeHtml(t("today.error.text")));
+    expect(markup).toContain(escapeHtml(t("notice.loadHelp")));
     expect(markup).toContain(escapeHtml(t("common.retry")));
   });
 });
@@ -247,9 +307,9 @@ describe("homeAllDonePanel", () => {
 it("orders manager settings and uses the key icon for access", () => {
   const markup = settingsMenu({ open: true, adminAccess: true });
   const ids = [
+    "reports",
     "access",
     "site-admin",
-    "reports",
     "feedback",
     "language",
     "attributions",
@@ -259,4 +319,14 @@ it("orders manager settings and uses the key icon for access", () => {
   expect(positions.every((position) => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
   expect(markup).toContain('name="key"');
+});
+
+it("preserves single-issue clear copy on Home", () => {
+  const markup = clearCheckTray(
+    { flowType: "single-problem", submittedAt: "2026-11-01T17:00:00Z" },
+    true,
+  );
+  expect(markup).toContain(escapeHtml(t("card.clearReport.title")));
+  expect(markup).not.toMatch(/From .*check/);
+  expect(markup).not.toContain('href="/problem"');
 });

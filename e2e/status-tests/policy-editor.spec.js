@@ -18,10 +18,16 @@ test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([]);
 });
 
-/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] */
-async function setup(page, supervisor = true) {
+/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] */
+async function setup(page, supervisor = true, translationFixture = false) {
   let document = initialPolicyDocument(),
     revision = 0;
+  if (translationFixture) {
+    document.categories[0].name = "Example source for review";
+    document.translations.es = {
+      "category.litter.name": "Traducción revisada",
+    };
+  }
   await page.addInitScript(() => {
     /** @type {any} */ (window).GOOD_NEIGHBOR_ADMIN_CONFIG = {
       apiBase: location.origin,
@@ -55,6 +61,14 @@ async function setup(page, supervisor = true) {
         activationAvailable: false,
       };
     } else if (path.endsWith("/policy/releases")) json = { releases: [] };
+    else if (path.endsWith("/policy/translations"))
+      json = {
+        suggestions: body.texts.map((source) =>
+          source === "Example source for review"
+            ? `Sample ${body.locale}`
+            : null,
+        ),
+      };
     else if (path.endsWith("/policy/validate"))
       json = validatePolicy(body.document, { translations: body.translations });
     else if (path.endsWith("/policy/preview"))
@@ -112,7 +126,7 @@ test("category and rule tables lead to stacked saved edits", async ({
   await page.locator("#policy-back").click();
   await page.locator("#policy-validate").click();
   await expect(
-    page.getByRole("heading", { name: t("admin.policy.problems") }),
+    page.getByRole("heading", { name: t("admin.policy.valid") }),
   ).toBeVisible();
   await expect(page.locator("#policy-release")).toBeDisabled();
 });
@@ -268,5 +282,51 @@ test("new records save to their tables and browser Back protects an in-progress 
   await page.evaluate(() => history.back());
   await expect(page.locator('[data-path$="/name"] input')).toHaveValue(
     "Synthetic unsaved edit",
+  );
+});
+
+test("catalog text prefills and generated translations require review before saving", async ({
+  page,
+}) => {
+  await setup(page, true, true);
+  const categoryId = initialPolicyDocument().categories[1].id;
+  await page.locator(`[data-edit-category="${categoryId}"]`).click();
+  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
+  const knownCategory = page.locator(
+    `[data-translation="category.${categoryId}.name"][data-locale="es"] textarea`,
+  );
+  await expect(knownCategory).not.toHaveValue("");
+  await page.locator("#policy-cancel").click();
+  await page.locator("#policy-fill-translations").click();
+  await expect(page.locator("[data-suggestion]")).toHaveCount(3);
+  await expect(page.locator("#policy-release")).toBeDisabled();
+
+  // Saving before review only writes the existing and catalog-prefilled values.
+  const save = () =>
+    page.waitForRequest(
+      (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
+    );
+  let saved = save();
+  await page.locator("#policy-save").click();
+  let translations = (await saved).postDataJSON().document.translations;
+  expect(translations.es["category.litter.name"]).toBe("Traducción revisada");
+  expect(translations.fil["category.litter.name"]).toBeUndefined();
+
+  await page
+    .locator('[data-suggestion="0"] textarea')
+    .fill("Reviewed Filipino example");
+  await page.locator('[data-suggestion="1"] textarea').fill("");
+  await page.locator("#policy-accept-suggestions").click();
+  await expect(page.locator("[data-suggestion]")).toHaveCount(0);
+  saved = save();
+  await page.locator("#policy-save").click();
+  translations = (await saved).postDataJSON().document.translations;
+  expect(translations.es["category.litter.name"]).toBe("Traducción revisada");
+  expect(translations.fil["category.litter.name"]).toBe(
+    "Reviewed Filipino example",
+  );
+  expect(translations.vi["category.litter.name"]).toBeUndefined();
+  expect(translations["zh-Hant"]["category.litter.name"]).toBe(
+    "Sample zh-Hant",
   );
 });

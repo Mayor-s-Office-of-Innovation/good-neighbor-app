@@ -4,7 +4,12 @@ import { formatTime, formatWeekday } from "../i18n/dates.js";
 import { t } from "../i18n/i18n.js";
 import { escapeHtml } from "../lib/html.js";
 
+// Component registrations outlive mock call history between tests.
+const components = new Map();
+
 beforeAll(() => {
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
   vi.stubGlobal("HTMLElement", class {});
   vi.stubGlobal("window", {
     addEventListener: vi.fn(),
@@ -14,7 +19,7 @@ beforeAll(() => {
   vi.stubGlobal("document", { addEventListener: vi.fn() });
   vi.stubGlobal("history", { pushState: vi.fn() });
   vi.stubGlobal("customElements", {
-    define: vi.fn(),
+    define: (name, constructor) => components.set(name, constructor),
   });
 });
 
@@ -92,6 +97,26 @@ describe("isStalePendingSession", () => {
     expect(
       isStalePendingSession(session, submitted, [{ taskId: "task_1" }]),
     ).toBe(true);
+  });
+
+  it("keeps a finished check while a late location is still unsent", async () => {
+    const { isStalePendingSession } = await import("../domain/home-tasks.js");
+
+    expect(
+      isStalePendingSession(
+        {
+          id: "chk_1",
+          status: "capture-complete",
+          items: [
+            {
+              locationUnsent: true,
+              analysis: { status: "analyzed", artifactId: "art_1" },
+            },
+          ],
+        },
+        [{ id: "chk_1", status: "submitted" }],
+      ),
+    ).toBe(false);
   });
 
   it("clears a capture-complete session once the same backend check is completed", async () => {
@@ -536,10 +561,8 @@ describe("card deletion events", () => {
     "handles child-originated deletion: %s",
     async (fromChild) => {
       await import("./today-view.js");
-      const registration = vi
-        .mocked(customElements.define)
-        .mock.calls.find(([name]) => name === "today-view");
-      const View = /** @type {any} */ (registration[1]);
+      const registration = components.get("today-view");
+      const View = /** @type {any} */ (registration);
       const view = new View();
       view._deferredDeletionRender = true;
       view.connectedCallback = vi.fn();
@@ -561,10 +584,8 @@ describe("in-progress card actions", () => {
     async (status) => {
       await import("./today-view.js");
       const { getToasts } = await import("../state/toasts.js");
-      const registration = vi
-        .mocked(customElements.define)
-        .mock.calls.find(([name]) => name === "today-view");
-      const View = /** @type {any} */ (registration[1]);
+      const registration = components.get("today-view");
+      const View = /** @type {any} */ (registration);
       const view = new View();
       const button = { disabled: false };
       const card = {
@@ -595,10 +616,8 @@ describe("in-progress card actions", () => {
 
   it("merges a completion response over the list record without a reload", async () => {
     await import("./today-view.js");
-    const registration = vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view");
-    const View = /** @type {any} */ (registration[1]);
+    const registration = components.get("today-view");
+    const View = /** @type {any} */ (registration);
     const view = new View();
     view._homeModel = {
       tasks: [
@@ -630,10 +649,8 @@ describe("in-progress card actions", () => {
 
   it("holds a home paint while a native dialog is open and flushes on close", async () => {
     await import("./today-view.js");
-    const registration = vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view");
-    const View = /** @type {any} */ (registration[1]);
+    const registration = components.get("today-view");
+    const View = /** @type {any} */ (registration);
     const view = new View();
     const model = { tasks: [] };
     view.querySelector = () => ({ open: true });
@@ -654,10 +671,8 @@ describe("in-progress card actions", () => {
 
   it("labels in-progress cards as View or add updates", async () => {
     await import("./today-view.js");
-    const registration = vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view");
-    const View = /** @type {any} */ (registration[1]);
+    const registration = components.get("today-view");
+    const View = /** @type {any} */ (registration);
     const view = new View();
     view._site = { name: "Test site", address: "1 Test St" };
 
@@ -685,10 +700,8 @@ describe("in-progress card actions", () => {
 describe("live ticker refresh", () => {
   it("refreshes saved ticket statuses on return without disturbing an open dialog", async () => {
     await import("./today-view.js");
-    const registration = /** @type {any} */ (
-      customElements.define
-    ).mock.calls.find(([name]) => name === "today-view");
-    const view = new registration[1]();
+    const View = components.get("today-view");
+    const view = new View();
     view.isConnected = true;
     view._homeModel = { tasks: [{ taskId: "129" }] };
     const refresh = vi.fn();
@@ -712,11 +725,7 @@ describe("live ticker refresh", () => {
 
 it("retains confirmed resolution through delayed and missing index results", async () => {
   await import("./today-view.js");
-  const View = /** @type {any} */ (
-    vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view")[1]
-  );
+  const View = /** @type {any} */ (components.get("today-view"));
   const view = new View();
   const task = {
     taskId: "a",
@@ -746,11 +755,7 @@ it("retains confirmed resolution through delayed and missing index results", asy
 
 it("reconciles TaskSheets updates before reloading, including after dismissal", async () => {
   await import("./today-view.js");
-  const View = /** @type {any} */ (
-    vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view")[1]
-  );
+  const View = /** @type {any} */ (components.get("today-view"));
   const view = new View();
   view._homeModel = { tasks: [{ taskId: "a", status: "in_progress" }] };
   // Hold rendering at the model update; the open sheet normally remains mounted.
@@ -762,7 +767,7 @@ it("reconciles TaskSheets updates before reloading, including after dismissal", 
   const dialog = {
     addEventListener: (name, handler) => listeners.set(name, handler),
     open: vi.fn(),
-    openResults: vi.fn(),
+    openProof: vi.fn(),
     remove: vi.fn(),
   };
   const originalCreate = document.createElement;
@@ -800,11 +805,7 @@ it("reconciles TaskSheets updates before reloading, including after dismissal", 
 
 it("retains hydrated evidence on refresh without retaining stale task status", async () => {
   await import("./today-view.js");
-  const View = /** @type {any} */ (
-    vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view")[1]
-  );
+  const View = /** @type {any} */ (components.get("today-view"));
   const view = new View();
   view._homeModel = {
     tasks: [
@@ -835,11 +836,7 @@ it("retains hydrated evidence on refresh without retaining stale task status", a
 
 it("keeps the existing DOM when a background update does not change the rendered worklist", async () => {
   await import("./today-view.js");
-  const View = /** @type {any} */ (
-    vi
-      .mocked(customElements.define)
-      .mock.calls.find(([name]) => name === "today-view")[1]
-  );
+  const View = /** @type {any} */ (components.get("today-view"));
   const view = new View();
   view._homeMarkup = "same content";
   view._render = () => "same content";
@@ -855,11 +852,7 @@ it("keeps the existing DOM when a background update does not change the rendered
 describe("return-to-app task freshness", () => {
   async function fixture() {
     await import("./today-view.js");
-    const View = /** @type {any} */ (
-      vi
-        .mocked(customElements.define)
-        .mock.calls.find(([name]) => name === "today-view")[1]
-    );
+    const View = /** @type {any} */ (components.get("today-view"));
     const view = new View();
     view.isConnected = true;
     view._siteId = "site";
@@ -883,6 +876,349 @@ describe("return-to-app task freshness", () => {
     const api = await import("../services/api.js");
     return { view, api };
   }
+
+  /**
+   * A `GET /v1/home` body with every section ok.
+   * @param {Partial<Record<string, any[]>>} [tasks] rows per status
+   * @param {any[]} [checks]
+   * @returns {any}
+   */
+  const homeResponse = (tasks = {}, checks = []) => ({
+    checks: { ok: true, items: checks },
+    tasks: Object.fromEntries(
+      ["open", "in_progress", "completing", "completed"].map((status) => [
+        status,
+        { ok: true, items: tasks[status] || [] },
+      ]),
+    ),
+    loadedAt: new Date().toISOString(),
+  });
+
+  it("coalesces return events, throttles successful polling, and backs off failures", async () => {
+    const { view } = await fixture();
+    /** @type {(value: boolean) => void} */
+    let finish = () => {
+      throw new Error("Missing refresh resolver");
+    };
+    view._refreshAllLists = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const first = view._refreshHomeLists();
+    const second = view._refreshHomeLists();
+    await Promise.resolve();
+    expect(view._refreshAllLists).toHaveBeenCalledTimes(1);
+    if (!finish) throw new Error("Missing refresh resolver");
+    finish(true);
+    await Promise.all([first, second]);
+    await view._refreshHomeLists();
+    expect(view._refreshAllLists).toHaveBeenCalledTimes(1);
+    view._lastBackgroundRefresh = 0;
+    view._refreshAllLists.mockResolvedValue(false);
+    await view._refreshHomeLists();
+    expect(view._nextBackgroundRefresh - Date.now()).toBeGreaterThan(110_000);
+    await view._refreshHomeLists(0);
+    expect(view._refreshAllLists).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads one home response for a background batch and applies it per section", async () => {
+    const { view, api } = await fixture();
+    const home = vi.spyOn(api, "fetchHome").mockResolvedValue({
+      ...homeResponse({ open: [{ taskId: "new", status: "open" }] }),
+      tasks: {
+        ...homeResponse().tasks,
+        open: { ok: true, items: [{ taskId: "new", status: "open" }] },
+        completed: { ok: false, error: "TimeoutError" },
+      },
+    });
+    view._applyChecks = vi.fn(() => true);
+    try {
+      // One failed section: the rest apply, the batch counts as incomplete.
+      expect(await view._refreshAllLists()).toBe(false);
+      expect(home).toHaveBeenCalledExactlyOnceWith({
+        checksLimit: 30,
+        tasksLimit: 50,
+      });
+      expect(view._applyChecks).toHaveBeenCalledWith([]);
+      expect(view._homeModel.tasks.map((task) => task.taskId)).toEqual([
+        "history",
+        "new",
+      ]);
+      expect(view._taskListFreshness.has("open")).toBe(true);
+      expect(view._taskListFreshness.has("completed")).toBe(false);
+      home.mockResolvedValue(homeResponse({ open: [] }));
+      expect(await view._refreshAllLists()).toBe(true);
+      // A failed request applies nothing and is a failed batch.
+      home.mockRejectedValue(new Error("offline"));
+      expect(await view._refreshAllLists()).toBe(false);
+      // No read at all while a full load is in flight.
+      home.mockClear();
+      view._homeRefresh = Promise.resolve();
+      expect(await view._refreshAllLists()).toBe(false);
+      expect(home).not.toHaveBeenCalled();
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("counts an ignored older checks snapshot as a complete refresh", async () => {
+    const { view, api } = await fixture();
+    view._homeModel.checks = [];
+    view._homeModel.latestStartedCheck = {
+      startedAt: "2026-11-02T10:00:00.000Z",
+    };
+    const home = vi.spyOn(api, "fetchHome").mockResolvedValue(
+      homeResponse({}, [
+        {
+          checkId: "older",
+          status: "in_progress",
+          startedAt: "2026-11-01T10:00:00.000Z",
+          issueCount: 0,
+        },
+      ]),
+    );
+    try {
+      expect(await view._refreshAllLists()).toBe(true);
+      expect(view._homeModel.latestStartedCheck.startedAt).toBe(
+        "2026-11-02T10:00:00.000Z",
+      );
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("does not roll back a list that a targeted refresh landed first", async () => {
+    const { view, api } = await fixture();
+    view._applyChecks = vi.fn(() => true);
+    const home = vi.spyOn(api, "fetchHome").mockImplementation(async () => {
+      // A tab refresh for `open` lands while the aggregate read is in flight.
+      view._homeModel = {
+        ...view._homeModel,
+        tasks: [
+          { taskId: "newer", status: "open" },
+          { taskId: "history", status: "completed" },
+        ],
+      };
+      view._taskListFreshness.set("open", Date.now() + 5);
+      return homeResponse({ open: [{ taskId: "stale", status: "open" }] });
+    });
+    try {
+      expect(await view._refreshAllLists()).toBe(true);
+      // `open` kept the newer rows; the other sections applied (and emptied).
+      expect(view._homeModel.tasks.map((task) => task.taskId)).toEqual([
+        "newer",
+      ]);
+      expect(view._taskListFreshness.has("completed")).toBe(true);
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("includes guidance when reconnect arrives during a list refresh", async () => {
+    const { view } = await fixture();
+    /** @type {(value: boolean) => void} */
+    let finish = () => {};
+    view._refreshAllLists = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    view._refreshFromPull = vi.fn(async () => {});
+    const pending = view._refreshHomeLists();
+    await Promise.resolve();
+    view._reconnectRefreshNeeded = true;
+    const reconnect = view._refreshHomeLists(0);
+    finish(true);
+    await Promise.all([pending, reconnect]);
+    expect(view._refreshFromPull).toHaveBeenCalledExactlyOnceWith({
+      background: true,
+    });
+  });
+
+  it("reconnect refreshes data once without reinitializing Home", async () => {
+    const { view } = await fixture();
+    view._reconnectRefreshNeeded = true;
+    view.connectedCallback = vi.fn();
+    view._refreshFromPull = vi.fn(async () => {});
+    await Promise.all([view._refreshHomeLists(0), view._refreshHomeLists(0)]);
+    expect(view._refreshFromPull).toHaveBeenCalledExactlyOnceWith({
+      background: true,
+    });
+    expect(view.connectedCallback).not.toHaveBeenCalled();
+    expect(view._homeFilter).toBe("todo");
+    view._refreshFromPull.mockRejectedValue(new Error("offline again"));
+    view._reconnectRefreshNeeded = true;
+    await view._refreshHomeLists(0);
+    expect(view._pullRefreshState).not.toBe("failed");
+    expect(view._homeModel.tasks).toHaveLength(2);
+  });
+
+  it("coordinates one pull batch through guidance completion and retains cards on partial failure", async () => {
+    const { view, api } = await fixture();
+    view.dispatchEvent = vi.fn();
+    view._guidanceGeneration = 1;
+    view._homeModel.checks = [];
+    let finishGuidance = () => {};
+    view._loadHomeGuidance = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finishGuidance = () => resolve(undefined);
+        }),
+    );
+    const saved = homeResponse({ open: [{ taskId: "saved", status: "open" }] });
+    const home = vi.spyOn(api, "fetchHome").mockResolvedValue(saved);
+    try {
+      const first = view._refreshFromPull();
+      expect(view._refreshFromPull()).toBe(first);
+      await vi.waitFor(() =>
+        expect(view._loadHomeGuidance).toHaveBeenCalledTimes(1),
+      );
+      expect(view._pullRefreshState).toBe("refreshing");
+      expect(home).toHaveBeenCalledTimes(1);
+      finishGuidance();
+      await first;
+      expect(view._pullRefreshState).toBe("idle");
+      view._loadHomeGuidance.mockResolvedValue(undefined);
+      home.mockRejectedValue(new Error("Synthetic list failure"));
+      await expect(view._refreshFromPull()).rejects.toThrow(
+        "Refresh incomplete",
+      );
+      expect(view._pullRefreshState).toBe("failed");
+      expect(view._homeModel.tasks).toEqual([
+        expect.objectContaining({ taskId: "saved" }),
+      ]);
+      // A background retry remains quiet and cannot clear failure until guidance succeeds.
+      home.mockResolvedValue(saved);
+      view._loadHomeGuidance.mockImplementation(async () => {
+        expect(view._pullRefreshState).toBe("failed");
+        view._homeModel.pendingGuidanceFailed = true;
+      });
+      await view._refreshHomeLists(0);
+      expect(view._pullRefreshState).toBe("failed");
+      view._loadHomeGuidance.mockImplementation(async () => {
+        expect(view._pullRefreshState).toBe("failed");
+        view._homeModel.pendingGuidanceFailed = false;
+      });
+      expect(view._nextBackgroundRefresh).toBeGreaterThan(Date.now());
+      view._nextBackgroundRefresh = 0; // scheduled retry is now due
+      await view._refreshHomeLists(0);
+      expect(view._pullRefreshState).toBe("idle");
+      expect(view.dispatchEvent.mock.lastCall[0].type).toBe(
+        "home-refresh-recovered",
+      );
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("preserves a newer tab refresh that finishes during a pull refresh", async () => {
+    const { view, api } = await fixture();
+    const { refreshActiveTab } = await import(
+      "../services/home-task-freshness.js"
+    );
+    view.dispatchEvent = vi.fn();
+    view._homeModel.checks = [];
+    view._loadHomeGuidance = vi.fn(async () => {});
+    /** @type {(response: any) => void} */
+    let finishHome = () => {};
+    const home = vi.spyOn(api, "fetchHome").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishHome = resolve;
+        }),
+    );
+    const newer = { taskId: "newer", status: "open" };
+    const tab = vi
+      .spyOn(api, "listTasks")
+      .mockResolvedValue({ tasks: [newer] });
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      const pending = view._refreshFromPull();
+      await vi.waitFor(() => expect(home).toHaveBeenCalledTimes(1));
+      now.mockReturnValue(200);
+      expect(await refreshActiveTab(view, { maxAge: 0 })).toBe(true);
+      expect(tab).toHaveBeenCalledExactlyOnceWith({
+        status: "open",
+        limit: 50,
+      });
+      expect(view._taskListFreshness.get("open")).toBe(200);
+
+      now.mockReturnValue(300);
+      finishHome(homeResponse());
+      await pending;
+      expect(view._homeModel.tasks).toEqual([newer]);
+      expect(view._taskListFreshness.get("open")).toBe(200);
+      expect(view._taskListFreshness.get("completed")).toBe(100);
+      expect(view._pullRefreshState).toBe("idle");
+    } finally {
+      home.mockRestore();
+      tab.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it("ignores completion of a pull refresh after its owner changes", async () => {
+    const { view, api } = await fixture();
+    view._guidanceGeneration = 1;
+    let finish = () => {};
+    view._loadHomeGuidance = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(undefined);
+        }),
+    );
+    const home = vi.spyOn(api, "fetchHome").mockResolvedValue(homeResponse());
+    try {
+      const pending = view._refreshFromPull();
+      await vi.waitFor(() => expect(view._loadHomeGuidance).toHaveBeenCalled());
+      view._pullRefreshId++;
+      view._pullRefreshState = "failed";
+      finish();
+      await pending;
+      expect(view._pullRefreshState).toBe("failed");
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("refreshes all statuses across devices within ten seconds and skips offline reads", async () => {
+    const { view, api } = await fixture();
+    const fetch = vi
+      .spyOn(api, "listTasks")
+      .mockImplementation(async ({ status }) => ({
+        tasks:
+          status === "completed"
+            ? [
+                {
+                  taskId: "old",
+                  status: "completed",
+                  updatedAt: "2026-11-01T12:00:00Z",
+                },
+              ]
+            : [],
+      }));
+    const originalNavigator = globalThis.navigator;
+    try {
+      for (const status of ["open", "in_progress", "completing", "completed"])
+        view._taskListFreshness.set(status, Date.now() - 10_000);
+      await view._refreshActiveTab({ maxAge: 8_000, allStatuses: true });
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(view._homeModel.tasks).toEqual([
+        expect.objectContaining({ taskId: "old", status: "completed" }),
+      ]);
+      await view._refreshActiveTab({ maxAge: 8_000, allStatuses: true });
+      expect(fetch).toHaveBeenCalledTimes(4);
+      vi.stubGlobal("navigator", { onLine: false });
+      await view._refreshActiveTab({ maxAge: 0, allStatuses: true });
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+      fetch.mockRestore();
+      vi.stubGlobal("navigator", originalNavigator);
+    }
+  });
 
   it("shares focus/visibility reads, fetches only open tasks, and waits five minutes", async () => {
     const { view, api } = await fixture();
@@ -974,13 +1310,13 @@ describe("return-to-app task freshness", () => {
       await view._refreshActiveTab();
       expect(
         fetch.mock.calls.map(([options]) => options.status).sort(),
-      ).toEqual(["cannot_do", "open"]);
+      ).toEqual(["open"]);
     } finally {
       fetch.mockRestore();
     }
   });
 
-  it("shows polite refresh text only after a delay and clears it after completion", async () => {
+  it("keeps background refresh silent even when requests are slow", async () => {
     const { view, api } = await fixture();
     const { refreshActiveTab } = await import(
       "../services/home-task-freshness.js"
@@ -1001,7 +1337,7 @@ describe("return-to-app task freshness", () => {
       await vi.advanceTimersByTimeAsync(299);
       expect(status.textContent).toBe("");
       await vi.advanceTimersByTimeAsync(1);
-      expect(status.textContent).toBe(t("home.checkingUpdates"));
+      expect(status.textContent).toBe("");
       resolve({ tasks: [] });
       await pending;
       expect(status.textContent).toBe("");
@@ -1055,7 +1391,7 @@ describe("return-to-app task freshness", () => {
     }
   });
 
-  it("recovers the active tab without claiming unfetched History data is loaded", async () => {
+  it("recovers both secondary tabs after all remaining statuses load", async () => {
     const { view, api } = await fixture();
     view._homeFilter = "in_progress";
     view._remainingStatus = "error";
@@ -1063,12 +1399,8 @@ describe("return-to-app task freshness", () => {
     try {
       await view._refreshActiveTab();
       expect(view._tabListStatus()).toBe("loaded");
-      expect(view._remainingStatus).toBe("error");
-      expect(view._taskListFreshness.has("cannot_do")).toBe(false);
-      view._homeFilter = "history";
-      expect(view._tabListStatus()).toBe("error");
-      await view._refreshActiveTab();
       expect(view._remainingStatus).toBe("loaded");
+      view._homeFilter = "history";
       expect(view._tabListStatus()).toBe("loaded");
     } finally {
       fetch.mockRestore();
@@ -1110,3 +1442,145 @@ describe("return-to-app task freshness", () => {
     }
   });
 });
+
+it("keeps a shared filing override on the returned original and repairs separated cards", async () => {
+  await import("./today-view.js");
+  const { setDuplicateUiSite } = await import("../services/feature-flags.js");
+  const { readTaskStatusOverrides, writeTaskStatusOverrides } = await import(
+    "../state/task-status-overrides.js"
+  );
+  const View = /** @type {any} */ (components.get("today-view"));
+  let stored = "{}";
+  const previousStorage = globalThis.localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: () => stored,
+    setItem: (_key, value) => {
+      stored = value;
+    },
+  });
+  setDuplicateUiSite({ featureFlags: { duplicateDetection: true } });
+  try {
+    const source = {
+      taskId: "repeat",
+      status: "open",
+      kind: "escalation",
+      createdAt: new Date().toISOString(),
+    };
+    const original = { ...source, taskId: "original", status: "in_progress" };
+    const view = new View();
+    view._homeModel = { tasks: [source, original] };
+    view._duplicateLinks = new Map();
+    view._expireRemainingLists = vi.fn();
+    view._refreshAfter311 = vi.fn();
+    view._run = vi.fn().mockResolvedValue({ task: original });
+    writeTaskStatusOverrides({
+      repeat: { status: "in_progress" },
+      unrelated: { status: "resolved" },
+    });
+    view._onAction({}, source, { getAttribute: () => "file311" });
+    await Promise.resolve();
+    expect(readTaskStatusOverrides()).toMatchObject({
+      original: { status: "in_progress" },
+      unrelated: { status: "resolved" },
+    });
+    expect(readTaskStatusOverrides().repeat).toBeUndefined();
+    expect(
+      view._homeModel.tasks.find((task) => task.taskId === "repeat").status,
+    ).toBe("open");
+
+    // A returning user may still have the override written by an older client.
+    writeTaskStatusOverrides({
+      ...readTaskStatusOverrides(),
+      repeat: { status: "in_progress" },
+    });
+    view._taskOverrides = readTaskStatusOverrides();
+    view._duplicateLinks.set("repeat", { state: "separated" });
+    const entry = view
+      ._homeTasks([source])
+      .find((entry) => entry.task.taskId === "repeat");
+    expect(entry.homeStatus).toBe("needs_action");
+    expect(readTaskStatusOverrides().repeat).toBeUndefined();
+    expect(readTaskStatusOverrides().original.status).toBe("in_progress");
+
+    // A subsequent independent filing must survive a lagging open-list read.
+    view._run.mockResolvedValue({ task: { ...source, status: "in_progress" } });
+    view._onAction({}, source, { getAttribute: () => "file311" });
+    await Promise.resolve();
+    const fresh = readTaskStatusOverrides().repeat;
+    expect(fresh.status).toBe("in_progress");
+    // Simulate a stale view snapshot, including one retained by another tab.
+    view._taskOverrides = { repeat: { status: "in_progress" } };
+    for (let render = 0; render < 2; render++) {
+      expect(view._homeTasks([source])[0].homeStatus).toBe("in_progress");
+      expect(readTaskStatusOverrides().repeat).toEqual(fresh);
+    }
+    const reloaded = new View();
+    reloaded._taskOverrides = readTaskStatusOverrides();
+    reloaded._duplicateLinks = new Map([["repeat", { state: "separated" }]]);
+    expect(reloaded._homeTasks([source])[0].homeStatus).toBe("in_progress");
+    expect(readTaskStatusOverrides().repeat).toEqual(fresh);
+  } finally {
+    setDuplicateUiSite(null);
+    vi.stubGlobal("localStorage", previousStorage);
+  }
+});
+
+it("does not turn bucket overrides or pending filing states into resolve permission", async () => {
+  await import("./today-view.js");
+  const View = /** @type {any} */ (components.get("today-view"));
+  const view = new View();
+  view._taskWith311CardStatus = (task) => task;
+  view._taskStatusMeta = () => "";
+  view._primaryCardAction = () => ({
+    kind: "file311",
+    label: t("today.action.retryFiling"),
+  });
+  for (const status of [
+    "open",
+    "completing",
+    "resolving",
+    "completed",
+    "in_progress",
+  ]) {
+    const { markup } = view._taskCardEntry(
+      {
+        task: { taskId: "task", status, kind: "escalation" },
+        homeStatus: "in_progress",
+        createdAt: new Date().toISOString(),
+      },
+      false,
+    );
+    expect(markup.includes('data-action="mark-resolved"')).toBe(
+      status === "in_progress",
+    );
+    if (status === "open") expect(markup).toContain('data-action="file311"');
+  }
+});
+
+it.each(["in_progress", "completed"])(
+  "keeps checklist result %s through stale post-animation refreshes",
+  async (status) => {
+    await import("./today-view.js");
+    const View = /** @type {any} */ (components.get("today-view"));
+    const view = new View();
+    const open = {
+      taskId: "a",
+      status: "open",
+      updatedAt: "2026-10-28T10:00:00Z",
+    };
+    const saved = { ...open, status, updatedAt: "2026-10-28T11:00:00Z" };
+    view._homeModel = { tasks: [open] };
+    view._duplicateLinks = new Map();
+    // A prior silent-filing response must not overwrite the checklist result.
+    view._confirmedTasks = new Map([["a", open]]);
+    view._applyTaskResult("a", saved);
+    expect(view._reconcileConfirmedTasks([open], true)).toEqual([saved]);
+    expect(view._reconcileConfirmedTasks([], true)).toEqual([saved]);
+    expect(
+      view._homeTasks(view._reconcileConfirmedTasks([open]))[0].homeStatus,
+    ).not.toBe("needs_action");
+    expect(view._confirmedTasks.has("a")).toBe(true);
+    expect(view._reconcileConfirmedTasks([saved], true)).toEqual([saved]);
+    expect(view._confirmedTasks.has("a")).toBe(false);
+  },
+);

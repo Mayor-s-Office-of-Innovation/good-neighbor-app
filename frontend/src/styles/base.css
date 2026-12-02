@@ -147,6 +147,63 @@ html[data-route-transition="pop"]::view-transition-new(root) {
   animation: none;
 }
 
+@keyframes route-rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes route-dismiss {
+  to {
+    transform: translateY(100%);
+  }
+}
+html[data-route-transition="rise"]::view-transition-old(root) {
+  animation: 220ms ease-out both route-fade-out;
+}
+html[data-route-transition="rise"]::view-transition-new(root) {
+  animation: 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both route-rise;
+}
+html[data-route-transition="dismiss"]::view-transition-old(root) {
+  z-index: 1;
+  animation: 200ms ease-in both route-dismiss;
+}
+html[data-route-transition="dismiss"]::view-transition-new(root) {
+  animation: none;
+}
+
+/* Fixed-frame sheets (care, complaints). The sheet frame — background,
+   26px corners, shadow — is painted by #view and belongs to the root
+   snapshot; the screen inside is its own group (sheet-content). Inner
+   navigation freezes the root (frame and backdrop stand still) and slides
+   only the content; rise/dismiss animate frame and content on the same
+   curve so they read as one sheet. */
+html[data-route-transition="sheet-push"]::view-transition-old(root),
+html[data-route-transition="sheet-push"]::view-transition-new(root),
+html[data-route-transition="sheet-pop"]::view-transition-old(root),
+html[data-route-transition="sheet-pop"]::view-transition-new(root) {
+  animation: none;
+}
+html[data-route-transition="sheet-push"]::view-transition-old(sheet-content) {
+  animation: 220ms ease-out both route-fade-out;
+}
+html[data-route-transition="sheet-push"]::view-transition-new(sheet-content) {
+  animation: 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both route-slide-in-right;
+}
+html[data-route-transition="sheet-pop"]::view-transition-old(sheet-content) {
+  z-index: 1;
+  animation: 200ms cubic-bezier(0.4, 0, 1, 1) both route-slide-out-right;
+}
+html[data-route-transition="sheet-pop"]::view-transition-new(sheet-content) {
+  animation: none;
+}
+html[data-route-transition="rise"]::view-transition-new(sheet-content) {
+  animation: 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both route-rise;
+}
+html[data-route-transition="dismiss"]::view-transition-old(sheet-content) {
+  z-index: 1;
+  animation: 200ms ease-in both route-dismiss;
+}
+
 /* Respect reduced-motion globally: kill non-essential transitions/animation.
    Policy and the list of sites this rule can't reach: docs/frontend-design-system.md
    "Motion". */
@@ -596,6 +653,25 @@ theme-toggle {
   margin: 0;
 }
 
+.btn-danger {
+  appearance: none;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--danger-button-bg);
+  color: var(--danger-button-text);
+  font: inherit;
+  font-weight: 700;
+  min-height: 46px;
+  height: auto;
+  padding: 0.7rem 2.3rem;
+  cursor: pointer;
+}
+
+.btn-danger:focus-visible {
+  outline: 2px solid var(--brand-blue);
+  outline-offset: 3px;
+}
+
 .btn-ink:focus-visible {
   outline: 2px solid var(--brand-blue);
   outline-offset: 3px;
@@ -641,6 +717,24 @@ button[data-loading] [data-loading-label] {
 .btn-outline:focus-visible {
   outline: 2px solid var(--brand-blue);
   outline-offset: 3px;
+}
+
+/* Yes / No pair (components/yes-no-choice.js). The picked answer is .btn-ink,
+   the other .btn-outline. Callers can override the layout (e.g. a 2-col grid). */
+.yes-no-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* Keep both states the same size so picking an answer doesn't nudge the
+   buttons: .btn-ink has no border and a 1.1 line-height, .btn-outline has a
+   1px border and inherits the page line-height. */
+.yes-no-choice .btn-ink {
+  border: 1px solid transparent;
+}
+.yes-no-choice .btn-outline {
+  line-height: 1.1;
 }
 
 /* Blue pill — the escalation action ("Filed 311 ticket"). Blue marks the city
@@ -880,4 +974,109 @@ connection-status {
     opacity: 0.75;
     transform: none;
   }
+}
+
+/* Capture actions shared by check, problem, care and ordinary task updates. */
+.capture-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  width: 100%;
+}
+.capture-controls .capture-controls__camera {
+  display: flex;
+  width: 100%;
+  min-height: 4rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9375rem;
+  border-radius: var(--wa-border-radius-l, 1rem);
+  font-size: 1.25rem;
+  font-weight: 500;
+  padding: 0.9375rem 1.25rem;
+}
+.capture-controls__secondary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0.625rem 0.6875rem;
+}
+.capture-controls__secondary .btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65625rem;
+  min-height: 2.75rem;
+  padding: 0.65625rem 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  border-color: var(--wa-color-neutral-border-loud, var(--c-line));
+}
+.capture-controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.capture-picker[hidden] {
+  display: none;
+}
+
+/* Shared circle close control and viewport-wide splash divider. */
+.btn-circle-close {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: none;
+  cursor: pointer;
+}
+.btn-circle-close wa-icon {
+  font-size: 1.25rem;
+}
+.btn-circle-close:focus-visible {
+  outline: 2px solid var(--brand-blue);
+  outline-offset: 3px;
+}
+.splash-rule {
+  width: 100vw;
+  max-width: none;
+  margin: 0 calc(50% - 50vw) 24px;
+  border: 0;
+  border-top: 1px solid var(--c-line);
+}
+
+/* Keep multiline editors scrollable within the area above the mobile keyboard. */
+html[data-keyboard-open] textarea,
+html[data-keyboard-open] wa-textarea::part(textarea) {
+  max-height: calc(var(--editable-viewport-height, 100svh) - 3rem);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Top-layer dialogs otherwise remain centered behind an overlay keyboard. */
+html[data-keyboard-open] dialog:focus-within {
+  top: calc(var(--editable-viewport-top, 0px) + 1rem);
+  bottom: auto;
+  margin-block: 0;
+  max-height: calc(var(--editable-viewport-height) - 2rem);
+  overflow-y: auto;
+}
+
+/* Short pages still need enough scroll range to lift their last field above
+   a keyboard that overlays, rather than resizes, the layout viewport. */
+html[data-keyboard-open] body {
+  height: auto;
+  min-height: 100%;
+  padding-bottom: max(0px, calc(100vh - var(--editable-viewport-height)));
 }

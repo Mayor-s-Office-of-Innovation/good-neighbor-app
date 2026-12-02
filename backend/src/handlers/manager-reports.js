@@ -1,3 +1,4 @@
+import { withResolutionProofForTasks } from "../task-updates/resolution-proof.js";
 /*
   Site manager reports — the read side of the Checks / Issues / Actions
   views. Manager-only, site-scoped by the token, and served straight from
@@ -23,6 +24,10 @@ import { getDynamoTableName } from "../config.js";
 import { jsonResponse } from "../http.js";
 import { deriveAccessLevel, deriveSiteId } from "../lib/principal.js";
 import {
+  checksOwedResolver,
+  readCompliancePeriods,
+} from "../lib/site-compliance.js";
+import {
   addDays,
   dayKeysBetween,
   isDayKey,
@@ -32,11 +37,7 @@ import {
   periodContaining,
   previousPeriod,
 } from "../lib/pacific-dates.js";
-import {
-  requirementFromCompliance,
-  requiredOnResolver,
-  summarizeCheckDays,
-} from "../domain/check-compliance.js";
+import { summarizeCheckDays } from "../domain/check-compliance.js";
 import { issueTypeKey } from "../domain/issue-type.js";
 import {
   GSI1_NAME,
@@ -62,9 +63,11 @@ const TASK_PROJECTION = [
   "userFriendlyLabel",
   "label",
   "latestUpdateLabel",
+  "latestUpdateId",
+  "proofAddedAt",
+  "canBeInProgress",
   "completionMethod",
   "inProgressActionKind",
-  "cannotDo",
   "agency",
   "primaryInProgressAgency",
   "buttons",
@@ -179,27 +182,16 @@ async function readSiteMeta(tableName, siteId) {
 
 /**
  * Every version of the site's compliance terms (`COMPLIANCE_TERMS#`), so
- * each reported day is judged by the cadence in force then. A site has a
- * handful of versions at most, so one page is enough.
+ * each reported day is judged by the cadence in force then. Every page is
+ * read so historical obligations are never truncated.
  * @param {string} tableName
  * @param {string} siteId
  * @returns {Promise<Array<import("../domain/check-compliance.js").ComplianceTermsVersion>>}
  */
 async function readComplianceTerms(tableName, siteId) {
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: {
-        ":pk": sitePk(siteId),
-        ":prefix": "COMPLIANCE_TERMS#",
-      },
-      ProjectionExpression:
-        "effectiveStart, expiresOnExclusive, requiredChecksPerDay, #status",
-      ExpressionAttributeNames: { "#status": "status" },
-    }),
+  return /** @type {Array<import("../domain/check-compliance.js").ComplianceTermsVersion>} */ (
+    await readCompliancePeriods(siteId, tableName)
   );
-  return /** @type {any[]} */ (result.Items ?? []);
 }
 
 /**
@@ -242,13 +234,11 @@ export const getChecksReport = async (event) => {
     queryTimeline({ tableName, partition, period: previous }),
     readComplianceTerms(tableName, siteId),
   ]);
-  const requirement = requirementFromCompliance(site.compliance);
-  // The projection describes today's terms (for the headline); each day is
-  // judged by the version that applied then. Recorded terms, even if the
-  // projection has since been nulled, mean the cadence is not assumed.
-  const hasTerms = terms.some((v) => v.status !== "cancelled");
-  if (hasTerms) requirement.assumed = false;
-  const resolveRequired = requiredOnResolver(requirement, terms);
+  const { requirement, owedOn: resolveRequired } = checksOwedResolver(
+    site,
+    terms,
+    today,
+  );
 
   const current = summarizeCheckDays({
     checks: currentChecks,
@@ -274,14 +264,19 @@ export const getChecksReport = async (event) => {
     requirement,
     days: current.days.map((day) => ({
       ...day,
-      checks: day.checkIds.map((checkId) => {
-        const header = checksById.get(checkId);
-        return {
-          checkId,
-          startedAt: header?.startedAt || header?.completedAt || "",
-          photoCount: Number(header?.photoCount) || 0,
-        };
-      }),
+      checkIds: day.checkIds.filter(
+        (id) => checksById.get(id)?.flowType !== "single-problem",
+      ),
+      checks: day.checkIds
+        .filter((id) => checksById.get(id)?.flowType !== "single-problem")
+        .map((checkId) => {
+          const header = checksById.get(checkId);
+          return {
+            checkId,
+            startedAt: header?.startedAt || header?.completedAt || "",
+            photoCount: Number(header?.photoCount) || 0,
+          };
+        }),
     })),
     totals: current.totals,
     previous: { ...previous, totals: prior.totals },
@@ -340,7 +335,7 @@ export const getTasksReport = async (event) => {
   return jsonResponse(200, {
     period,
     today,
-    tasks,
+    tasks: await withResolutionProofForTasks(tableName, siteId, tasks),
     asOf,
     previous: { ...previous, count: previousIssues.length, byType },
   });

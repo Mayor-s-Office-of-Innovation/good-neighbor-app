@@ -1,3 +1,5 @@
+import { connectionAvailable } from "../services/evidence-recovery.js";
+import { loadError } from "./load-error.js";
 import { duplicateCountLabel } from "./duplicate-issue.templates.js";
 /*
   Presentational templates for <today-view>, the home hub. Pure
@@ -31,6 +33,7 @@ import { analysisDialogs } from "./analysis-results.templates.js";
  *   showAnalysisDialogs: boolean,
  *   logoutError: string,
  *   logoutPending: boolean,
+ *   logoutUnsent?: { checks?: number, careLogs?: number },
  *   busy?: boolean,
  *   settingsDisabled?: boolean,
  * }} vm `busy` marks the results region aria-busy; `settingsDisabled`
@@ -45,6 +48,7 @@ export function homeShell({
   showAnalysisDialogs,
   logoutError,
   logoutPending,
+  logoutUnsent = {},
   busy = false,
   settingsDisabled = false,
 }) {
@@ -52,6 +56,7 @@ export function homeShell({
     <div class="home">
       <section class="home-region home-region--header">
         <div class="home-top-actions">
+          <site-switcher></site-switcher>
           ${settingsMenu({
             open: settingsMenuOpen,
             adminAccess,
@@ -80,8 +85,11 @@ export function homeShell({
       </section>
       ${showAnalysisDialogs ? analysisDialogs() : ""}
       <location-dialog></location-dialog>
-      ${attributionDialog()} ${languageDialog()}
-      ${logoutDialog({ error: logoutError, pending: logoutPending })}
+      ${logoutDialog({
+        error: logoutError,
+        pending: logoutPending,
+        unsent: logoutUnsent,
+      })}
     </div>
   `;
 }
@@ -168,59 +176,132 @@ export function settingsMenu({ open, adminAccess = false, disabled = false }) {
         id="home-settings"
         type="button"
         aria-label="${escapeAttr(t("today.settings.aria"))}"
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         aria-expanded="${open ? "true" : "false"}"
         ${disabled ? "disabled" : ""}
       >
         <span class="home-settings__icon" aria-hidden="true"></span>
       </button>
       ${open
-        ? html`<div
+        ? html`<dialog
             class="home-settings-menu"
-            role="menu"
-            aria-label="${escapeAttr(t("today.settings.aria"))}"
+            aria-labelledby="settings-title"
+            aria-describedby="settings-release-version"
           >
-            ${adminAccess
-              ? html`<button id="settings-access" type="button" role="menuitem">
-                    <wa-icon name="key" aria-hidden="true"></wa-icon>
-                    ${escapeHtml(t("access.title"))}</button
-                  ><button
-                    id="settings-site-admin"
-                    type="button"
-                    role="menuitem"
-                  >
-                    <wa-icon name="location-dot" aria-hidden="true"></wa-icon>
-                    ${escapeHtml(t("today.settings.siteAdmin"))}
-                  </button>
-                  <button id="settings-reports" type="button" role="menuitem">
-                    <wa-icon name="list-check" aria-hidden="true"></wa-icon>
-                    ${escapeHtml(t("today.settings.reports"))}
-                  </button>`
-              : ""}
-            <button id="settings-help" type="button" role="menuitem">
-              <wa-icon name="circle-question" aria-hidden="true"></wa-icon>
-              ${escapeHtml(t("support.title"))}
-            </button>
-            <button id="settings-feedback" type="button" role="menuitem">
-              <wa-icon name="comment" aria-hidden="true"></wa-icon>
-              ${escapeHtml(t("today.settings.feedback"))}
-            </button>
-            <button id="settings-language" type="button" role="menuitem">
-              <wa-icon name="language" aria-hidden="true"></wa-icon>
-              ${escapeHtml(t("today.settings.language"))}
-            </button>
-            <button id="settings-attributions" type="button" role="menuitem">
-              <wa-icon name="file-lines" aria-hidden="true"></wa-icon>
-              ${escapeHtml(t("today.settings.attributions"))}
-            </button>
-            <button id="settings-logout" type="button" role="menuitem">
-              <wa-icon
-                name="arrow-right-from-bracket"
-                aria-hidden="true"
-              ></wa-icon>
-              ${escapeHtml(t("today.settings.logout"))}
-            </button>
-          </div>`
+            <div class="home-settings-head">
+              <h2 id="settings-title">
+                ${escapeHtml(t("today.settings.title"))}
+              </h2>
+              <button
+                id="settings-close"
+                autofocus
+                type="button"
+                aria-label="${escapeAttr(t("common.close"))}"
+              >
+                <wa-icon name="xmark" aria-hidden="true"></wa-icon>
+              </button>
+            </div>
+            <div
+              class="home-settings-actions"
+              role="menu"
+              aria-label="${escapeAttr(t("today.settings.title"))}"
+              aria-describedby="settings-release-version"
+            >
+              ${adminAccess
+                ? html`<p class="home-settings-group" role="presentation">
+                      ${escapeHtml(t("today.settings.groupActivity"))}
+                    </p>
+                    <button id="settings-reports" type="button" role="menuitem">
+                      <wa-icon name="list-check" aria-hidden="true"></wa-icon>
+                      <span>${escapeHtml(t("today.settings.reports"))}</span>
+                      <wa-icon
+                        class="home-settings-chevron"
+                        name="chevron-right"
+                        aria-hidden="true"
+                      ></wa-icon>
+                    </button>
+                    <hr class="home-settings-divider" />
+                    <p class="home-settings-group" role="presentation">
+                      ${escapeHtml(t("today.settings.groupManagement"))}
+                    </p>
+                    <button id="settings-access" type="button" role="menuitem">
+                      <wa-icon name="key" aria-hidden="true"></wa-icon>
+                      <span>${escapeHtml(t("access.title"))}</span>
+                      <wa-icon
+                        class="home-settings-chevron"
+                        name="chevron-right"
+                        aria-hidden="true"
+                      ></wa-icon>
+                    </button>
+                    <button
+                      id="settings-site-admin"
+                      type="button"
+                      role="menuitem"
+                    >
+                      <wa-icon name="location-dot" aria-hidden="true"></wa-icon>
+                      <span>${escapeHtml(t("today.settings.siteAdmin"))}</span>
+                      <wa-icon
+                        class="home-settings-chevron"
+                        name="chevron-right"
+                        aria-hidden="true"
+                      ></wa-icon>
+                    </button>
+                    <hr class="home-settings-divider" />`
+                : ""}
+              <p class="home-settings-group" role="presentation">
+                ${escapeHtml(t("today.settings.groupHelp"))}
+              </p>
+              <button id="settings-help" type="button" role="menuitem">
+                <wa-icon name="circle-question" aria-hidden="true"></wa-icon>
+                <span>${escapeHtml(t("support.title"))}</span>
+                <wa-icon
+                  class="home-settings-chevron"
+                  name="chevron-right"
+                  aria-hidden="true"
+                ></wa-icon>
+              </button>
+              <button id="settings-feedback" type="button" role="menuitem">
+                <wa-icon name="comment" aria-hidden="true"></wa-icon>
+                <span>${escapeHtml(t("today.settings.feedback"))}</span>
+                <wa-icon
+                  class="home-settings-chevron"
+                  name="chevron-right"
+                  aria-hidden="true"
+                ></wa-icon>
+              </button>
+              <button id="settings-language" type="button" role="menuitem">
+                <wa-icon name="language" aria-hidden="true"></wa-icon>
+                <span>${escapeHtml(t("today.settings.language"))}</span>
+                <wa-icon
+                  class="home-settings-chevron"
+                  name="chevron-right"
+                  aria-hidden="true"
+                ></wa-icon>
+              </button>
+              <button id="settings-attributions" type="button" role="menuitem">
+                <wa-icon name="file-lines" aria-hidden="true"></wa-icon>
+                <span>${escapeHtml(t("today.settings.attributions"))}</span>
+                <wa-icon
+                  class="home-settings-chevron"
+                  name="chevron-right"
+                  aria-hidden="true"
+                ></wa-icon>
+              </button>
+              <hr class="home-settings-divider" />
+              <button id="settings-logout" type="button" role="menuitem">
+                <wa-icon
+                  name="arrow-right-from-bracket"
+                  aria-hidden="true"
+                ></wa-icon>
+                <span>${escapeHtml(t("today.settings.logout"))}</span>
+              </button>
+            </div>
+            <div class="home-settings-footer">
+              <p class="home-settings-version" id="settings-release-version">
+                ${escapeHtml(import.meta.env.VITE_RELEASE_VERSION || "dev")}
+              </p>
+            </div>
+          </dialog>`
         : ""}
     </div>
   `;
@@ -295,6 +376,14 @@ export function languageDialog() {
     aria-describedby="language-copy"
   >
     <form class="places-modal__card" method="dialog">
+      <button
+        class="btn-circle-close language-dialog__close"
+        type="submit"
+        value=""
+        aria-label="${escapeAttr(t("common.close"))}"
+      >
+        <wa-icon name="xmark" aria-hidden="true"></wa-icon>
+      </button>
       <div class="places-modal__copy">
         <h2 class="places-modal__title" id="language-title">
           ${escapeHtml(t("today.language.title"))}
@@ -320,23 +409,31 @@ export function languageDialog() {
           ).join("")}
         </ul>
       </div>
-      <div class="places-modal__actions">
-        <button class="btn-ink places-modal__primary" type="submit" value="">
-          ${escapeHtml(t("common.close"))}
-        </button>
-      </div>
     </form>
   </dialog>`;
 }
 
-/** @param {{ error: string, pending: boolean }} state */
-export function logoutDialog({ error, pending }) {
+/**
+ * Lines naming the work that logging out would delete before it uploads.
+ * @param {{ checks?: number, careLogs?: number }} unsent
+ * @returns {string[]}
+ */
+function unsentLines({ checks = 0, careLogs = 0 }) {
+  return [
+    checks ? t("today.logout.unsentChecks", { count: checks }) : "",
+    careLogs ? t("today.logout.unsentCareLogs", { count: careLogs }) : "",
+  ].filter(Boolean);
+}
+
+/** @param {{ error: string, pending: boolean, unsent?: { checks?: number, careLogs?: number } }} state */
+export function logoutDialog({ error, pending, unsent = {} }) {
+  const lines = unsentLines(unsent);
   return html`
     <dialog
       class="places-modal logout-dialog"
       id="logout-dialog"
       aria-labelledby="logout-title"
-      aria-describedby="logout-copy"
+      aria-describedby="logout-copy${lines.length ? " logout-unsent" : ""}"
     >
       <form class="places-modal__card" method="dialog">
         <div class="places-modal__copy">
@@ -344,8 +441,26 @@ export function logoutDialog({ error, pending }) {
             ${escapeHtml(t("today.logout.title"))}
           </h2>
           <p class="places-modal__text" id="logout-copy">
-            ${escapeHtml(t("today.logout.text"))}
+            ${escapeHtml(t("notice.signoutWarning"))}
           </p>
+          ${lines.length
+            ? html`<div class="logout-dialog__unsent" id="logout-unsent">
+                <p class="logout-dialog__unsent-title">
+                  ${escapeHtml(t("today.logout.unsentTitle"))}
+                </p>
+                ${lines
+                  .map(
+                    (line) =>
+                      html`<p class="logout-dialog__unsent-line">
+                        ${escapeHtml(line)}
+                      </p>`,
+                  )
+                  .join("")}
+                <p class="logout-dialog__unsent-line">
+                  ${escapeHtml(t("today.logout.unsentHint"))}
+                </p>
+              </div>`
+            : ""}
           ${error
             ? html`<p class="logout-dialog__error" role="alert">
                 ${escapeHtml(error)}
@@ -382,7 +497,6 @@ export function logoutDialog({ error, pending }) {
 export function heroBlock({ siteName, summary, checkLabel }) {
   return html`
     <div class="screen__sec home-lead">
-      <site-switcher></site-switcher>
       <div class="home-identity home-identity--with-summary">
         <h1 class="home-identity__site" tabindex="-1">
           ${escapeHtml(siteName)}
@@ -413,13 +527,13 @@ export function homeActions({ checkLabel }) {
           <wa-icon name="ellipsis" aria-hidden="true"></wa-icon>
         </button>
         <div class="home-action-menu" id="home-action-menu" role="menu" hidden>
-          <button type="button" role="menuitem" id="view-complaints">
-            <wa-icon name="bullhorn" aria-hidden="true"></wa-icon>
-            ${escapeHtml(t("today.actions.complaints"))}
-          </button>
           <button type="button" role="menuitem" id="report-problem">
             <wa-icon name="flag" aria-hidden="true"></wa-icon>
             ${escapeHtml(t("today.actions.report"))}
+          </button>
+          <button type="button" role="menuitem" id="view-complaints">
+            <wa-icon name="bullhorn" aria-hidden="true"></wa-icon>
+            ${escapeHtml(t("today.actions.complaints"))}
           </button>
           <button type="button" role="menuitem" id="view-care-work">
             <wa-icon name="broom" aria-hidden="true"></wa-icon>
@@ -468,7 +582,9 @@ export function summaryBlock({ outsideRadius, label }) {
  *   homeFilter: string,
  *   siteName: string,
  *   siteAddress: string,
+ *   finalizationPending?: boolean,
  *   pendingSessionId: string,
+ *   pendingFlowType?: string,
  *   hasPendingSession: boolean,
  *   recentCheckTime: string,
  *   recentItems: Array<object>,
@@ -477,19 +593,24 @@ export function summaryBlock({ outsideRadius, label }) {
  *   newTaskCount: number,
  *   counts?: {newCount:number,duplicateCount:number},
  *   tabCounts?: Record<string, number>,
- *   activeClearCheck: { submittedAt?: string, startedAt?: string } | null,
- *   hasPendingClearResult: boolean,
+ *   activeClearCheck: { submittedAt?: string, startedAt?: string, flowType?: string } | null,
+ *   pendingClearCheck?: { submittedAt?: string, startedAt?: string, flowType?: string } | null,
  *   showActiveClearTray?: boolean,
  *   historyGrouping?: string,
  *   remainingStatus?: "pending" | "loaded" | "error",
+ *   pendingGuidanceFailed?: boolean,
+ *   pendingGuidanceLoading?: boolean,
+ *   pullRefreshState?: string,
  *   historyGroups: Array<{ checkTime: string | Date, cards: string, title?: string, compact?: boolean, counts?: any }>,
  * }} vm
  */
 export function homeResults({
+  finalizationPending = false,
   homeFilter,
   siteName,
   siteAddress,
   pendingSessionId,
+  pendingFlowType = "perimeter",
   hasPendingSession,
   recentCheckTime,
   recentItems,
@@ -499,15 +620,19 @@ export function homeResults({
   counts = { newCount: newTaskCount, duplicateCount: 0 },
   tabCounts = {},
   activeClearCheck,
-  hasPendingClearResult,
+  pendingClearCheck = null,
   showActiveClearTray = false,
   historyGroups,
   historyGrouping = "resolved",
   remainingStatus = "loaded",
+  pendingGuidanceFailed = false,
+  pendingGuidanceLoading = false,
+  pullRefreshState = "idle",
 }) {
   const hasVisibleCards =
     recentItems.length ||
     newTaskCount ||
+    Boolean(pendingClearCheck) ||
     Boolean(showActiveClearTray && activeClearCheck) ||
     historyGroups.length;
   // The In-progress and History lists load after the first paint (the open
@@ -518,6 +643,7 @@ export function homeResults({
     homeFilter !== "todo" && remainingStatus !== "loaded";
   const trayOptions = {
     id: "home-analysis-results",
+    flowType: pendingFlowType,
     title: "",
     ariaLabel: t("today.newResults.aria"),
     tone: "new",
@@ -528,12 +654,39 @@ export function homeResults({
   };
   return html`
     <div class="home-results">
-      ${hasPendingClearResult
-        ? analysisResultsTray(recentItems, pendingSessionId, trayOptions)
+      ${finalizationPending && connectionAvailable()
+        ? `<p role="status">${escapeHtml(t("notice.finishingCheck"))}</p>`
+        : ""}
+      ${pendingClearCheck
+        ? clearCheckTray(pendingClearCheck, true)
         : showActiveClearTray && activeClearCheck
           ? clearCheckTray(activeClearCheck, true)
           : ""}
-      ${taskTabs({ activeId: homeFilter, counts: tabCounts })}
+      ${taskTabs({
+        activeId: homeFilter,
+        counts: tabCounts,
+        refreshState: pullRefreshState,
+      })}
+      ${homeFilter === "todo" &&
+      pendingGuidanceLoading &&
+      !hasVisibleCards &&
+      pullRefreshState === "idle"
+        ? pendingCards(1)
+        : ""}
+      ${homeFilter === "todo" &&
+      pendingGuidanceFailed &&
+      pullRefreshState === "idle"
+        ? html`<p class="home-results__empty" role="status">
+            ${escapeHtml(t("today.questions.error"))}
+            <button
+              id="retry-guidance"
+              class="btn-outline home-results__retry"
+              type="button"
+            >
+              ${escapeHtml(t("common.retry"))}
+            </button>
+          </p>`
+        : ""}
       ${homeFilter === "history"
         ? html`<div class="history-grouping">
             <wa-select
@@ -553,7 +706,7 @@ export function homeResults({
             >
           </div>`
         : ""}
-      ${recentItems.length && !hasPendingClearResult
+      ${recentItems.length
         ? analysisResultsTray(recentItems, pendingSessionId, trayOptions)
         : ""}
       ${newTaskCount && !recentItems.length
@@ -566,13 +719,18 @@ export function homeResults({
       ${historyGroups.length
         ? html`
             <div class="home-results__cards">
-              ${historyGroups.map((group) => historyTray(group)).join("")}
+              ${historyGroups
+                .map((group, index) => historyTray(group, index + 1))
+                .join("")}
             </div>
           `
         : ""}
       ${awaitingRemaining
         ? remainingStatus === "error"
-          ? html`<p class="home-results__empty" role="status">
+          ? html`<p
+              class="app-error app-error--panel app-error--neutral"
+              role="alert"
+            >
               ${escapeHtml(t("today.remaining.error"))}
               <button
                 id="retry-remaining"
@@ -584,9 +742,12 @@ export function homeResults({
             </p>`
           : pendingCards(1)
         : !hasVisibleCards
-          ? homeFilter === "todo" && !hasPendingSession
-            ? homeAllDonePanel()
-            : emptyResults({ homeFilter })
+          ? homeFilter === "todo" &&
+            (pendingGuidanceFailed || pendingGuidanceLoading)
+            ? ""
+            : homeFilter === "todo" && !hasPendingSession
+              ? homeAllDonePanel()
+              : emptyResults({ homeFilter })
           : ""}
     </div>
   `;
@@ -614,14 +775,15 @@ export function newTaskTray({
 }
 
 /**
- * @param {{ submittedAt?: string, startedAt?: string }} check
+ * @param {{ submittedAt?: string, startedAt?: string, flowType?: string }} check
  * @param {boolean} [recent]
  */
 export function clearCheckTray(check, recent = false) {
   const checkTime = check.submittedAt || check.startedAt || "";
-  const title = recent
-    ? recentCheckTitle(checkTime)
-    : historicalCheckTitle(checkTime);
+  const title =
+    recent || check.flowType === "single-problem"
+      ? recentCheckTitle(checkTime, check.flowType)
+      : historicalCheckTitle(checkTime);
   return html`
     <section
       class="analysis-tray ${recent
@@ -631,35 +793,34 @@ export function clearCheckTray(check, recent = false) {
     >
       <div class="analysis-tray__cards">
         <h2 class="analysis-tray__check-title">${escapeHtml(title)}</h2>
-        ${clearCheckCard()}
+        ${clearCheckCard(check.flowType)}
       </div>
     </section>
   `;
 }
 
 /**
- * One past check's tray: its task cards, or the clear-check card when the
- * check found nothing.
+ * A check or compact History group's tray. Its position distinguishes regions
+ * whose visible titles coincide (same day/minute, translated types, no date).
  * @param {{ checkTime: string | Date, cards: string, title?: string, compact?: boolean, counts?: any }} group
+ * @param {number} groupNumber one-based position in the displayed group list
  */
-export function historyTray({
-  checkTime,
-  cards,
-  title = "",
-  compact = false,
-  counts = null,
-}) {
+export function historyTray(
+  { checkTime, cards, title = "", compact = false, counts = null },
+  groupNumber,
+) {
+  const heading = title || historicalCheckTitle(checkTime);
   return html`
     <section
       class="analysis-tray analysis-tray--history ${compact
         ? "analysis-tray--compact"
         : ""}"
-      aria-label="${escapeAttr(title || historicalCheckTitle(checkTime))}"
+      aria-label="${escapeAttr(
+        t("today.resultsGroup.aria", { number: groupNumber, title: heading }),
+      )}"
     >
       <div class="analysis-tray__cards">
-        <h2 class="analysis-tray__check-title">
-          ${escapeHtml(title || historicalCheckTitle(checkTime))}
-        </h2>
+        <h2 class="analysis-tray__check-title">${escapeHtml(heading)}</h2>
         ${counts ? duplicateCountLabel(counts) : ""}
         ${compact
           ? html`<div class="history-card-list">${cards}</div>`
@@ -669,8 +830,13 @@ export function historyTray({
   `;
 }
 
-/** @param {{ activeId: string, tabs?: Array<{ id: string, labelKey: string }>, counts?: Record<string, number> }} vm */
-export function taskTabs({ activeId, tabs = HOME_TABS, counts = {} }) {
+/** @param {{ activeId: string, tabs?: Array<{ id: string, labelKey: string }>, counts?: Record<string, number>, refreshState?: string }} vm */
+export function taskTabs({
+  activeId,
+  tabs = HOME_TABS,
+  counts = {},
+  refreshState = "idle",
+}) {
   return html`
     <div
       class="home-tabs"
@@ -698,7 +864,19 @@ export function taskTabs({ activeId, tabs = HOME_TABS, counts = {} }) {
         )
         .join("")}
     </div>
-    <span data-task-refresh-status role="status"></span>
+    <div class="home-refresh">
+      <div class="home-pull-indicator" aria-hidden="true">
+        <wa-icon class="home-pull-arrow" name="rotate"></wa-icon>
+        <wa-spinner class="home-pull-spinner"></wa-spinner>
+      </div>
+      <span class="home-pull-label" data-task-refresh-status role="status"
+        >${refreshState === "refreshing"
+          ? escapeHtml(t("home.refreshing"))
+          : refreshState === "failed"
+            ? escapeHtml(t("home.refreshFailed"))
+            : ""}</span
+      >
+    </div>
   `;
 }
 
@@ -799,17 +977,7 @@ export function errorView({ identity }) {
               ${escapeHtml(identity.site)}
             </h1>
           </div>
-          <div class="lastlog">
-            <p class="lastlog__eyebrow">
-              ${escapeHtml(t("today.error.title"))}
-            </p>
-            <p class="lastlog__summary">${escapeHtml(t("today.error.text"))}</p>
-          </div>
-          <div class="home-actions">
-            <button id="retry" class="btn-ink" type="button">
-              ${escapeHtml(t("common.retry"))}
-            </button>
-          </div>
+          ${loadError(t("today.error.title"), { retryId: "retry" })}
         </div>
       </div>
     </div>

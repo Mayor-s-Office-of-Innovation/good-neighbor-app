@@ -7,6 +7,7 @@
 # cannot drift apart.
 locals {
   sf311_lambda_environment = {
+    SF311_QUEUE_URL                   = aws_sqs_queue.sf311.url
     SF311_MEDIA_BASE_URL              = "https://${var.sf311_media_domain_name}"
     GNP_311_SUBMISSION_ENABLED        = tostring(var.enable_311_submission)
     GNP_311_ASYNC_FILING              = tostring(var.enable_311_async_filing)
@@ -86,6 +87,12 @@ data "archive_file" "analytics_query" {
   type        = "zip"
   source_dir  = "${path.module}/../../../backend/dist/analytics-query"
   output_path = "${path.module}/dist/analytics-query.zip"
+}
+
+data "archive_file" "analytics_projection" {
+  type        = "zip"
+  source_dir  = "${path.module}/../../../backend/dist/analytics-projection"
+  output_path = "${path.module}/dist/analytics-projection.zip"
 }
 
 resource "aws_cloudwatch_log_group" "api" {
@@ -181,18 +188,22 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = merge({
-      DUPLICATE_DETECTION_ENABLED = tostring(var.enable_duplicate_detection)
-      DYNAMO_TABLE                = aws_dynamodb_table.app.name
-      COGNITO_USER_POOL_ID        = aws_cognito_user_pool.users.id
-      SQS_QUEUE_URL               = aws_sqs_queue.submissions.url
-      ANALYSIS_QUEUE_URL          = aws_sqs_queue.analysis.url
-      S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket
-      S3_COMPLAINT_BUCKET         = aws_s3_bucket.complaints.bucket
-      S3_COMPLIANCE_LETTER_BUCKET = aws_s3_bucket.compliance_letters.bucket
-      DEMO_SITE_ID                = "demo-site"
-      BEDROCK_MODEL_ID            = var.bedrock_model_id
-      ANALYZER_BASE_URL           = var.analyzer_base_url
-      ANALYZER_API_KEY_SECRET_ARN = aws_secretsmanager_secret.analyzer_api_key.arn
+      SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN = aws_secretsmanager_secret.support_origin.arn
+      DUPLICATE_DETECTION_ENABLED        = tostring(var.enable_duplicate_detection)
+      DYNAMO_TABLE                       = aws_dynamodb_table.app.name
+      COGNITO_USER_POOL_ID               = aws_cognito_user_pool.users.id
+      SQS_QUEUE_URL                      = aws_sqs_queue.submissions.url
+      ANALYSIS_QUEUE_URL                 = aws_sqs_queue.analysis.url
+      S3_UPLOAD_BUCKET                   = aws_s3_bucket.uploads.bucket
+      S3_COMPLAINT_BUCKET                = aws_s3_bucket.complaints.bucket
+      S3_COMPLIANCE_LETTER_BUCKET        = aws_s3_bucket.compliance_letters.bucket
+      DEMO_SITE_ID                       = "demo-site"
+      BEDROCK_MODEL_ID                   = var.bedrock_model_id
+      ANALYZER_BASE_URL                  = var.analyzer_base_url
+      ANALYZER_API_KEY_SECRET_ARN        = aws_secretsmanager_secret.analyzer_api_key.arn
+      # Not secret. A rotated origin token gets a new version id, which changes
+      # this function's configuration so fresh instances read the new token.
+      SHORT_CODE_ORIGIN_TOKEN_VERSION = aws_secretsmanager_secret_version.support_origin.version_id
       # Device token minting (Option 4 device auth — docs/adr/0010): the api
       # Lambda mints session tokens for the registration/refresh routes.
       DEVICE_TOKEN_SECRET_SECRET_ARN  = aws_secretsmanager_secret.device_token_key.arn
@@ -201,19 +212,28 @@ resource "aws_lambda_function" "api" {
       PROVIDER_APP_URL                = var.provider_app_url
       # Business metrics (lib/metrics.js, EMF): CheckStarted / CheckCompleted.
       METRICS_NAMESPACE = local.metrics_namespace
-    }, local.sf311_lambda_environment, local.email_lambda_environment)
+    }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment)
   }
 
-  depends_on = [aws_cloudwatch_log_group.api]
-  tags       = var.tags
+  # The source limiter trusts the viewer header only after the edge has
+  # overwritten it. Wait for propagation before updating API code/configuration,
+  # so old edge requests cannot enter a shared missing-identity bucket.
+  depends_on = [
+    aws_cloudwatch_log_group.api,
+    aws_cloudfront_distribution.frontend,
+  ]
+  tags = var.tags
 }
 
-# Best-effort public intakes: client errors, client analytics events, user
-# feedback (backend/src/lambda/intake.js). Split from the api function so the
-# PostHog forward each handler awaits before answering 204 can never hold the
-# api function's executions during a PostHog slowdown — the only aggregate
-# bound on this anonymous traffic is the reservation below (the per-IP WAF
-# rate rules cannot cap many IPs). Throttled beacons fail silently client-side.
+# Best-effort public intake: user feedback (backend/src/lambda/intake.js).
+# Split from the api function so the PostHog forward the handler awaits
+# before answering 204 can never hold the api function's executions during a
+# PostHog slowdown — the only aggregate bound on this anonymous traffic is the
+# reservation below (the per-IP WAF rate rules cannot cap many IPs). Throttled
+# beacons fail silently client-side. Client analytics events and client error
+# reports no longer come here: the gateway writes them to SQS
+# (client-events.tf); their handlers stay in the bundle as the local-dev path
+# and a fallback.
 resource "aws_cloudwatch_log_group" "intake" {
   name              = "/aws/lambda/${local.name_prefix}-intake"
   retention_in_days = 365
@@ -236,8 +256,10 @@ resource "aws_lambda_function" "intake" {
   # the function never needs the gateway's full 29 s.
   timeout     = 10
   kms_key_arn = aws_kms_key.app.arn
-  # Initial headroom for telemetry bursts from 100 concurrent perimeter checks;
-  # validate this sizing with distributed load tests and throttle metrics.
+  # Sizing note (2026-11-01 load test): analytics events used to come through
+  # here one beacon each, and 4 concurrent users produced ~100 concurrent
+  # invocations held on PostHog round trips. Events and error reports now go
+  # to SQS (client-events.tf); only feedback remains, so 50 is ample headroom.
   # Keep a ceiling so anonymous traffic or slow PostHog calls cannot consume
   # the rest of the account's concurrency.
   reserved_concurrent_executions = 50
@@ -353,7 +375,7 @@ resource "aws_lambda_function" "worker" {
     }, local.sf311_lambda_environment, local.email_lambda_environment)
   }
 
-  depends_on = [aws_cloudwatch_log_group.worker]
+  depends_on = [aws_cloudwatch_log_group.worker, aws_iam_role_policy.worker]
   tags       = var.tags
 }
 

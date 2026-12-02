@@ -139,6 +139,12 @@ export const createManagerGrant = (event) =>
       return jsonResponse(400, { error: "invalid_delivery_mode" });
     }
     const deliveryMode = body.deliveryMode === "code" ? "code" : "link";
+    const deliveryChannel = body.deliveryChannel ?? "email";
+    if (
+      (deliveryChannel !== "email" && deliveryChannel !== "screen") ||
+      (deliveryChannel === "screen" && deliveryMode !== "code")
+    )
+      return jsonResponse(400, { error: "invalid_delivery_channel" });
     const token =
       deliveryMode === "code"
         ? await generateEnrollmentCode()
@@ -166,12 +172,16 @@ export const createManagerGrant = (event) =>
       entityType: "ENROLLMENT_GRANT",
       grantId,
       membershipId,
+      membershipGeneration: Number(membership.generation ?? 0),
+      siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
       siteId,
       accessLevel: "manager",
       tokenHash,
       deliveryMode,
+      deliveryChannel,
       status: "pending",
-      deliveryStatus: "queued",
+      deliveryStatus: deliveryChannel === "screen" ? "issued" : "queued",
+      ...(deliveryChannel === "screen" ? { deliveryProvider: "screen" } : {}),
       issuedTo: recipientEmail,
       issuedBy: actor,
       createdAt: nowIso,
@@ -250,10 +260,14 @@ export const createManagerGrant = (event) =>
             Key: { pk: replaced.pk, sk: replaced.sk },
             UpdateExpression:
               "SET #status = :replaced, replacedAt = :now, replacedByGrantId = :grantId",
-            ConditionExpression: "#status = :pending",
+            // Revocation may cancel the grant before its current pointer is
+            // cleared. Replace that stale grant atomically with the pointer;
+            // redeemed/replaced grants still fail, as does a newer pointer.
+            ConditionExpression: "#status = :pending OR #status = :cancelled",
             ExpressionAttributeNames: { "#status": "status" },
             ExpressionAttributeValues: {
               ":pending": "pending",
+              ":cancelled": "cancelled",
               ":replaced": "replaced",
               ":now": nowIso,
               ":grantId": grantId,
@@ -285,6 +299,13 @@ export const createManagerGrant = (event) =>
         return jsonResponse(409, { error: "manager_grant_conflict" });
       }
       throw error;
+    }
+
+    if (deliveryChannel === "screen") {
+      return jsonResponse(201, {
+        grant: publicGrant(grant, nowIso),
+        enrollmentCode: token,
+      });
     }
 
     let deliveryStatus = "accepted";
@@ -428,6 +449,7 @@ function publicGrant(item, now) {
       : item.status;
   return {
     deliveryMode: item.deliveryMode ?? "link",
+    deliveryChannel: item.deliveryChannel ?? "email",
     grantId: item.grantId,
     membershipId: item.membershipId,
     siteId: item.siteId,

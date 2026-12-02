@@ -1,3 +1,6 @@
+import { containMenus } from "../lib/menu-viewport.js";
+import { showInlineError } from "./error-notice.js";
+import { t } from "../i18n/i18n.js";
 /*
   site-switcher — the provider name button at the top of the home hub that
   opens a menu of the provider's sites.
@@ -30,11 +33,14 @@ class SiteSwitcher extends HTMLElement {
   }
 
   connectedCallback() {
+    this._stopMenuContainment ??= containMenus(this, () => this.close());
     this.render();
     document.addEventListener("click", this._onDocumentClick);
   }
 
   disconnectedCallback() {
+    this._stopMenuContainment?.();
+    this._stopMenuContainment = null;
     document.removeEventListener("click", this._onDocumentClick);
   }
 
@@ -60,6 +66,18 @@ class SiteSwitcher extends HTMLElement {
     if (!this._open) return;
     this._open = false;
     this.render();
+  }
+
+  showSwitchError(siteName, retry) {
+    this._open = true;
+    this.render();
+    showInlineError(t("notice.switchFailed", { site: siteName }), {
+      target: this.querySelector("#site-switcher-list"),
+      warning: true,
+      key: "switch",
+      retry,
+    });
+    this._stopMenuContainment?.update();
   }
 
   render() {
@@ -91,6 +109,7 @@ class SiteSwitcher extends HTMLElement {
         );
       });
     });
+    this._stopMenuContainment?.update();
     this.querySelector("#site-catalog-retry")?.addEventListener("click", () => {
       this.dispatchEvent(new CustomEvent("retrysites", { bubbles: true }));
     });

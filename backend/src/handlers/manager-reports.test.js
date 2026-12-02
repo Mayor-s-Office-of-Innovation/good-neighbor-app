@@ -91,7 +91,16 @@ describe("getChecksReport", () => {
         });
       }
       if (cmd.input.ExpressionAttributeValues[":prefix"]) {
-        return Promise.resolve({ Items: [] }); // no versioned terms
+        return Promise.resolve({
+          Items: [
+            {
+              termsVersionId: "current",
+              effectiveStart: "2026-07-01",
+              requiredChecksPerDay: 3,
+              status: "active",
+            },
+          ],
+        });
       }
       const from = cmd.input.ExpressionAttributeValues[":from"];
       if (from.startsWith("2026-09-27")) {
@@ -163,6 +172,10 @@ describe("getChecksReport", () => {
         ["2026-10-03", "upcoming"],
       ],
     );
+    expect(body.days[3].checkIds).not.toContain("g");
+    expect(
+      body.days[3].checks.map((/** @type {any} */ check) => check.checkId),
+    ).not.toContain("g");
     expect(body.days[3]).toMatchObject({
       completed: 1,
       reports: 1,
@@ -229,13 +242,13 @@ describe("getChecksReport", () => {
       endExclusive: "2026-10-01",
     });
     expect(body.days).toHaveLength(30);
-    // No cadence on the site: the city-wide 3 a day stands in, flagged.
+    // No canonical period means no requirement; do not invent a default duty.
     expect(body.requirement).toMatchObject({
-      requiredPerDay: 3,
-      assumed: true,
+      requiredPerDay: 0,
+      assumed: false,
     });
-    expect(body.days[0].required).toBe(3);
-    expect(body.totals.possible).toBe(30 * 3);
+    expect(body.days[0].required).toBe(0);
+    expect(body.totals.possible).toBe(0);
     // Current month needed two pages, previous month one, plus the terms
     // read. Both periods query concurrently, so only the cursor page's
     // position is stable.
@@ -550,3 +563,60 @@ function header(checkId, startedAt, issueCount = 0, flowType = "perimeter") {
     gsi1sk: startedAt,
   };
 }
+
+it("includes saved and legacy proof state in report cards", async () => {
+  const rows = [
+    {
+      taskId: "saved",
+      status: "completed",
+      canBeInProgress: false,
+      proofAddedAt: "2026-09-20",
+    },
+    {
+      taskId: "legacy",
+      status: "completed",
+      canBeInProgress: false,
+      latestUpdateId: "done",
+    },
+    { taskId: "pending", status: "completed", canBeInProgress: false },
+  ];
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand) {
+      if (command.input.Key?.sk === "legacy-update")
+        return {
+          Item: {
+            type: "task_completed",
+            notes: ["Cleaned"],
+            occurredAt: "2026-09-19",
+          },
+        };
+      return { Item: { updateSk: "legacy-update" } };
+    }
+    const projection = command.input.ProjectionExpression || "";
+    if (!projection.includes("#latestUpdateId")) return { Items: [] };
+    for (const field of ["proofAddedAt", "canBeInProgress", "latestUpdateId"])
+      expect(projection).toContain(`#${field}`);
+    // DynamoDB applies the projection, so returning only its selected fields
+    // makes this test catch accidentally omitted proof metadata.
+    const included = new Set(
+      Object.values(command.input.ExpressionAttributeNames),
+    );
+    return {
+      Items: rows.map((row) =>
+        Object.fromEntries(
+          Object.entries(row).filter(([key]) => included.has(key)),
+        ),
+      ),
+    };
+  });
+  const response = await call(
+    getTasksReport,
+    event({ query: { period: "month", start: "2026-09-01" } }),
+  );
+  expect(response.statusCode).toBe(200);
+  expect(JSON.parse(response.body).tasks).toEqual([
+    rows[0],
+    { ...rows[1], proofAddedAt: "2026-09-19" },
+    { ...rows[2], proofAddedAt: null },
+  ]);
+});

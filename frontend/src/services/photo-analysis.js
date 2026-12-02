@@ -1,7 +1,24 @@
+import { needsRegistrationRepair } from "../domain/check-completion.js";
+import {
+  connectionAvailable,
+  removingEvidence,
+  canManuallyRetry,
+  failedRecovery,
+  withUploadSlot,
+} from "./evidence-recovery.js";
+// @ts-nocheck -- matches the surrounding frontend migration baseline.
+import {
+  getSite,
+  deleteCapturePhoto,
+  releaseCaptureOriginal,
+  getCaptureMedia,
+  saveDraft,
+  saveFinishedCheck,
+} from "../db.js";
+import { observePhotoStage, photoAttemptId } from "./photo-telemetry.js";
 import { pollCheck } from "./check-polling.js";
 import { watchDuplicateIssues } from "./duplicate-issues.js";
 import { projectDuplicateTasks } from "../domain/duplicate-issues.js";
-// @ts-nocheck -- matches the surrounding frontend migration baseline.
 /*
   photo-analysis — incremental evidence pipeline for perimeter checks.
 
@@ -21,14 +38,17 @@ import {
   submitConditionAnswers,
   uploadArtifact,
   registerTextArtifact,
+  updateArtifactLocation,
   ApiError,
   contentTypeFromDataUrl,
   dataUrlToBlob,
   LEG,
 } from "./api.js";
-import { getCaptureDeviceLocation } from "./device-location.js";
+import { readCaptureDeviceLocation } from "./device-location.js";
 import {
   addItem,
+  findCheckForItem,
+  getCheck as getHeldCheck,
   getCurrentCheck,
   removeItem,
   updateItem,
@@ -53,6 +73,27 @@ function sessionItem(check, itemId) {
 }
 
 /**
+ * The in-memory check holding an item: the one on screen, else a finished
+ * check still uploading in the background (services/check-submissions.js).
+ * @param {string} itemId
+ */
+function checkWithItem(itemId) {
+  const current = getCurrentCheck();
+  if (sessionItem(current, itemId)) return current;
+  return findCheckForItem(itemId);
+}
+
+/** @param {string} itemId */
+function itemById(itemId) {
+  return sessionItem(checkWithItem(itemId), itemId);
+}
+
+/** Is this check still held (on screen or finished), so its results still apply? */
+function isHeld(check) {
+  return getCurrentCheck()?.id === check.id || Boolean(getHeldCheck(check.id));
+}
+
+/**
  * One human-readable progress stage the card shows as it happens:
  *   uploaded — media bytes reached S3 (or text registered)
  *   sent     — the artifact is registered and the analyzer is working on it
@@ -62,21 +103,31 @@ function sessionItem(check, itemId) {
  * @typedef {{ uploaded?: string, sent?: string, waiting?: string }} AnalysisStages
  */
 
+async function confirmLocalSave(check) {
+  if (!check || !isHeld(check)) return false;
+  try {
+    if (check?.status === "in-progress") await saveDraft(check);
+    else await saveFinishedCheck(check);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const active = new Set();
 const duplicateWatches = new Map();
 function checkDuplicates(itemId, tasks, analysisId) {
   if (typeof document === "undefined") return;
   duplicateWatches.get(itemId)?.();
   for (const [id, cancel] of duplicateWatches)
-    if (!sessionItem(getCurrentCheck(), id)) {
+    if (!itemById(id)) {
       cancel();
       duplicateWatches.delete(id);
     }
-  const assessmentId = sessionItem(getCurrentCheck(), itemId)?.analysis
-    ?.assessment?.assessmentId;
+  const assessmentId = itemById(itemId)?.analysis?.assessment?.assessmentId;
   let pendingLinks = null;
   const publish = () => {
-    const current = sessionItem(getCurrentCheck(), itemId);
+    const current = itemById(itemId);
     if (
       !current ||
       current.analysis?.sourceAnalysis?.analysisId !== analysisId ||
@@ -130,33 +181,6 @@ function slugify(value) {
 }
 
 /**
- * Reduce a pipeline failure to what the card should say: which step broke, what
- * had already succeeded, and how long we waited before giving up.
- * @param {unknown} err
- * @returns {{ leg: "start" | "upload" | "analyze" | "evaluate" | string, uploaded: boolean, enqueued: boolean, waitedMs?: number }}
- */
-function describeFailure(err) {
-  const body = /** @type {any} */ (err)?.body ?? {};
-  // The analyzer poll timed out: upload + enqueue both succeeded, and the
-  // deadline tells the user exactly how long we waited.
-  if (body?.code === "analyses_pending") {
-    return {
-      leg: "analyze",
-      uploaded: true,
-      enqueued: true,
-      waitedMs: POLL_TIMEOUT_MS,
-    };
-  }
-  const leg = /** @type {any} */ (err)?.leg;
-  // Analyzer/guidance legs imply upload + enqueue already succeeded.
-  if (leg === "analyze" || leg === "evaluate") {
-    return { leg, uploaded: true, enqueued: true };
-  }
-  if (leg) return { leg, uploaded: false, enqueued: false };
-  return { leg: "start", uploaded: false, enqueued: false };
-}
-
-/**
  * Stamp `err.leg` (first leg wins — a nested call's more specific tag keeps
  * its own) so failure records name the step that broke. Same convention as
  * services/submit-check.js `withLeg`.
@@ -176,16 +200,76 @@ async function withLeg(leg, work) {
   }
 }
 
+/** Reconcile terminal local cards using reads only; never enqueue a new generation. */
+export async function reconcileFailedEvidence(check) {
+  const candidates = (check.items || []).filter(
+    (item) =>
+      !item.deletionPending &&
+      item.analysis?.status === "failed" &&
+      item.analysis?.failure?.leg === "analyze" &&
+      item.analysis?.artifactId &&
+      !active.has(item.id),
+  );
+  if (!candidates.length || !connectionAvailable()) return;
+  const detail = await getCheck(check.id, { originSiteId: check.siteId });
+  if (!isHeld(check) || (await getSite())?.siteId !== check.siteId) return;
+  for (const item of candidates) {
+    if (active.has(item.id) || item.analysis?.status !== "failed") continue;
+    const artifact = (detail.artifacts || []).find(
+      (entry) => entry.artifactId === item.analysis.artifactId,
+    );
+    const analysis = (detail.analyses || []).find(
+      (entry) =>
+        entry.artifactId === item.analysis.artifactId &&
+        entry.status === "analyzed" &&
+        (!artifact?.analysisGeneration ||
+          entry.analysisGeneration === artifact.analysisGeneration),
+    );
+    if (!analysis) {
+      const failed = (detail.analyses || []).find(
+        (entry) =>
+          entry.artifactId === item.analysis.artifactId &&
+          entry.status === "failed" &&
+          (!artifact?.analysisGeneration ||
+            entry.analysisGeneration === artifact.analysisGeneration),
+      );
+      if (
+        failed?.error?.code &&
+        failed.error.code !== item.analysis.failure?.code
+      )
+        updateItemAnalysis(item.id, {
+          failure: { ...item.analysis.failure, code: failed.error.code },
+        });
+      continue;
+    }
+    updateItemAnalysis(item.id, {
+      sourceAnalysis: analysis,
+      serverGeneration: undefined,
+      restartRequestId: undefined,
+      recovery: { stage: "evaluate", state: "scheduled", attempts: 0 },
+    });
+    analyzeEvidenceItem(item.id);
+  }
+}
+
 async function ensureRemoteCheck(check) {
   if (check.remoteStarted) return;
-  await createCheck(check.id, { flowType: check.flowType });
+  await createCheck(
+    check.id,
+    { flowType: check.flowType },
+    { originSiteId: check.siteId },
+  );
   check.remoteStarted = true;
 }
 
 async function waitForArtifactAnalysis(
   checkId,
   artifactId,
-  { timeoutMs = POLL_TIMEOUT_MS, intervalMs = POLL_INTERVAL_MS } = {},
+  {
+    timeoutMs = POLL_TIMEOUT_MS,
+    intervalMs = POLL_INTERVAL_MS,
+    originSiteId = undefined,
+  } = {},
 ) {
   const deadline = Date.now() + timeoutMs;
   return pollCheck(
@@ -195,7 +279,15 @@ async function waitForArtifactAnalysis(
       const analysis = (last.analyses || []).find(
         (item) => item.artifactId === artifactId,
       );
-      if (analysis) return analysis;
+      const artifact = (last.artifacts || []).find(
+        (candidate) => candidate.artifactId === artifactId,
+      );
+      if (
+        analysis &&
+        (!artifact?.analysisGeneration ||
+          analysis.analysisGeneration === artifact.analysisGeneration)
+      )
+        return analysis;
       if (Date.now() >= deadline) {
         throw new ApiError(`Analysis still processing for ${artifactId}`, {
           body: { code: "analyses_pending", artifactId },
@@ -203,7 +295,7 @@ async function waitForArtifactAnalysis(
       }
       return undefined;
     },
-    { intervalMs },
+    { intervalMs, originSiteId },
   );
 }
 
@@ -278,9 +370,101 @@ function hasCoordinates(value) {
   );
 }
 
-async function guidanceFromAnalysis(checkId, artifactId, analysis) {
+// A location that arrived after upload still belongs on the photo's tasks.
+function withLocation(analysis, location) {
+  return hasCoordinates(analysis) || !hasCoordinates(location)
+    ? analysis
+    : {
+        ...analysis,
+        latitude: location.latitude,
+        longitude: location.longitude,
+      };
+}
+
+// An expired session, rejected token, timeout or throttling can pass later.
+const RETRIED_LOCATION_STATUSES = new Set([401, 403, 408, 429]);
+// A server that keeps failing gets this long; time offline doesn't count.
+const LOCATION_RETRY_MS = 10 * 60_000;
+/** @type {Set<string>} */
+const locationSendsInFlight = new Set();
+
+/**
+ * @param {string | null} itemId
+ * @param {string} checkId
+ * @param {string} artifactId
+ * @param {{ latitude: number, longitude: number, accuracyMeters?: number }} location
+ * @returns {Promise<boolean>} false while a retry is still due
+ */
+async function sendLocation(itemId, checkId, artifactId, location) {
+  // A GPS fix arriving during a recovery retry would send twice.
+  if (locationSendsInFlight.has(artifactId)) return false;
+  locationSendsInFlight.add(artifactId);
+  let settled = true;
+  try {
+    await updateArtifactLocation(checkId, artifactId, location);
+  } catch (err) {
+    console.warn("Could not send the photo's location", err?.status);
+    // check-submissions.js retries these; any other answer won't change.
+    if (isConnectionFailure(err)) {
+      settled = false;
+      // The server-error clock restarts once the phone is back online.
+      const item = itemId ? itemById(itemId) : null;
+      if (item?.locationRetryUntil)
+        updateItem(item.id, { locationRetryUntil: undefined });
+    } else if (
+      err?.status >= 500 ||
+      RETRIED_LOCATION_STATUSES.has(err?.status)
+    ) {
+      const item = itemId ? itemById(itemId) : null;
+      // Saved on the item so a reload doesn't restart the clock.
+      const until = item?.locationRetryUntil ?? Date.now() + LOCATION_RETRY_MS;
+      if (item && !item.locationRetryUntil)
+        updateItem(item.id, { locationRetryUntil: until });
+      settled = Date.now() >= until;
+    }
+  } finally {
+    locationSendsInFlight.delete(artifactId);
+  }
+  if (settled && itemId) updateItem(itemId, { locationUnsent: false });
+  return settled;
+}
+
+/**
+ * A late GPS fix the server hasn't confirmed yet.
+ * @param {any} item
+ */
+export function hasUnsentLocation(item) {
+  return Boolean(
+    item?.locationUnsent &&
+      hasCoordinates(item.location) &&
+      (item.analysis?.artifactId || item.upload?.artifactId),
+  );
+}
+
+/**
+ * @param {string} checkId
+ * @param {any} item
+ * @returns {Promise<boolean>}
+ */
+export function resendItemLocation(checkId, item) {
+  return sendLocation(
+    item.id,
+    checkId,
+    item.analysis?.artifactId || item.upload?.artifactId,
+    item.location,
+  );
+}
+
+async function guidanceFromAnalysis(
+  checkId,
+  artifactId,
+  analysis,
+  originSiteId = undefined,
+) {
   const assessment = assessmentFromAnalysis({ checkId, artifactId, analysis });
-  const guidance = await evaluateAssessment(assessment);
+  const guidance = originSiteId
+    ? await evaluateAssessment(assessment, { originSiteId })
+    : await evaluateAssessment(assessment);
   return { analysis, assessment, guidance };
 }
 
@@ -366,39 +550,79 @@ function assessmentFromRefreshedAnalysis({
 }
 
 async function evaluateArtifact(checkId, itemId, artifactId) {
+  const telemetry = {
+    check_id: checkId,
+    artifact_id: artifactId,
+    attempt_id: photoAttemptId(),
+  };
   updateItemAnalysis(itemId, {
     status: "analyzing",
     artifactId,
     // Merge onto the existing stages — a full object here would discard the
     // earlier `uploaded` stamp (updateItemAnalysis merges shallowly).
     stages: {
-      ...(sessionItem(getCurrentCheck(), itemId)?.analysis?.stages || {}),
+      ...(itemById(itemId)?.analysis?.stages || {}),
       sent: new Date().toISOString(),
     },
   });
-  const analysis = await withLeg("analyze", () =>
-    waitForArtifactAnalysis(checkId, artifactId),
-  );
+  const analysis =
+    ((!itemById(itemId)?.analysis?.repairingRegistration ||
+      itemById(itemId)?.analysis?.sourceAnalysis?.artifactId === artifactId) &&
+      itemById(itemId)?.analysis?.sourceAnalysis) ||
+    (await withLeg("analyze", () =>
+      observePhotoStage("analyze", telemetry, () =>
+        waitForArtifactAnalysis(checkId, artifactId, {
+          originSiteId: checkWithItem(itemId)?.siteId,
+        }),
+      ),
+    ));
   if (analysis.status && analysis.status !== "analyzed") {
     updateItemAnalysis(itemId, {
       status: "failed",
       artifactId,
+      lastTriedAt: new Date().toISOString(),
+      recovery: {
+        stage: "analyze",
+        state: analysis.retryable === true ? "manual" : "blocked",
+        attempts: 0,
+      },
+      serverGeneration: analysis.analysisGeneration || artifactId,
+      repairingRegistration: undefined,
       error: analysis.error?.message || "Analysis failed.",
       failure: {
         leg: "analyze",
         uploaded: true,
         enqueued: true,
         backendError: true,
+        code: analysis.error?.code,
       },
     });
     return;
   }
 
+  const recovery = itemById(itemId)?.analysis?.recovery;
+  updateItemAnalysis(itemId, {
+    sourceAnalysis: analysis,
+    recovery: {
+      stage: "evaluate",
+      state: "working",
+      attempts: recovery?.stage === "evaluate" ? recovery.attempts || 0 : 0,
+    },
+  });
   const { assessment, guidance } = await withLeg("evaluate", () =>
-    guidanceFromAnalysis(checkId, artifactId, analysis),
+    observePhotoStage("evaluate", telemetry, () =>
+      guidanceFromAnalysis(
+        checkId,
+        artifactId,
+        withLocation(analysis, itemById(itemId)?.location),
+        checkWithItem(itemId)?.siteId,
+      ),
+    ),
   );
   updateItemAnalysis(itemId, {
     status: "analyzed",
+    repairingRegistration: undefined,
+    recovery: undefined,
     artifactId,
     checkId,
     sourceAnalysis: analysis,
@@ -417,99 +641,78 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
  * the perimeter check's resume path.
  * @param {string} itemId
  */
-export function analyzeEvidenceItem(itemId) {
-  if (active.has(itemId)) return;
-  active.add(itemId);
-  void run(itemId).finally(() => active.delete(itemId));
+export function analyzeEvidenceItem(itemId, { manual = false } = {}) {
+  const item = itemById(itemId);
+  if (!item || active.has(itemId)) return;
+  if (manual && !canManuallyRetry(item)) return;
+  if (item.deletionPending) return;
+  if (!manual && item.analysis?.status && !shouldResumeEvidenceItem(item))
+    return;
+  active.add(itemId); // Claim synchronously, before any mutation or await.
+  void runOnce(itemId, manual)
+    .catch(() => {})
+    .finally(() => {
+      active.delete(itemId);
+      globalThis.dispatchEvent?.(
+        new CustomEvent(EVIDENCE_SETTLED_EVENT, { detail: { itemId } }),
+      );
+    });
+  return true;
+}
+
+/** Fired on window after each item run ends, however it ended. */
+export const EVIDENCE_SETTLED_EVENT = "checkevidencesettled";
+
+/**
+ * Serialize an item's run across tabs. A tab that finds the item already
+ * running elsewhere skips it: its in-memory copy may predate that tab's
+ * upload, and replaying it would register a duplicate artifact.
+ * @param {string} itemId
+ */
+function runOnce(itemId, manual) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return run(itemId, manual);
+  return locks.request(`check-item:${itemId}`, { ifAvailable: true }, (lock) =>
+    lock ? run(itemId, manual) : undefined,
+  );
 }
 
 /**
- * Manual retry from a failed card.
- *
- * - A failed ANALYZE leg (timeout or backend error): the artifact is already
- *   registered, so we re-drive via `registerArtifact` with the SAME artifactId
- *   (+ s3Key) — the backend re-enqueues on that path by design, so the worker
- *   makes a fresh analyzer call instead of the client re-polling a dead
- *   message or an old failure marker.
- * - A failed UPLOAD leg (or any missing artifact): replay the whole pipeline.
- * - An upload-only state (interrupt between PUT and analysis-start): seed the
- *   persisted `upload.artifactId`/`s3Key` into `analysis` so the poll path can
- *   see it (run() reads only `analysis.artifactId`).
- *
- * All paths reuse `analyzeEvidenceItem`'s idempotent-run guard.
+ * A transport failure (offline, dead zone, DNS): `ApiError` status 0 from
+ * services/api.js. Timeouts and server errors are real failures.
+ * @param {any} err
+ */
+export function isConnectionFailure(err) {
+  return err?.status === 0 && err?.body?.code !== "analyses_pending";
+}
+
+/**
+ * Should an item's pipeline be (re)started without a tap? Queued, running
+ * and waiting-for-connection items resume, as do failures that only need
+ * their analysis re-polled or their text re-registered.
+ * @param {any} item
+ */
+export function shouldResumeEvidenceItem(item) {
+  if (item?.captureSaving || item?.deletionPending) return false;
+  const status = item?.analysis?.status;
+  const recovery = item?.analysis?.recovery;
+  if (["manual", "blocked"].includes(recovery?.state)) return false;
+  if (recovery?.nextAttemptAt > Date.now()) return false;
+  return (
+    needsRegistrationRepair(item) ||
+    ["idle", "queued", "analyzing", "waiting"].includes(status) ||
+    (status === "failed" && (!recovery || recovery.state === "scheduled"))
+  );
+}
+
+/**
+ * Start one bounded recovery cycle after automatic recovery is exhausted.
+ * A server restart requires a confirmed exhausted generation; other stages
+ * resume from their saved checkpoint. Ownership is claimed before any work.
  * @param {string} itemId
  */
 export function retryEvidenceItem(itemId) {
-  const check = getCurrentCheck();
-  const item = sessionItem(check, itemId);
-  if (!item) return;
-
-  const analysisArtifactId = item.analysis?.artifactId;
-  const uploadArtifactId = item.upload?.artifactId;
-  const artifactId = analysisArtifactId || uploadArtifactId;
-  const isUploadLeg = item.analysis?.failure?.leg === "upload";
-  const analyzeLegFailure = Boolean(
-    !isUploadLeg &&
-      artifactId &&
-      (item.analysis?.failure || item.analysis?.status === "failed"),
-  );
-
-  if (analyzeLegFailure) {
-    // Seed the artifact coordinates so run() and the poll both see them.
-    if (uploadArtifactId && !analysisArtifactId) {
-      updateItemAnalysis(itemId, {
-        artifactId: uploadArtifactId,
-        ...(item.upload?.s3Key ? { s3Key: item.upload.s3Key } : {}),
-      });
-    }
-    updateItemAnalysis(itemId, {
-      status: "analyzing",
-      error: undefined,
-      failure: undefined,
-    });
-    // Re-register the same artifact: conditional write + always-enqueue on
-    // the backend means a fresh analyze message with zero new upload. Then
-    // run the pipeline again — run() adopts the coordinates and polls.
-    void withLeg("start", async () => {
-      const mediaMetadata = await retryMediaMetadata(item);
-      return registerArtifact(check.id, {
-        artifactId: analysisArtifactId || uploadArtifactId,
-        s3Key: item.analysis?.s3Key || item.upload?.s3Key,
-        ...mediaMetadata,
-        capturedAt: item.uploadedAt,
-        ...(hasCoordinates(item.location) ? item.location : {}),
-        ...(item.kind === "text" ? { text: item.text } : {}),
-        ...(item.note ? { text: item.note } : {}),
-      });
-    })
-      .then(() => {
-        analyzeEvidenceItem(itemId);
-      })
-      .catch((err) => {
-        // 409 = already registered — the backend enqueued on that path too,
-        // so a poll is still the right next step.
-        if (/** @type {any} */ (err)?.status === 409) {
-          analyzeEvidenceItem(itemId);
-          return;
-        }
-        console.error("retryEvidenceItem re-register failed", err);
-        updateItemAnalysis(itemId, {
-          status: "failed",
-          error: "Could not restart the analysis. Please try again.",
-          failure: { leg: "start", uploaded: true, enqueued: false },
-        });
-      });
-    return;
-  }
-
-  // Upload-leg failure (or never got far enough): replay the pipeline.
-  updateItem(itemId, { upload: { status: "failed" } });
-  updateItemAnalysis(itemId, {
-    status: "queued",
-    error: undefined,
-    failure: undefined,
-  });
-  analyzeEvidenceItem(itemId);
+  return analyzeEvidenceItem(itemId, { manual: true });
 }
 
 /**
@@ -532,6 +735,8 @@ async function retryMediaMetadata(item) {
       contentLength: item.upload.contentLength,
     };
   }
+  if (item.media)
+    return { contentType: item.media.type, contentLength: item.media.size };
   if (!item.dataUrl) {
     throw new ApiError("Uploaded photo metadata is unavailable", {
       status: 0,
@@ -562,19 +767,146 @@ async function retryMediaMetadata(item) {
  * @param {string} itemId
  * @returns {Promise<void>}
  */
-export async function removeEvidenceItem(itemId) {
-  const check = getCurrentCheck();
+const evidenceRemovals = new Map();
+export function removeEvidenceItem(itemId) {
+  if (evidenceRemovals.has(itemId)) return evidenceRemovals.get(itemId);
+  const check = checkWithItem(itemId);
   const item = sessionItem(check, itemId);
-  if (!check || !item) return;
+  if (!check || !item) return Promise.resolve();
   const artifactId = item.analysis?.artifactId || item.upload?.artifactId;
-  if (artifactId) {
-    await deleteArtifact(check.id, artifactId);
+  if (artifactId && !connectionAvailable())
+    return Promise.reject(
+      new Error("Connection required to delete uploaded evidence"),
+    );
+  if (active.has(itemId))
+    return Promise.reject(new Error("Evidence is still processing"));
+  removingEvidence.add(itemId);
+  const pending = Promise.resolve()
+    .then(async () => {
+      const wasPending = item.deletionPending;
+      updateItem(itemId, { deletionPending: true });
+      if (!(await confirmLocalSave(check))) {
+        updateItem(itemId, { deletionPending: wasPending });
+        throw new Error("Could not save evidence removal");
+      }
+      if (artifactId) {
+        try {
+          await deleteArtifact(check.id, artifactId, {
+            originSiteId: check.siteId,
+          });
+        } catch (error) {
+          // The artifact is already gone, but task cleanup is still waiting
+          // for filing to settle. Keep durable intent for the retry queue;
+          // artifact absence alone cannot confirm this deletion is complete.
+          if (error?.body?.code === "EvidenceDeletionPending") throw error;
+          if (error?.status !== 404) {
+            const rejected =
+              error?.status >= 400 &&
+              error.status < 500 &&
+              ![408, 429].includes(error.status);
+            if (!rejected) throw error;
+            // A previous interrupted DELETE may already have succeeded. A
+            // rejection of its replay cannot establish whether the item exists.
+            let alreadyDeleted = false;
+            if (wasPending) {
+              const detail = await getCheck(check.id, {
+                originSiteId: check.siteId,
+              });
+              if (!Array.isArray(detail.artifacts)) throw error;
+              alreadyDeleted = !detail.artifacts.some(
+                (entry) => entry.artifactId === artifactId,
+              );
+            }
+            if (!alreadyDeleted) {
+              updateItem(itemId, { deletionPending: false });
+              if (!(await confirmLocalSave(check))) {
+                updateItem(itemId, { deletionPending: true });
+                throw new Error("Could not save evidence removal");
+              }
+              throw error;
+            }
+          }
+        }
+      }
+      const index = check.items.indexOf(item);
+      if (item.media) {
+        await deleteCapturePhoto(check, item.media.key);
+        removeItem(itemId, { mediaDeleted: true });
+        // The reference and bytes are already durably removed together. A
+        // later save must never resurrect a reference to those deleted bytes.
+        return;
+      } else removeItem(itemId);
+      if (!(await confirmLocalSave(check))) {
+        check.items.splice(Math.max(0, index), 0, item);
+        updateItemAnalysis(itemId, {});
+        throw new Error("Could not save evidence removal");
+      }
+    })
+    .finally(() => {
+      evidenceRemovals.delete(itemId);
+      removingEvidence.delete(itemId);
+      if (itemById(itemId)) updateItemAnalysis(itemId, {});
+    });
+  evidenceRemovals.set(itemId, pending);
+  updateItemAnalysis(itemId, {});
+  return pending;
+}
+
+export async function refreshRecoveredQuestion(item, response) {
+  if (!response?.assessment) throw new Error("Missing amended assessment");
+  const refreshed = assessmentFromRefreshedAnalysis({
+    checkId: item.checkId,
+    artifactId: item.analysis.artifactId,
+    analysisId: response.analysis_id,
+    assessment: response.assessment,
+    // Amended coordinates win; persisted evidence coordinates are only a fallback.
+    location: hasCoordinates(response.assessment.metadata)
+      ? null
+      : hasCoordinates(item.location)
+        ? item.location
+        : item.analysis.conditions?.find((condition) =>
+            hasCoordinates(condition.source),
+          )?.source,
+  });
+  const guidance = await evaluateAmendedAssessment(
+    refreshed,
+    item.analysis.assessment.assessmentId,
+  );
+  if (!guidance) throw new Error("Missing amended guidance");
+  return guidance;
+}
+
+/** Reuse one amendment identity across bounded revision-conflict retries. */
+async function evaluateAmendedAssessment(
+  refreshed,
+  previousAssessmentId,
+  canPublish = () => true,
+) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await evaluateAssessment({ ...refreshed, previousAssessmentId });
+    } catch (err) {
+      if (
+        err?.status !== 409 ||
+        err?.body?.code !== "AssessmentRevisionConflict" ||
+        !previousAssessmentId
+      )
+        throw err;
+      const latest = await getAssessmentGuidance(previousAssessmentId);
+      if (!canPublish()) return null;
+      if (
+        latest.assessment?.assessmentId &&
+        latest.assessment.assessmentId !== previousAssessmentId
+      )
+        return latest;
+      if (!latest.assessment || attempt === 2) throw err;
+    }
   }
-  removeItem(itemId);
+  return null;
 }
 
 export async function refreshEvidenceAnalysis(itemId, response, opts = {}) {
-  const check = getCurrentCheck();
+  const check = checkWithItem(itemId);
   if (!check) return;
   const item = sessionItem(check, itemId);
   if (!item || !response?.assessment) return;
@@ -591,43 +923,19 @@ export async function refreshEvidenceAnalysis(itemId, response, opts = {}) {
     assessment: response.assessment,
     location: item.location,
   });
-  let guidance;
-  let reconciled = false;
   const previousAssessmentId = item.analysis?.assessment?.assessmentId;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      guidance = await evaluateAssessment({
-        ...refreshed,
-        previousAssessmentId,
-      });
-      break;
-    } catch (err) {
-      if (
-        err?.status !== 409 ||
-        err?.body?.code !== "AssessmentRevisionConflict" ||
-        !previousAssessmentId
-      )
-        throw err;
-      const latest = await getAssessmentGuidance(previousAssessmentId);
-      if (getCurrentCheck()?.id !== check.id) return;
-      if (latest.assessment?.assessmentId !== previousAssessmentId) {
-        // Another refresh won. Use its persisted analysis as well as guidance;
-        // never replay this older analyzer payload against the new predecessor.
-        guidance = latest;
-        reconciled = true;
-        break;
-      }
-      if (attempt === 2) throw err;
-      // Same predecessor: an answer changed. The backend reloads those answers
-      // on the next evaluation; the analyzer amendment is not repeated.
-    }
-  }
-  reconciled ||= Boolean(
+  const guidance = await evaluateAmendedAssessment(
+    refreshed,
+    previousAssessmentId,
+    () => isHeld(check),
+  );
+  if (!guidance) return;
+  const reconciled = Boolean(
     guidance.assessment?.assessmentId &&
       guidance.assessment.assessmentId !== refreshed.assessmentId,
   );
   const publishedRaw = reconciled ? guidance.assessment.rawAssessment : null;
-  const currentItem = sessionItem(getCurrentCheck(), itemId);
+  const currentItem = itemById(itemId);
   const currentAssessmentId = currentItem?.analysis?.assessment?.assessmentId;
   if (
     currentAssessmentId !== previousAssessmentId &&
@@ -635,7 +943,7 @@ export async function refreshEvidenceAnalysis(itemId, response, opts = {}) {
   )
     return;
 
-  if (getCurrentCheck()?.id !== check.id) return;
+  if (!isHeld(check)) return;
   updateItemAnalysis(itemId, {
     status: "analyzed",
     artifactId,
@@ -666,18 +974,36 @@ export async function refreshEvidenceAnalysis(itemId, response, opts = {}) {
 }
 
 export async function analyzeNoIssueDescriptionEdit(itemId, text) {
-  const check = getCurrentCheck();
+  const check = checkWithItem(itemId);
   const item = sessionItem(check, itemId);
   if (!check || !item) return null;
 
+  const read = readCaptureDeviceLocation();
   await ensureRemoteCheck(check);
   const capturedAt = new Date().toISOString();
-  const location = await getCaptureDeviceLocation();
+  let location = read.atUpload();
   const artifactId = await registerTextArtifact(check.id, {
     text,
     capturedAt,
     ...(location ?? {}),
   });
+  let textItemId = null;
+  let lateUnsent = false;
+  if (!location) {
+    // GPS hadn't answered yet; send its fix if one comes within 10 s.
+    void read.later.then(async (late) => {
+      if (!late) return;
+      location = late;
+      lateUnsent = true;
+      if (textItemId)
+        updateItem(textItemId, { location: late, locationUnsent: true });
+      // textItemId can be set while this waits, so clear the flag here.
+      if (await sendLocation(null, check.id, artifactId, late)) {
+        lateUnsent = false;
+        if (textItemId) updateItem(textItemId, { locationUnsent: false });
+      }
+    });
+  }
   const analysis = await waitForArtifactAnalysis(check.id, artifactId);
   if (analysis.status && analysis.status !== "analyzed") {
     throw new ApiError("Analysis failed for edited description", {
@@ -688,7 +1014,7 @@ export async function analyzeNoIssueDescriptionEdit(itemId, text) {
   const { guidance } = await guidanceFromAnalysis(
     check.id,
     artifactId,
-    analysis,
+    withLocation(analysis, location),
   );
   const hasProblems = Boolean(
     (guidance.tasks || []).length || (guidance.conditions || []).length,
@@ -708,8 +1034,10 @@ export async function analyzeNoIssueDescriptionEdit(itemId, text) {
     text,
     uploadedAt: capturedAt,
     ...(location ? { location } : {}),
+    ...(lateUnsent ? { locationUnsent: true } : {}),
   });
   if (!textItem) return { status: "problems", artifactId };
+  textItemId = textItem.id;
   updateItem(textItem.id, {
     upload: { status: "uploaded", artifactId },
   });
@@ -733,6 +1061,7 @@ export async function analyzeNoIssueDescriptionEdit(itemId, text) {
  * @param {string} conditionId
  * @param {string} answerKey
  * @param {unknown} answerValue
+ * @param {{assessment?: {assessmentId?: string, assessmentRevision?: number}, conditions?: any[], tasks?: any[]} | null} [publishedGuidance]
  * @returns {Promise<AnswerAnalysisQuestionResult>}
  */
 export async function answerAnalysisQuestion(
@@ -740,10 +1069,13 @@ export async function answerAnalysisQuestion(
   conditionId,
   answerKey,
   answerValue,
+  publishedGuidance = null,
 ) {
-  const check = getCurrentCheck();
+  const check = checkWithItem(itemId);
   const item = sessionItem(check, itemId);
-  const assessmentId = item?.analysis?.assessment?.assessmentId;
+  const heldAssessmentId = item?.analysis?.assessment?.assessmentId;
+  const assessmentId =
+    publishedGuidance?.assessment?.assessmentId || heldAssessmentId;
   if (!check || !item || !assessmentId || !conditionId || !answerKey) {
     throw new ApiError("This item has no assessment to answer against.", {
       body: { code: "missing_assessment" },
@@ -758,29 +1090,35 @@ export async function answerAnalysisQuestion(
   } catch (err) {
     if (err?.body?.code === "AssessmentRevisionConflict") {
       const latest = await getAssessmentGuidance(assessmentId);
-      const current = getCurrentCheck();
-      const currentId = sessionItem(current, itemId)?.analysis?.assessment
-        ?.assessmentId;
-      if (current?.id === check.id && currentId === assessmentId)
+      const currentId = itemById(itemId)?.analysis?.assessment?.assessmentId;
+      if (isHeld(check) && currentId === heldAssessmentId)
         updateItemAnalysis(itemId, latest);
     }
     throw err;
   }
-  if (getCurrentCheck()?.id !== check.id) return result;
-  const latestItem = sessionItem(getCurrentCheck(), itemId);
+  if (!isHeld(check)) return result;
+  const latestItem = itemById(itemId);
   if (
     !latestItem ||
-    latestItem.analysis?.assessment?.assessmentId !== assessmentId
+    latestItem.analysis?.assessment?.assessmentId !== heldAssessmentId
   )
     return result;
   if (
+    latestItem.analysis?.assessment?.assessmentId === assessmentId &&
     (result?.assessmentItem?.assessmentRevision ?? 0) <
-    (latestItem.analysis?.assessment?.assessmentRevision ?? 0)
+      (latestItem.analysis?.assessment?.assessmentRevision ?? 0)
   )
     return result;
   const condition = result?.conditionItem;
   const task = result?.taskItem;
-  const existingConditions = latestItem.analysis?.conditions || [];
+  const baseline =
+    !publishedGuidance ||
+    (latestItem.analysis?.assessment?.assessmentId === assessmentId &&
+      (latestItem.analysis.assessment.assessmentRevision || 0) >
+        (publishedGuidance.assessment?.assessmentRevision || 0))
+      ? latestItem.analysis
+      : publishedGuidance;
+  const existingConditions = baseline?.conditions || [];
   const nextConditions = existingConditions.map((candidate) =>
     candidate.conditionId === conditionId ? condition || candidate : candidate,
   );
@@ -791,7 +1129,7 @@ export async function answerAnalysisQuestion(
     nextConditions.push(condition);
   }
 
-  const nextTasks = (latestItem.analysis?.tasks || []).filter(
+  const nextTasks = (baseline?.tasks || []).filter(
     (candidate) => candidate.conditionId !== conditionId,
   );
   if (task) nextTasks.push(task);
@@ -809,125 +1147,309 @@ export async function answerAnalysisQuestion(
   return result;
 }
 
-async function run(itemId) {
-  const check = getCurrentCheck();
+async function run(itemId, manual = false) {
+  const check = checkWithItem(itemId);
   const item = sessionItem(check, itemId);
   if (!check || !item) return;
 
+  const assertOwner = async () => {
+    if (
+      !isHeld(check) ||
+      (check.siteId && (await getSite())?.siteId !== check.siteId)
+    )
+      throw new DOMException("Check owner changed", "AbortError");
+  };
   const startedAt = Date.now();
   try {
-    const locationPromise = hasCoordinates(item.location)
-      ? Promise.resolve(item.location)
-      : getCaptureDeviceLocation();
-    updateItemAnalysis(itemId, { status: "queued" });
-    await withLeg("start", () => ensureRemoteCheck(check));
-    const location = await locationPromise;
-    if (location && !hasCoordinates(item.location)) {
-      updateItem(itemId, { location });
-    }
-    // An interrupted run may have completed the upload before analysis started:
-    // the artifact coordinates then live only under `upload`. Adopt them here
-    // so run() and the poll both see them instead of re-uploading.
-    let artifactId = item.analysis?.artifactId || item.upload?.artifactId;
-    if (artifactId && !item.analysis?.artifactId) {
+    await assertOwner();
+    if (!(await confirmLocalSave(check))) {
       updateItemAnalysis(itemId, {
-        artifactId,
-        ...(item.upload?.s3Key ? { s3Key: item.upload.s3Key } : {}),
+        status: "failed",
+        localSaveConfirmed: false,
+        recovery: { stage: "storage", state: "manual", attempts: 0 },
       });
+      return;
     }
-    if (!artifactId) {
-      if (item.kind === "text") {
-        updateItem(itemId, { upload: { status: "uploading" } });
-        artifactId = await withLeg("upload", () =>
-          registerTextArtifact(check.id, {
-            text: item.text,
-            capturedAt: item.uploadedAt,
-            ...(location ?? {}),
-          }),
-        );
-        updateItem(itemId, {
-          upload: { status: "uploaded", artifactId },
-        });
-      } else {
-        updateItem(itemId, { upload: { status: "uploading" } });
-        const {
-          artifactId: uploadedId,
-          s3Key,
-          contentType,
-          contentLength,
-        } = await withLeg("upload", () =>
-          uploadArtifact(check.id, {
-            dataUrl: item.dataUrl,
-            capturedAt: item.uploadedAt,
-            ...(location ?? {}),
-            ...(item.note ? { text: item.note } : {}),
-            tag: item.id,
-            onLeg: (leg) => {
-              if (leg === LEG.PUT) {
-                // Bytes reached S3 — the card's "Photo uploaded" check.
-                updateItemAnalysis(itemId, {
-                  stages: { uploaded: new Date().toISOString() },
-                });
-              }
-              // presign/register are sub-second steps; the "sent to analyzer"
-              // stamp lands when evaluateArtifact takes over, which is the
-              // point the user cares about.
-            },
-          }),
-        );
-        artifactId = uploadedId;
-        // Persist the s3Key with the artifact: retry re-registers the SAME
-        // artifact from these coordinates (no new upload, no new object).
+    if (!connectionAvailable())
+      throw Object.assign(new Error("Connection unavailable"), { status: 0 });
+    if (needsRegistrationRepair(item)) {
+      // Reuse persisted identity only; never guess between unrelated photos.
+      const detail = await getCheck(check.id, {
+        originSiteId: check.siteId,
+      }).catch((error) => {
+        if (error.status === 404) return null;
+        throw error;
+      });
+      await assertOwner();
+      const knownId =
+        item.upload?.artifactId || item.analysis?.sourceAnalysis?.artifactId;
+      const artifact =
+        knownId &&
+        detail?.artifacts?.find((entry) => entry.artifactId === knownId);
+      if (artifact) {
+        updateItemAnalysis(itemId, { artifactId: artifact.artifactId });
         updateItem(itemId, {
           upload: {
+            ...item.upload,
             status: "uploaded",
-            artifactId,
+            artifactId: artifact.artifactId,
+          },
+        });
+      }
+      updateItemAnalysis(itemId, { repairingRegistration: true });
+    }
+    const recovery = manual
+      ? { ...item.analysis?.recovery, attempts: 0 }
+      : item.analysis?.recovery;
+    updateItemAnalysis(itemId, {
+      status: "queued",
+      localSaveConfirmed: true,
+      recovery: { ...recovery, state: "working", nextAttemptAt: undefined },
+    });
+    if (
+      (manual || item.analysis?.restartRequestId) &&
+      item.analysis?.serverGeneration &&
+      ["analyze", "restart"].includes(recovery?.stage)
+    ) {
+      const retryRequestId = item.analysis.restartRequestId || photoAttemptId();
+      updateItemAnalysis(itemId, { restartRequestId: retryRequestId });
+      if (!(await confirmLocalSave(check)))
+        throw Object.assign(new Error("Storage unavailable"), {
+          leg: "storage",
+          status: 400,
+        });
+      const metadata = await retryMediaMetadata(item);
+      await withLeg("restart", () =>
+        registerArtifact(
+          check.id,
+          {
+            artifactId: item.analysis.artifactId || item.upload?.artifactId,
+            s3Key: item.analysis.s3Key || item.upload?.s3Key,
+            ...metadata,
+            ...(item.kind === "text" ? { text: item.text } : {}),
+            retryRequestId,
+            expectedGeneration: item.analysis.serverGeneration,
+          },
+          { originSiteId: check.siteId },
+        ),
+      );
+      updateItemAnalysis(itemId, {
+        sourceAnalysis: undefined,
+        serverGeneration: undefined,
+        restartRequestId: undefined,
+      });
+    }
+    const read =
+      hasCoordinates(item.location) ||
+      item.analysis?.artifactId ||
+      item.upload?.artifactId
+        ? null
+        : readCaptureDeviceLocation(
+            item.kind === "text" ? undefined : check.flowType,
+          );
+    const uploadLocation = () => (read ? read.atUpload() : item.location);
+    updateItemAnalysis(itemId, { status: "queued" });
+    const artifactId = await withUploadSlot(async () => {
+      await assertOwner();
+      if (item.kind === "photo" && item.upload?.status !== "uploaded")
+        updateItem(itemId, { upload: { ...item.upload, status: "uploading" } });
+      await withLeg("start", () => ensureRemoteCheck(check));
+      // An interrupted run may have completed the upload before analysis started:
+      // the artifact coordinates then live only under `upload`. Adopt them here
+      // so run() and the poll both see them instead of re-uploading.
+      let artifactId =
+        item.analysis?.artifactId ||
+        (item.upload?.status === "uploaded"
+          ? item.upload?.artifactId
+          : undefined);
+      if (artifactId && !item.analysis?.artifactId) {
+        updateItemAnalysis(itemId, {
+          artifactId,
+          ...(item.upload?.s3Key ? { s3Key: item.upload.s3Key } : {}),
+        });
+      }
+      if (!artifactId) {
+        if (item.kind === "text") {
+          updateItem(itemId, {
+            upload: { ...item.upload, status: "uploading" },
+          });
+          const textArtifactId = item.upload?.artifactId || photoAttemptId();
+          updateItem(itemId, {
+            upload: {
+              ...item.upload,
+              artifactId: textArtifactId,
+              status: "uploading",
+            },
+          });
+          if (!(await confirmLocalSave(check)))
+            throw Object.assign(new Error("Storage unavailable"), {
+              leg: "storage",
+              status: 400,
+            });
+          artifactId = await withLeg("upload", () =>
+            registerTextArtifact(check.id, {
+              artifactId: textArtifactId,
+              originSiteId: check.siteId,
+              text: item.text,
+              capturedAt: item.uploadedAt,
+              ...(uploadLocation() ?? {}),
+            }),
+          );
+          updateItem(itemId, {
+            upload: { status: "uploaded", artifactId },
+          });
+        } else {
+          updateItem(itemId, {
+            upload: { ...item.upload, status: "uploading" },
+          });
+          let original = item.media
+            ? (await getCaptureMedia(item.media.key))?.original
+            : null;
+          if (item.media && !original)
+            throw Object.assign(new Error("Pending original is unavailable"), {
+              leg: "storage",
+              status: 400,
+            });
+          const {
+            artifactId: uploadedId,
             s3Key,
             contentType,
             contentLength,
-          },
-        });
-        updateItemAnalysis(itemId, { s3Key });
+          } = await withLeg("upload", () =>
+            uploadArtifact(check.id, {
+              ...(original ? { blob: original } : { dataUrl: item.dataUrl }),
+              capturedAt: item.uploadedAt,
+              location: uploadLocation,
+              ...(item.note ? { text: item.note } : {}),
+              tag: item.id,
+              checkpoint: item.upload,
+              originSiteId: check.siteId,
+              onCheckpoint: async (checkpoint) => {
+                updateItem(itemId, {
+                  upload: { ...checkpoint, status: "uploading" },
+                });
+                if (!(await confirmLocalSave(check)))
+                  throw Object.assign(new Error("Storage unavailable"), {
+                    leg: "storage",
+                    status: 400,
+                  });
+              },
+              onLeg: (leg) => {
+                if (leg === LEG.PUT) {
+                  // Bytes reached S3 — the card's "Photo uploaded" check.
+                  updateItemAnalysis(itemId, {
+                    stages: { uploaded: new Date().toISOString() },
+                  });
+                }
+                // presign/register are sub-second steps; the "sent to analyzer"
+                // stamp lands when evaluateArtifact takes over, which is the
+                // point the user cares about.
+              },
+            }),
+          );
+          original = null;
+          artifactId = uploadedId;
+          // Persist the s3Key with the artifact: retry re-registers the SAME
+          // artifact from these coordinates (no new upload, no new object).
+          updateItem(itemId, {
+            upload: {
+              status: "uploaded",
+              artifactId,
+              s3Key,
+              contentType,
+              contentLength,
+            },
+          });
+          updateItemAnalysis(itemId, { s3Key });
+        }
       }
-    }
+      const sent = read?.atUpload();
+      if (sent) updateItem(itemId, { location: sent });
+      else if (read) {
+        // GPS hadn't answered yet; send its fix if one comes within 10 s.
+        void read.later.then((location) => {
+          if (!location) return;
+          updateItem(itemId, { location, locationUnsent: true });
+          return sendLocation(itemId, check.id, artifactId, location);
+        });
+      }
+      return artifactId;
+    });
+    if (!(await confirmLocalSave(check)))
+      throw Object.assign(new Error("Storage unavailable"), {
+        leg: "storage",
+        status: 400,
+      });
+    await assertOwner();
+    if (item.media && item.upload?.status === "uploaded")
+      // Cleanup failure leaves recoverable bytes; it must not stop analysis.
+      await releaseCaptureOriginal(item.media.key, artifactId).catch(() => {});
     await evaluateArtifact(check.id, itemId, artifactId);
   } catch (err) {
     // Pausing or leaving a check stops its poll; it is not an analysis failure.
     if (err?.name === "AbortError") return;
-    console.error("analyzeEvidenceItem failed", err);
-    const failure = describeFailure(err);
-    const latestItem = sessionItem(getCurrentCheck(), itemId);
-    const hasUploadedArtifact = Boolean(
-      latestItem?.upload?.status === "uploaded" &&
-        (latestItem?.analysis?.artifactId || latestItem?.upload?.artifactId),
-    );
-    updateItem(itemId, {
-      upload: {
-        ...(latestItem?.upload || item.upload || {}),
-        status: hasUploadedArtifact ? "uploaded" : "failed",
-      },
-    });
-    updateItemAnalysis(itemId, {
-      status: "failed",
-      error:
-        err?.body?.code === "analyses_pending"
-          ? "Analysis is taking longer than expected."
-          : "Could not analyze this item.",
-      failure: {
-        // What the card reports: which step broke, what had succeeded, and
-        // how long we waited before giving up.
-        leg: failure.leg,
-        uploaded: hasUploadedArtifact || failure.uploaded,
-        enqueued: failure.enqueued,
-        waitedMs: Date.now() - startedAt,
-      },
-    });
+    const latestItem = itemById(itemId);
+    if (!latestItem || !isHeld(check)) return;
+    if (err?.body?.code === "analyses_pending" && connectionAvailable()) {
+      const recovery = failedRecovery(
+        latestItem.analysis?.recovery,
+        "observe",
+        err,
+      );
+      if (recovery.state === "scheduled")
+        recovery.nextAttemptAt = Math.max(
+          recovery.nextAttemptAt,
+          Date.now() + 15_000,
+        );
+      updateItemAnalysis(itemId, {
+        status: recovery.state === "manual" ? "failed" : "analyzing",
+        recovery,
+        lastTriedAt: new Date().toISOString(),
+        failure: { leg: "analyze", uploaded: true, code: "analyses_pending" },
+      });
+    } else if (err?.leg === "storage") {
+      updateItemAnalysis(itemId, {
+        status: "failed",
+        localSaveConfirmed: false,
+        recovery: { stage: "storage", state: "manual", attempts: 0 },
+      });
+    } else if (isConnectionFailure(err) || !connectionAvailable()) {
+      updateItemAnalysis(itemId, {
+        status: "waiting",
+        localSaveConfirmed: await confirmLocalSave(check),
+        recovery: {
+          ...latestItem.analysis?.recovery,
+          state: "waiting",
+          nextAttemptAt: undefined,
+        },
+        error: undefined,
+        failure: undefined,
+      });
+    } else {
+      const stage = err?.leg || "start";
+      const recovery = failedRecovery(
+        latestItem.analysis?.recovery,
+        stage,
+        err,
+      );
+      updateItemAnalysis(itemId, {
+        status: recovery.state === "scheduled" ? "queued" : "failed",
+        recovery,
+        lastTriedAt: new Date().toISOString(),
+        failure: {
+          leg: stage === "restart" ? "analyze" : stage,
+          uploaded: latestItem.upload?.status === "uploaded",
+          waitedMs: Date.now() - startedAt,
+        },
+      });
+    }
+    await confirmLocalSave(check);
   }
 }
 
 /** Resume independent matching after a human separation restores task identity. */
 export function restartDuplicateChecks(itemId) {
-  const item = sessionItem(getCurrentCheck(), itemId);
+  const item = itemById(itemId);
   if (item)
     checkDuplicates(
       itemId,

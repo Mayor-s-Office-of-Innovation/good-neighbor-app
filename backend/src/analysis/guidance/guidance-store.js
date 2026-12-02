@@ -1,3 +1,10 @@
+import {
+  evidenceDeletionKey,
+  evidencePublicationGuards,
+  evidenceIds,
+  retractableTask,
+} from "./evidence-deletion.js";
+import { deliberate311Decision } from "../../domain/deliberate-311.js";
 import { sf311Job } from "./sf311-job.js";
 import {
   BatchGetCommand,
@@ -13,7 +20,6 @@ import {
   assessmentConditionPrefix,
   assessmentTimelineGsi,
   conditionKey,
-  conditionTimelineGsi,
   GSI2_NAME,
   siteMetaKey,
   taskDisplayCounterKey,
@@ -25,7 +31,6 @@ import {
   taskUpdateTimelineGsi,
   taskWorklistPk,
   taskWorklistDateGsi,
-  unresolvedConditionGsi,
 } from "../../handlers/keys.js";
 import { evaluateCondition } from "./evaluator.js";
 import {
@@ -34,6 +39,7 @@ import {
   is311AsyncFilingEnabled,
   is311SubmissionEnabled,
   summarizeAppActionResults,
+  mergeAppActionResults,
 } from "./app-actions.js";
 import { queue311Filing } from "./sf311-filing-queue.js";
 import { activeCatalog, catalogForPolicyVersion } from "./catalog-registry.js";
@@ -244,7 +250,11 @@ function applyAssessmentConditionDelta({
       Number(priorSummary.conditionsResolvedToTasks ?? 0) +
       (isResolvedToTasks(nextCondition) ? 1 : 0) -
       (isResolvedToTasks(priorCondition) ? 1 : 0),
-    openTaskCount: Number(priorSummary.openTaskCount ?? 0) + (taskItem ? 1 : 0),
+    openTaskCount:
+      Number(priorSummary.openTaskCount ?? 0) +
+      (taskItem?.status === "open" || taskItem?.status === "completing"
+        ? 1
+        : 0),
     actionCount:
       Number(priorSummary.actionCount ?? 0) +
       (taskItem?.kind === "action" ? 1 : 0),
@@ -293,6 +303,7 @@ function applyAssessmentConditionDelta({
  * @property {number} severity
  * @property {string} [severityLabel]
  * @property {string} [userFriendlyLabel]
+ * @property {boolean} [descriptionEdited]
  * @property {string} [description]
  * @property {ConditionTranslationsInput} [translations]
  * @property {string[]} [sourceArtifactIds]
@@ -360,7 +371,6 @@ function buildConditionItem({
   taskIds,
   now,
 }) {
-  const unresolved = evaluation.kind !== "outcome";
   const base = {
     ...conditionKey(siteId, assessmentId, conditionId),
     entityType: "CONDITION",
@@ -383,6 +393,7 @@ function buildConditionItem({
     severityLabel: condition.severityLabel,
     userFriendlyLabel: condition.userFriendlyLabel,
     description: condition.description,
+    ...(condition.descriptionEdited ? { descriptionEdited: true } : {}),
     ...translationsField(condition.translations),
     answers: {},
     status:
@@ -400,30 +411,11 @@ function buildConditionItem({
     resolvedToTasks: evaluation.kind === "outcome",
     needsAnswer:
       evaluation.kind === "needs_answer" ? evaluation.question : null,
-    cannotDo: null,
-    ...conditionTimelineGsi(
-      siteId,
-      condition.severity,
-      reportedAt,
-      assessmentId,
-      conditionId,
-    ),
     createdAt: now,
     updatedAt: now,
   };
 
-  return unresolved
-    ? {
-        ...base,
-        ...unresolvedConditionGsi(
-          siteId,
-          condition.severity,
-          reportedAt,
-          assessmentId,
-          conditionId,
-        ),
-      }
-    : base;
+  return base;
 }
 
 /**
@@ -476,6 +468,7 @@ function buildTaskItem({
     userFriendlyLabel: condition.userFriendlyLabel,
     label: rule.outcome.label,
     description: condition.description,
+    ...(condition.descriptionEdited ? { descriptionEdited: true } : {}),
     ...translationsField(condition.translations),
     guidance: rule.outcome.guidance,
     buttons: rule.outcome.buttons,
@@ -643,25 +636,7 @@ export async function storeEvaluatedAssessment(input, options) {
         ...(translations ? { translations } : {}),
         ...conditionKey(input.siteId, input.assessmentId, conditionId),
         assessmentId: input.assessmentId,
-        ...conditionTimelineGsi(
-          input.siteId,
-          condition.severity,
-          reportedAt,
-          input.assessmentId,
-          conditionId,
-        ),
       };
-      if (prior.gsi5pk)
-        Object.assign(
-          preserved,
-          unresolvedConditionGsi(
-            input.siteId,
-            condition.severity,
-            reportedAt,
-            input.assessmentId,
-            conditionId,
-          ),
-        );
       retainedConditionIds.add(conditionId);
       conditionItems.push(preserved);
       for (const task of priorTasks) {
@@ -742,6 +717,47 @@ export async function storeEvaluatedAssessment(input, options) {
     throw namedError(
       "TaskTransitionConflict",
       "A task is currently completing",
+    );
+  }
+  const evidenceGuards = input.checkId
+    ? evidencePublicationGuards(
+        options.tableName,
+        input.siteId,
+        input.checkId,
+        [
+          ...(artifactId ? [artifactId] : []),
+          ...input.conditions.flatMap(
+            (condition) => condition.sourceArtifactIds || [],
+          ),
+        ],
+      )
+    : [];
+  const jobCount = pendingTaskInputs.reduce(
+    (count, taskInput) =>
+      count +
+      sf311Job(
+        options.tableName,
+        input.siteId,
+        { appActions: taskInput.rule.outcome.appActions },
+        "created",
+        options.env,
+      ).length,
+    0,
+  );
+  const publicationSize =
+    1 +
+    Number(Boolean(input.checkId)) +
+    Number(Boolean(previous)) +
+    evidenceGuards.length +
+    conditionItems.length +
+    pendingTaskInputs.length +
+    jobCount +
+    retiredTasks.filter((task) => task.status === "open").length +
+    retainedTaskTranslationUpdates.length;
+  if (publicationSize > MAX_TRANSACTION_ITEMS) {
+    throw namedError(
+      "TransactionTooLarge",
+      `Assessment creates ${publicationSize} DynamoDB transaction items; maximum is ${MAX_TRANSACTION_ITEMS}`,
     );
   }
   const shortIds = await allocateTaskShortIds({
@@ -827,6 +843,7 @@ export async function storeEvaluatedAssessment(input, options) {
   });
 
   const transactItems = [
+    ...evidenceGuards,
     put(assessmentItem),
     ...conditionItems.map(put),
     ...newTaskItems.map(put),
@@ -1063,7 +1080,114 @@ export async function getPublishedAssessmentGuidance(opts) {
 }
 
 /**
+ * @param {Record<string, unknown>} task
+ * @param {string} artifactId
+ */
+function isFromArtifact(task, artifactId) {
+  // The guidance API can write tasks that name no photo; they used to get the fix.
+  const ids = /** @type {string[]} */ (task.sourceArtifactIds ?? []);
+  return ids.length === 0 || ids.includes(artifactId);
+}
+
+/**
+ * Transaction items that copy a photo's late location to its tasks not yet sent
+ * to 311.
  * @param {object} opts
+ * @param {string} opts.tableName
+ * @param {string} opts.siteId
+ * @param {string} opts.checkId
+ * @param {string} opts.artifactId
+ * @param {{ latitude: number, longitude: number, accuracyMeters?: number }} opts.location
+ * @param {(tasks: { taskId: string, state: "queued" | "submitted" }[]) => void} [opts.onFiled] gets the tasks already queued or filed for 311
+ * @returns {Promise<NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>>}
+ */
+export async function artifactTaskLocationUpdates({
+  tableName,
+  siteId,
+  checkId,
+  artifactId,
+  location,
+  onFiled,
+}) {
+  const pointer = await ddb.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: currentAssessmentKey(siteId, checkId, artifactId),
+      ConsistentRead: true,
+    }),
+  );
+  if (typeof pointer.Item?.assessmentId !== "string") return [];
+  const { tasks } = await getAssessmentGuidance({
+    tableName,
+    siteId,
+    assessmentId: pointer.Item.assessmentId,
+  });
+  const hasAccuracy = location.accuracyMeters !== undefined;
+  /** @param {Record<string, unknown>} task */
+  const submitted = (task) =>
+    hasSubmitted311ActionResult(
+      /** @type {import("./app-actions.js").AppActionResult[]} */ (
+        task.appActionResults ?? []
+      ),
+    );
+  /** @param {Record<string, unknown>} task */
+  const filed = (task) =>
+    task.inProgressActionKind === "311_filed" || submitted(task);
+  // One assessment can hold tasks from other photos via the API.
+  const own = tasks.filter((task) => isFromArtifact(task, artifactId));
+  onFiled?.(
+    own.filter(filed).map((task) => ({
+      taskId: String(task.taskId),
+      state: submitted(task) ? "submitted" : "queued",
+    })),
+  );
+  return own
+    .filter(
+      (task) =>
+        ["open", "in_progress"].includes(String(task.status)) && !filed(task),
+    )
+    .map((task) => ({
+      Update: {
+        TableName: tableName,
+        Key: taskKey(siteId, String(task.taskId)),
+        // Bumping updatedAt makes a writer holding an older copy fail its check.
+        UpdateExpression: `SET #source.#lat = :lat, #source.#lng = :lng${
+          hasAccuracy ? ", #source.#acc = :acc" : ""
+        }, updatedAt = :now`,
+        // A filing that started after the read above keeps its location.
+        ConditionExpression:
+          "attribute_exists(#source) AND #status IN (:open, :inProgress) AND " +
+          "(attribute_not_exists(inProgressActionKind) OR inProgressActionKind <> :filed) AND " +
+          (task.updatedAt
+            ? "updatedAt = :updatedAt"
+            : "attribute_not_exists(updatedAt)") +
+          (hasAccuracy
+            ? " AND (attribute_not_exists(#source.#lat) OR attribute_not_exists(#source.#acc) OR #source.#acc > :acc)"
+            : " AND attribute_not_exists(#source.#lat)"),
+        ExpressionAttributeNames: {
+          "#source": "source",
+          "#status": "status",
+          "#lat": "latitude",
+          "#lng": "longitude",
+          ...(hasAccuracy ? { "#acc": "accuracyMeters" } : {}),
+        },
+        ExpressionAttributeValues: {
+          ":lat": location.latitude,
+          ":lng": location.longitude,
+          ...(hasAccuracy ? { ":acc": location.accuracyMeters } : {}),
+          ":open": "open",
+          ":inProgress": "in_progress",
+          ":filed": "311_filed",
+          ...(task.updatedAt ? { ":updatedAt": task.updatedAt } : {}),
+          ":now": new Date().toISOString(),
+        },
+      },
+    }));
+}
+
+/**
+ * @param {object} opts
+ * @param {{ruleId: string, description: string, title?: string, category?: string, revision?: number, requestId?: string, customAction?: {text:string,resolved:boolean}}} [opts.manualEdit]
  * @param {string} opts.tableName
  * @param {string} opts.siteId
  * @param {string} opts.assessmentId
@@ -1102,20 +1226,89 @@ export async function answerCondition(opts) {
     }
 
     const assessmentItem = assessmentResult.Item;
-    const conditionItem = conditionResult.Item;
+    let conditionItem = conditionResult.Item;
+    const priorCondition = conditionItem;
     if (assessmentItem.supersededByAssessmentId) {
       throw namedError(
         "AssessmentRevisionConflict",
         "Assessment has been replaced; reload its guidance",
       );
     }
-    if (conditionItem.status !== "needs_answer") {
+    if (
+      opts.manualEdit?.requestId &&
+      conditionItem.detailsEditId === opts.manualEdit.requestId
+    ) {
+      const taskItem = conditionItem.taskIds?.[0]
+        ? (
+            await ddb.send(
+              new GetCommand({
+                TableName: opts.tableName,
+                Key: taskKey(opts.siteId, conditionItem.taskIds[0]),
+                ConsistentRead: true,
+              }),
+            )
+          ).Item
+        : null;
+      return {
+        assessmentItem,
+        conditionItem,
+        taskItem: taskItem ?? null,
+        evaluation: evaluateCondition({
+          condition: {
+            category: conditionItem.analyzerCategory,
+            severity: conditionItem.severity,
+          },
+          answers: conditionItem.answers || {},
+          catalog:
+            opts.catalog ??
+            catalogForPolicyVersion(conditionItem.policyVersion),
+        }),
+      };
+    }
+    if (
+      opts.manualEdit &&
+      Number(assessmentItem.assessmentRevision || 0) !==
+        opts.manualEdit.revision
+    )
+      throw namedError(
+        "AssessmentRevisionConflict",
+        "Issue changed while editing",
+      );
+    if (
+      conditionItem.status !== "needs_answer" &&
+      !(opts.manualEdit && conditionItem.status === "manual_review")
+    ) {
       const err = namedError(
         "TransactionCanceledException",
         "Condition is not awaiting answers",
       );
       throw err;
     }
+
+    // Keep the condition's original source identity for dismissal receipts,
+    // but only publish tasks from evidence that still exists.
+    const checkId = String(
+      conditionItem.checkId || assessmentItem.checkId || "",
+    );
+    const originalEvidence = evidenceIds(conditionItem);
+    const survivingEvidence = [];
+    for (const artifactId of originalEvidence) {
+      const removed = checkId
+        ? await ddb.send(
+            new GetCommand({
+              TableName: opts.tableName,
+              Key: evidenceDeletionKey(opts.siteId, checkId, artifactId),
+              ConsistentRead: true,
+            }),
+          )
+        : { Item: undefined };
+      if (!removed.Item) survivingEvidence.push(artifactId);
+    }
+    if (originalEvidence.length && !survivingEvidence.length)
+      throw namedError(
+        "ConditionDismissed",
+        "Supporting evidence has been deleted",
+      );
 
     const policyVersion = String(
       conditionItem.policyVersion ?? assessmentItem.policyVersion ?? "",
@@ -1125,7 +1318,7 @@ export async function answerCondition(opts) {
       .../** @type {Record<string, unknown>} */ (conditionItem.answers ?? {}),
       ...opts.answers,
     };
-    const evaluation = evaluateCondition({
+    let evaluation = evaluateCondition({
       condition: {
         category: String(
           conditionItem.analyzerCategory ?? conditionItem.canonicalCategory,
@@ -1139,6 +1332,32 @@ export async function answerCondition(opts) {
           .reportedAt ?? "",
       ),
     });
+
+    if (opts.manualEdit) {
+      const rule = catalog.rules.find(
+        (candidate) => candidate.ruleId === opts.manualEdit?.ruleId,
+      );
+      if (!rule) throw namedError("NotFound", "Action not found");
+      evaluation = {
+        kind: "outcome",
+        category: rule.category,
+        rule,
+        outcome: rule.outcome,
+      };
+      conditionItem = {
+        ...conditionItem,
+        description: opts.manualEdit.description,
+        descriptionEdited: true,
+        ...(opts.manualEdit.title !== undefined
+          ? {
+              userFriendlyLabel: opts.manualEdit.title.trim(),
+              titleEdited: true,
+            }
+          : {}),
+        canonicalCategory: rule.category,
+        detailsEditId: opts.manualEdit.requestId,
+      };
+    }
 
     /** @type {Record<string, unknown> | null} */
     let taskItem = null;
@@ -1170,16 +1389,18 @@ export async function answerCondition(opts) {
             typeof conditionItem.description === "string"
               ? conditionItem.description
               : undefined,
+          ...(conditionItem.descriptionEdited
+            ? { descriptionEdited: true }
+            : {}),
           ...(conditionItem.translations
             ? { translations: conditionItem.translations }
             : {}),
-          sourceArtifactIds:
-            /** @type {{ artifactIds?: string[] }} */ (conditionItem.source)
-              ?.artifactIds ?? [],
-          source:
-            conditionItem.source && typeof conditionItem.source === "object"
+          sourceArtifactIds: survivingEvidence,
+          source: {
+            ...(conditionItem.source && typeof conditionItem.source === "object"
               ? /** @type {Record<string, unknown>} */ (conditionItem.source)
-              : {},
+              : {}),
+          },
         },
         conditionId: opts.conditionId,
         rule: evaluation.rule,
@@ -1187,6 +1408,51 @@ export async function answerCondition(opts) {
         shortId,
         now,
       });
+    }
+
+    if (taskItem && conditionItem.titleEdited) taskItem.titleEdited = true;
+    if (taskItem && opts.manualEdit) {
+      taskItem.actionOverride = {
+        ruleId: opts.manualEdit.ruleId,
+        selectedAt: now,
+      };
+      const custom = opts.manualEdit.customAction;
+      if (custom) {
+        const status = custom.resolved ? "completed" : "in_progress";
+        Object.assign(taskItem, {
+          status,
+          guidance: "",
+          appActions: [],
+          appActionStatus: "not_required",
+          customAction: {
+            ...custom,
+            text: custom.text.trim(),
+            recordedAt: now,
+          },
+          actionOverride: { type: "custom", selectedAt: now },
+          canBeInProgress: !custom.resolved,
+          ...(custom.resolved
+            ? {
+                completedAt: now,
+                resolvedAt: now,
+                completionMethod: "custom_action",
+              }
+            : {
+                inProgressAt: now,
+                agency: "other",
+                inProgressActionKind: "custom_action",
+                lastAnsweredPresencePeriod: 0,
+              }),
+          ...taskWorklistDateGsi(
+            opts.siteId,
+            status,
+            String(taskItem.kind),
+            Number(taskItem.severity || 0),
+            now,
+            String(taskItem.taskId),
+          ),
+        });
+      }
     }
 
     const status =
@@ -1212,18 +1478,11 @@ export async function answerCondition(opts) {
         evaluation.kind === "needs_answer" ? evaluation.question : null,
       updatedAt: now,
     };
-    if (evaluation.kind === "outcome") {
-      const sparseCondition = /** @type {Record<string, unknown>} */ (
-        updatedCondition
-      );
-      delete sparseCondition.gsi5pk;
-      delete sparseCondition.gsi5sk;
-    }
-
+    if (opts.manualEdit?.customAction) updatedCondition.outcome = null;
     const priorRevision = Number(assessmentItem.assessmentRevision ?? 0);
     const updatedAssessment = applyAssessmentConditionDelta({
       assessment: assessmentItem,
-      priorCondition: conditionItem,
+      priorCondition,
       nextCondition: updatedCondition,
       taskItem,
       now,
@@ -1247,7 +1506,7 @@ export async function answerCondition(opts) {
           Item: updatedCondition,
           ConditionExpression: "#status = :needsAnswer",
           ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: { ":needsAnswer": "needs_answer" },
+          ExpressionAttributeValues: { ":needsAnswer": priorCondition.status },
         },
       },
     ];
@@ -1262,10 +1521,67 @@ export async function answerCondition(opts) {
       });
     }
 
-    if (taskItem)
+    if (taskItem && opts.manualEdit?.customAction) {
+      const updateId = randomUUID();
+      const custom = opts.manualEdit.customAction;
+      const label = custom.resolved
+        ? "Site marked as resolved"
+        : "Other action taken";
+      taskItem.latestUpdateId = updateId;
+      taskItem.latestUpdateLabel = label;
+      tx.push({
+        Put: {
+          TableName: opts.tableName,
+          Item: {
+            ...taskUpdateKey(
+              opts.siteId,
+              String(taskItem.taskId),
+              now,
+              updateId,
+            ),
+            ...taskUpdateTimelineGsi(opts.siteId, now, updateId),
+            entityType: "task_update",
+            taskId: taskItem.taskId,
+            updateId,
+            type: custom.resolved ? "task_completed" : "action_taken",
+            label,
+            text: custom.text.trim(),
+            occurredAt: now,
+            actorId: "site-team",
+            documentationState: "closed",
+          },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      });
+    }
+
+    if (taskItem && !opts.manualEdit)
       tx.push(
         ...sf311Job(opts.tableName, opts.siteId, taskItem, "created", opts.env),
       );
+    if (conditionItem.checkId || assessmentItem.checkId)
+      tx.push(
+        ...evidencePublicationGuards(
+          opts.tableName,
+          opts.siteId,
+          String(conditionItem.checkId || assessmentItem.checkId),
+          survivingEvidence,
+        ),
+      );
+    const deletionKey = conditionDeletionKey(
+      opts.siteId,
+      assessmentItem,
+      conditionItem,
+    );
+    if (deletionKey)
+      tx.push({
+        ConditionCheck: {
+          TableName: opts.tableName,
+          Key: deletionKey,
+          ConditionExpression:
+            "attribute_not_exists(deletedAt) AND attribute_not_exists(dismissedAt)",
+        },
+      });
     try {
       await ddb.send(new TransactWriteCommand({ TransactItems: tx }));
       return {
@@ -1275,12 +1591,47 @@ export async function answerCondition(opts) {
         evaluation,
       };
     } catch (err) {
+      const reasons = /** @type {{CancellationReasons?: {Code?: string}[]}} */ (
+        err
+      )?.CancellationReasons;
       if (
-        err instanceof Error &&
-        err.name === "TransactionCanceledException" &&
-        attempt < 2
-      ) {
-        continue;
+        deletionKey &&
+        reasons?.[tx.length - 1]?.Code === "ConditionalCheckFailed"
+      )
+        throw namedError(
+          "ConditionDismissed",
+          "Condition has been dismissed; reload its guidance",
+        );
+      if (err instanceof Error && err.name === "TransactionCanceledException") {
+        // Re-evaluate surviving sources on retry, including when DynamoDB
+        // omits cancellation reasons. Never classify unrelated conflicts as deletion.
+        if (opts.manualEdit)
+          throw namedError(
+            "AssessmentRevisionConflict",
+            "Issue changed while editing",
+          );
+        if (attempt < 2) continue;
+        if (checkId && originalEvidence.length) {
+          const removed = await Promise.all(
+            originalEvidence.map(
+              async (id) =>
+                (
+                  await ddb.send(
+                    new GetCommand({
+                      TableName: opts.tableName,
+                      Key: evidenceDeletionKey(opts.siteId, checkId, id),
+                      ConsistentRead: true,
+                    }),
+                  )
+                ).Item,
+            ),
+          );
+          if (removed.every(Boolean))
+            throw namedError(
+              "ConditionDismissed",
+              "Supporting evidence has been deleted",
+            );
+        }
       }
       throw err;
     }
@@ -1340,6 +1691,17 @@ export async function completeTaskWithAppActions(opts) {
   ) {
     throw namedError("TaskCompletionInProgress", "Task completion in progress");
   }
+  const filingDecision =
+    opts.skipUserConfirmedActions !== true &&
+    hasUserConfirmed311Action(existing.Item) &&
+    is311SubmissionEnabled(opts.env ?? process.env)
+      ? await deliberate311Decision(
+          opts.tableName,
+          opts.siteId,
+          existing.Item,
+          now,
+        )
+      : undefined;
   if (
     opts.completionMethod === "311_filed" &&
     is311AsyncFilingEnabled(opts.env ?? process.env) &&
@@ -1356,6 +1718,7 @@ export async function completeTaskWithAppActions(opts) {
       siteId: opts.siteId,
       taskId: opts.taskId,
       task: existing.Item,
+      filingDecision,
       actorId: opts.actorId,
       duplicateChecks: opts.duplicateChecks,
       now: nowDate,
@@ -1396,6 +1759,12 @@ export async function completeTaskWithAppActions(opts) {
   }
   const claimed = {
     ...existing.Item,
+    ...(filingDecision
+      ? {
+          deliberate311DeliveryMode: filingDecision.mode,
+          deliberate311AcceptedAt: filingDecision.acceptedAt,
+        }
+      : {}),
     status: "completing",
     appActionStatus: "executing",
     completionStartedAt:
@@ -1417,6 +1786,7 @@ export async function completeTaskWithAppActions(opts) {
     new TransactWriteCommand({
       TransactItems: [
         ...(opts.duplicateChecks ?? []),
+        ...(filingDecision?.checks ?? []),
         {
           Put: {
             TableName: opts.tableName,
@@ -1453,20 +1823,10 @@ export async function completeTaskWithAppActions(opts) {
       : existing.Item.canBeInProgress === true;
 
   // Silent City notifications and their closure run on the durable background queue.
-  const appActionResults = [...executedAppActionResults];
-  if (
-    !executedAppActionResults.some(
-      (result) => result.code === "create_311_ticket",
-    )
-  ) {
-    appActionResults.unshift(
-      ...priorResults.filter((result) => result.code === "create_311_ticket"),
-    );
-  }
-  for (const prior of priorResults) {
-    if (!appActionResults.some((result) => result.code === prior.code))
-      appActionResults.push(prior);
-  }
+  const appActionResults = executedAppActionResults.reduce(
+    (results, result) => mergeAppActionResults(results, result),
+    [...priorResults],
+  );
   const appActionStatus = summarizeAppActionResults(appActionResults);
   // Whether THIS completion attempt failed — judged only on the actions it ran
   // for this trigger, NOT on the merged history. A completion for a trigger with
@@ -1499,8 +1859,8 @@ export async function completeTaskWithAppActions(opts) {
         new Error(String(result.reason ?? "app action failed")),
         {
           extra: {
-            ...(result.code === "create_311_ticket"
-              ? { eventType: "311_app_action_failed" }
+            ...(["create_311_ticket", "close_311_ticket"].includes(result.code)
+              ? { eventType: "311_app_action_failed", integration: "sf311" }
               : {}),
             taskId: opts.taskId,
             siteId: opts.siteId,
@@ -1523,7 +1883,7 @@ export async function completeTaskWithAppActions(opts) {
         : "completed",
     ...(appActionFailed || canBeInProgress
       ? {}
-      : { completedAt: now, resolvedAt: now }),
+      : { completedAt: now, resolvedAt: now, proofAddedAt: null }),
     ...(appActionFailed || canBeInProgress
       ? {}
       : { completionMethod: opts.completionMethod ?? "user_confirmed" }),
@@ -1702,8 +2062,15 @@ export async function supersedeOpenTasksForCondition(opts) {
     .filter((taskId) => typeof taskId === "string" && taskId)
     .map((taskId) => String(taskId));
 
-  for (let start = 0; start < tasks.length; start += MAX_TRANSACTION_ITEMS) {
-    let pending = tasks.slice(start, start + MAX_TRANSACTION_ITEMS);
+  for (
+    let start = 0;
+    start < tasks.length;
+    start += Math.floor(MAX_TRANSACTION_ITEMS / 2)
+  ) {
+    let pending = tasks.slice(
+      start,
+      start + Math.floor(MAX_TRANSACTION_ITEMS / 2),
+    );
     for (let attempt = 0; pending.length > 0; attempt += 1) {
       try {
         await ddb.send(
@@ -1742,7 +2109,7 @@ export async function supersedeOpenTasksForCondition(opts) {
  * @returns {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>}
  */
 function supersedeTaskWrites(tasks, opts, now) {
-  return tasks.map((task) => {
+  return tasks.flatMap((task) => {
     const taskId = String(task.taskId);
     const updated = {
       ...task,
@@ -1761,15 +2128,20 @@ function supersedeTaskWrites(tasks, opts, now) {
         taskId,
       ),
     };
-    return {
-      Put: {
-        TableName: opts.tableName,
-        Item: updated,
-        ConditionExpression: "#status = :open",
-        ExpressionAttributeNames: { "#status": "status" },
-        ExpressionAttributeValues: { ":open": "open" },
+    return [
+      ...(opts.reason === "analysis_condition_rejected"
+        ? sf311Job(opts.tableName, opts.siteId, updated, "deleted")
+        : []),
+      {
+        Put: {
+          TableName: opts.tableName,
+          Item: updated,
+          ConditionExpression: "#status = :open",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":open": "open" },
+        },
       },
-    };
+    ];
   });
 }
 
@@ -1884,7 +2256,7 @@ async function findOpenConditionTasks(opts) {
  * @param {Record<string, string>[]} opts.keys
  * @returns {Promise<Record<string, unknown>[]>}
  */
-async function batchGetAll({ tableName, keys }) {
+export async function batchGetAll({ tableName, keys }) {
   /** @type {Record<string, unknown>[]} */
   const items = [];
 
@@ -1916,4 +2288,98 @@ async function batchGetAll({ tableName, keys }) {
   }
 
   return items;
+}
+
+/** Receipt identity is evidence-scoped, independent of assessment revisions.
+ * @param {string} siteId @param {Record<string, any>} assessment @param {Record<string, any>} condition
+ */
+export function conditionDeletionKey(siteId, assessment, condition) {
+  const artifactId =
+    condition.source?.artifactIds?.[0] || condition.sourceArtifactIds?.[0];
+  const checkId = condition.checkId || assessment.checkId;
+  return artifactId && checkId && condition.conditionId
+    ? {
+        pk: `SITE#${siteId}`,
+        sk: `ISSUE_DELETION#${checkId}:${artifactId}:${condition.conditionId}`,
+      }
+    : null;
+}
+
+/** Project durable dismissals onto guidance without changing its stored policy outcome.
+ * @param {string} tableName @param {string} siteId
+ * @param {{assessment: Record<string, any> | null, conditions: Record<string, any>[], tasks: Record<string, any>[]}} guidance
+ */
+export async function withConditionDismissals(tableName, siteId, guidance) {
+  const keys = [...guidance.conditions, ...guidance.tasks].flatMap(
+    (condition) => {
+      const key = conditionDeletionKey(
+        siteId,
+        guidance.assessment || {},
+        condition,
+      );
+      return key ? [key] : [];
+    },
+  );
+  const evidenceKeys = [
+    ...guidance.conditions,
+    ...guidance.tasks.filter((task) => evidenceIds(task).length === 1),
+  ].flatMap((row) => {
+    const checkId = row.checkId || guidance.assessment?.checkId;
+    const ids = evidenceIds(row);
+    return checkId
+      ? ids.map((id) => evidenceDeletionKey(siteId, String(checkId), id))
+      : [];
+  });
+  keys.push(...evidenceKeys);
+  const receipts = keys.length
+    ? await batchGetAll({
+        tableName,
+        keys: [...new Map(keys.map((key) => [key.sk, key])).values()],
+      })
+    : [];
+  const dismissed = new Map(
+    receipts
+      .filter((row) => row.deletedAt || row.dismissedAt)
+      .map((row) => [row.sk, row]),
+  );
+  return {
+    ...guidance,
+    tasks: guidance.tasks.map((task) => {
+      const receipt = dismissed.get(
+        conditionDeletionKey(siteId, guidance.assessment || {}, task)?.sk,
+      );
+      const ids = evidenceIds(task);
+      const evidenceRemoved =
+        ids.length === 1 &&
+        task.checkId &&
+        dismissed.has(evidenceDeletionKey(siteId, task.checkId, ids[0]).sk) &&
+        retractableTask(task, ids[0]);
+      if (!receipt && !evidenceRemoved) return task;
+      return {
+        ...task,
+        status: "superseded",
+        updatedAt: String(
+          receipt?.dismissedAt || receipt?.deletedAt || task.updatedAt,
+        ),
+      };
+    }),
+    conditions: guidance.conditions.map((condition) =>
+      (evidenceIds(condition).length > 0 &&
+        (condition.checkId || guidance.assessment?.checkId) &&
+        evidenceIds(condition).every((id) =>
+          dismissed.has(
+            evidenceDeletionKey(
+              siteId,
+              condition.checkId || guidance.assessment?.checkId,
+              id,
+            ).sk,
+          ),
+        )) ||
+      dismissed.has(
+        conditionDeletionKey(siteId, guidance.assessment || {}, condition)?.sk,
+      )
+        ? { ...condition, status: "rejected", needsAnswer: null }
+        : condition,
+    ),
+  };
 }

@@ -1,5 +1,6 @@
 // @ts-check
 import { test, expect } from "../helpers/harness.js";
+import { routeHomeLists } from "../helpers/app.js";
 import { t } from "../helpers/i18n.js";
 
 const task = {
@@ -14,20 +15,10 @@ const task = {
 
 /** @param {import('@playwright/test').Page} page */
 async function history(page) {
-  await page.route("**/v1/tasks?*", (route) =>
-    route.fulfill({
-      json: {
-        tasks:
-          new URL(route.request().url()).searchParams.get("status") ===
-          "completed"
-            ? [task]
-            : [],
-      },
-    }),
-  );
-  await page.route("**/v1/checks?*", (route) =>
-    route.fulfill({ json: { checks: [] } }),
-  );
+  await routeHomeLists(page, {
+    checks: [],
+    tasks: (status) => (status === "completed" ? [task] : []),
+  });
   await page.goto("/today?filter=history");
   await page
     .locator('[data-task-id="history-timeline"] [data-action="update"]')
@@ -115,41 +106,46 @@ test("History timeline errors offer a working retry on the same card", async ({
   await expect(dialog).toContainText("Recovered timeline activity");
 });
 
-test("retrying an older History page retains earlier pages", async ({
-  page,
-}) => {
-  let fail = true;
-  await page.route("**/v1/tasks/history-timeline/updates*", (route) => {
-    const token = new URL(route.request().url()).searchParams.get("nextToken");
-    if (token === "page3" && fail)
-      return route.fulfill({ status: 503, json: { error: "offline" } });
-    const index = token === "page3" ? 3 : token === "page2" ? 2 : 1;
-    return route.fulfill({
-      json: {
-        task,
-        updates: [
-          {
-            updateId: `event-${index}`,
-            type: "note",
-            occurredAt: task.completedAt,
-            text: `Activity page ${index}`,
-          },
-        ],
-        nextToken: index < 3 ? `page${index + 1}` : null,
-      },
+for (const width of [390, 1280]) {
+  test(`retrying an older History page retains earlier pages at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    let fail = true;
+    await page.route("**/v1/tasks/history-timeline/updates*", (route) => {
+      const token = new URL(route.request().url()).searchParams.get(
+        "nextToken",
+      );
+      if (token === "page3" && fail)
+        return route.fulfill({ status: 503, json: { error: "offline" } });
+      const index = token === "page3" ? 3 : token === "page2" ? 2 : 1;
+      return route.fulfill({
+        json: {
+          task,
+          updates: [
+            {
+              updateId: `event-${index}`,
+              type: "note",
+              occurredAt: task.completedAt,
+              text: `Activity page ${index}`,
+            },
+          ],
+          nextToken: index < 3 ? `page${index + 1}` : null,
+        },
+      });
     });
+    await history(page);
+    const dialog = page.locator("dialog.task-update[open]");
+    await dialog.locator("[data-load-older]").click();
+    await expect(dialog).toContainText("Activity page 2");
+    await dialog.locator("[data-load-older]").click();
+    await expect(dialog.locator("[data-retry-timeline]")).toBeVisible();
+    fail = false;
+    await dialog.locator("[data-retry-timeline]").click();
+    for (const index of [1, 2, 3])
+      await expect(dialog).toContainText(`Activity page ${index}`);
   });
-  await history(page);
-  const dialog = page.locator("dialog.task-update[open]");
-  await dialog.locator("[data-load-older]").click();
-  await expect(dialog).toContainText("Activity page 2");
-  await dialog.locator("[data-load-older]").click();
-  await expect(dialog.locator("[data-retry-timeline]")).toBeVisible();
-  fail = false;
-  await dialog.locator("[data-retry-timeline]").click();
-  for (const index of [1, 2, 3])
-    await expect(dialog).toContainText(`Activity page ${index}`);
-});
+}
 
 test("City enrichment preserves focus on a later photo", async ({ page }) => {
   let release = () => {};

@@ -178,7 +178,7 @@ export const faq = [
   {
     id: "FAQ-36",
     title: "What do the three tabs mean?",
-    text: "“To do” shows issues needing an initial action. “In progress” shows issues that remain open after an action or escalation. “History” contains completed and other past outcomes. Appearing in History does not prove that an issue was resolved. History shows “Resolved” for explicitly resolved issues; other past outcomes may have no status note. Open the issue’s timeline to review recorded actions and updates.",
+    text: "“To do” shows issues needing an initial action and unanswered follow-up questions. Questions remain after finishing a check, reloading, or starting a later check. If questions cannot refresh while online, unverified questions are temporarily hidden, available tasks stay visible, and a message offers a retry. The lists refresh automatically while the app is open, without a background-check label. To refresh manually, pull down on the list below the tabs when it is at the top, then release. “In progress” shows issues that remain open after an action or escalation. “History” contains completed and other past outcomes. Appearing in History does not prove that an issue was resolved. History shows “Resolved” for explicitly resolved issues; other past outcomes may have no status note. Open the issue’s timeline to review recorded actions and updates.",
   },
   {
     id: "FAQ-37",
@@ -298,12 +298,12 @@ export const faq = [
   {
     id: "FAQ-60",
     title: "Can I use the app without internet?",
-    text: "No. Restore Wi-Fi or mobile data and retry.",
+    text: "Partly. If you have opened the app on this device before, it opens without internet and home shows your lists from the last time you were online. You can take photos, finish a check, and log care work; they are saved on the device and sent automatically when the connection returns. Photo results, new reports, and ticket updates need internet.",
   },
   {
     id: "FAQ-61",
     title: "Analysis or upload is stuck. Should I start again?",
-    text: "Check the connection and use “Try again” if available. Check the home screen for an existing record before creating another report. If all else fails, reload the page in your browser.",
+    text: "Keep the app open and check your connection. The app automatically retries interrupted uploads and analysis when possible, and waits while you are offline. If automatic retries are exhausted, use “Try again” when it becomes available. Retry continues from the failed step; you do not need to take the same photo again. The retry control is unavailable while offline or while a retry is already running. Check the home screen for an existing record before creating another report. If all else fails, reload the page in your browser.",
   },
   {
     id: "FAQ-62",

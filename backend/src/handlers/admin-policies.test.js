@@ -7,8 +7,15 @@ import {
 import { initialPolicyDocument } from "../analysis/guidance/policy-import.js";
 import { policyTexts } from "../analysis/guidance/policy-document.js";
 
-const { send } = vi.hoisted(() => ({ send: vi.fn() }));
+const { send, translate } = vi.hoisted(() => ({
+  send: vi.fn(),
+  translate: vi.fn(),
+}));
 vi.mock("../db.js", () => ({ ddb: { send } }));
+vi.mock("../analysis/api-key.js", () => ({ getAnalyzerApiKey: vi.fn() }));
+vi.mock("../analysis/analyzer-client.js", () => ({
+  createAnalyzerClient: () => ({ translate }),
+}));
 const handlers = await import("./admin-policies.js");
 
 /** @param {unknown} body @param {string} [role] @param {Record<string,string>} [pathParameters] */
@@ -36,6 +43,58 @@ beforeEach(() => {
 });
 
 describe("supervisor policy authoring", () => {
+  it("returns suggestions in request order without saving or substituting truncated text", async () => {
+    vi.stubEnv("ANALYZER_BASE_URL", "http://localhost");
+    vi.stubEnv("S3_UPLOAD_BUCKET", "synthetic-upload-bucket");
+    vi.stubEnv("SQS_QUEUE_URL", "http://localhost/synthetic-queue");
+    const long = "Sample instructions. ".repeat(12);
+    translate.mockResolvedValue({
+      items: [
+        {
+          id: "1",
+          translations: { es: { description: "Instrucciones de ejemplo." } },
+        },
+        { id: "0", translations: { es: { user_friendly_label: "Ejemplo" } } },
+      ],
+    });
+    try {
+      const response = await call(
+        handlers.suggestPolicyTranslations,
+        event({
+          locale: "es",
+          texts: ["Sample", long, "Missing"],
+        }),
+      );
+      expect(response).toEqual({
+        status: 200,
+        body: { suggestions: ["Ejemplo", "Instrucciones de ejemplo.", null] },
+      });
+      expect(translate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          languages: ["es"],
+          items: expect.arrayContaining([
+            { id: "0", user_friendly_label: "Sample", description: "Sample" },
+            expect.objectContaining({ id: "1", description: long }),
+          ]),
+        }),
+      );
+      expect(
+        (
+          await call(
+            handlers.suggestPolicyTranslations,
+            event({
+              locale: "en",
+              texts: ["Sample"],
+            }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("denies managers on every read and mutation before database access", async () => {
     for (const handler of Object.values(handlers))
       expect(

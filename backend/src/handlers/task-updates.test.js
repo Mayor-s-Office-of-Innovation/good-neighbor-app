@@ -1,13 +1,37 @@
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  GetCommand,
+  PutCommand,
+  TransactWriteCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { send, headObject, setObjectTags } = vi.hoisted(() => ({
+const {
+  send,
+  headObject,
+  setObjectTags,
+  storeTaskPhotoDisplay,
+  getObjectBytes,
+  downscaleImage,
+  storeThumbnail,
+  recordThumbnail,
+} = vi.hoisted(() => ({
   send: vi.fn(),
   headObject: vi.fn(),
   setObjectTags: vi.fn(),
+  storeTaskPhotoDisplay: vi.fn(),
+  getObjectBytes: vi.fn(),
+  downscaleImage: vi.fn(),
+  storeThumbnail: vi.fn(),
+  recordThumbnail: vi.fn(),
+}));
+vi.mock("../media/task-photo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  storeTaskPhotoDisplay,
 }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
-vi.mock("../s3.js", () => ({ headObject, setObjectTags }));
+vi.mock("../s3.js", () => ({ headObject, setObjectTags, getObjectBytes }));
+vi.mock("../media/downscale.js", () => ({ downscaleImage }));
+vi.mock("../media/thumbnail.js", () => ({ storeThumbnail, recordThumbnail }));
 
 const {
   createTaskUpdate,
@@ -32,6 +56,11 @@ function event(body, pathParameters = { taskId: "task-1" }) {
 
 describe("task update handlers", () => {
   beforeEach(() => {
+    storeTaskPhotoDisplay
+      .mockReset()
+      .mockImplementation(async ({ key, contentType }) =>
+        contentType === "image/jpeg" ? undefined : `${key}.display.jpg`,
+      );
     send.mockReset();
     headObject.mockReset().mockResolvedValue({
       contentType: "image/jpeg",
@@ -39,6 +68,18 @@ describe("task update handlers", () => {
       metadata: { "declared-bytes": "1024" },
     });
     setObjectTags.mockReset().mockResolvedValue({});
+    getObjectBytes.mockReset().mockResolvedValue({
+      bytes: Buffer.from("original"),
+      contentType: "image/jpeg",
+    });
+    downscaleImage.mockReset().mockResolvedValue({
+      bytes: Buffer.from("normalized"),
+      contentType: "image/jpeg",
+    });
+    storeThumbnail
+      .mockReset()
+      .mockImplementation(async ({ s3Key }) => `${s3Key}.thumb.webp`);
+    recordThumbnail.mockReset().mockResolvedValue({});
     process.env.DYNAMO_TABLE = "tasks";
     process.env.S3_UPLOAD_BUCKET = "uploads";
     process.env.SQS_QUEUE_URL = "analysis";
@@ -54,6 +95,329 @@ describe("task update handlers", () => {
     delete process.env.SF311_BASIC_AUTH_USER;
     delete process.env.SF311_BASIC_AUTH_PASS;
   });
+
+  it.each([13, 14, 15])(
+    "enforces the creation-age window for resolved notes: %i days",
+    async (days) => {
+      const task = {
+        pk: "SITE#site-1",
+        sk: "TASK#task-1",
+        taskId: "task-1",
+        status: "completed",
+        completionMethod: "site_team_resolved",
+        createdAt: new Date(Date.now() - days * 86400000).toISOString(),
+        resolvedAt: new Date().toISOString(),
+      };
+      send.mockImplementation(async (command) =>
+        command instanceof GetCommand && command.input.Key?.sk === task.sk
+          ? { Item: task }
+          : {},
+      );
+      const response = await createTaskUpdate(
+        event({
+          type: "note_photo_update",
+          notes: ["Observation"],
+          photoKeys: [],
+        }),
+      );
+      expect(response.statusCode).toBe(days < 14 ? 201 : 409);
+      expect(
+        send.mock.calls.some(
+          ([command]) => command instanceof TransactWriteCommand,
+        ),
+      ).toBe(days < 14);
+    },
+  );
+
+  it.each([false, true])(
+    "appends a note/photo and retains resolution, including a concurrent resolution: %s",
+    async (race) => {
+      const resolved = {
+        pk: "SITE#site-1",
+        sk: "TASK#task-1",
+        taskId: "task-1",
+        checkId: "check-1",
+        status: "completed",
+        completionMethod: "site_team_resolved",
+        resolvedAt: "2026-11-01T12:00:00Z",
+        completedAt: "2026-11-01T12:00:00Z",
+        updatedAt: "2026-11-01T12:00:00Z",
+        latestUpdateLabel: "Issue resolved",
+        proofAddedAt: "2026-11-01T12:01:00Z",
+      };
+      let conflict = race;
+      send.mockImplementation(async (command) => {
+        if (
+          command instanceof GetCommand &&
+          command.input.Key?.sk === resolved.sk
+        )
+          return {
+            Item: conflict
+              ? { ...resolved, status: "in_progress", updatedAt: "before" }
+              : resolved,
+          };
+        if (command instanceof TransactWriteCommand && conflict) {
+          conflict = false;
+          throw Object.assign(new Error("changed"), {
+            name: "TransactionCanceledException",
+          });
+        }
+        return {};
+      });
+      const response = await createTaskUpdate(
+        event({
+          type: "note_photo_update",
+          notes: ["A later observation"],
+          photoKeys: ["photo-1"],
+        }),
+      );
+      expect(response.statusCode).toBe(201);
+      const transaction = send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof TransactWriteCommand)
+        .at(-1);
+      const writes = /** @type {any[]} */ (
+        transaction?.input.TransactItems || []
+      );
+      const saved = writes.find(
+        (write) => write.Put?.Item?.sk === resolved.sk,
+      ).Put;
+      expect(saved.Item).toMatchObject({
+        status: "completed",
+        completionMethod: resolved.completionMethod,
+        resolvedAt: resolved.resolvedAt,
+        completedAt: resolved.completedAt,
+        proofAddedAt: resolved.proofAddedAt,
+        latestUpdateLabel: resolved.latestUpdateLabel,
+      });
+      expect(saved.ExpressionAttributeValues[":expected"]).toBe("completed");
+      expect(
+        writes.some(
+          (write) =>
+            write.Put?.Item?.entityType === "task_update" &&
+            write.Put.Item.notes?.[0] === "A later observation",
+        ),
+      ).toBe(true);
+      expect(writes).toHaveLength(3); // event, idempotency pointer, task; no repeated City job
+    },
+  );
+
+  it.each(["note", "photo", "empty", "race"])(
+    "preserves inferred legacy proof when appending a note: %s",
+    async (kind) => {
+      const task = {
+        pk: "SITE#site-1",
+        sk: "TASK#task-1",
+        taskId: "task-1",
+        status: "completed",
+        completionMethod: "site_team_resolved",
+        latestUpdateId: "completion",
+        latestUpdateLabel: "Resolved",
+        updatedAt: "before",
+      };
+      let conflict = kind === "race";
+      send.mockImplementation(async (command) => {
+        if (command instanceof GetCommand) {
+          if (command.input.Key?.sk === task.sk)
+            return {
+              Item: { ...task, updatedAt: conflict ? "before" : "after" },
+            };
+          if (command.input.Key?.sk.endsWith("#UPDATE_ID#completion"))
+            return { Item: { updateSk: "legacy-completion" } };
+          if (command.input.Key?.sk === "legacy-completion")
+            return {
+              Item: {
+                type: "task_completed",
+                occurredAt: "2026-11-01T12:00:00Z",
+                documentedAt: conflict
+                  ? "2026-11-01T12:01:00Z"
+                  : "2026-11-01T12:02:00Z",
+                notes:
+                  kind === "note" || kind === "race" ? ["Original proof"] : [],
+                photoKeys: kind === "photo" ? ["original-photo"] : [],
+              },
+            };
+        }
+        if (command instanceof TransactWriteCommand && conflict) {
+          conflict = false;
+          throw Object.assign(new Error("changed"), {
+            name: "TransactionCanceledException",
+          });
+        }
+        return {};
+      });
+      const response = await createTaskUpdate(
+        event({
+          type: "note_photo_update",
+          notes: ["Later observation"],
+          photoKeys: [],
+        }),
+      );
+      expect(response.statusCode).toBe(201);
+      const transaction = send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof TransactWriteCommand)
+        .at(-1);
+      const saved = transaction?.input.TransactItems?.find(
+        (write) => write.Put?.Item?.sk === task.sk,
+      )?.Put?.Item;
+      if (!saved) throw new Error("Missing task write");
+      expect(saved.proofAddedAt).toBe(
+        kind === "empty" ? null : "2026-11-01T12:02:00Z",
+      );
+      expect(saved.latestUpdateId).toBe("request-1");
+      expect(saved.status).toBe("completed");
+    },
+  );
+
+  it.each([
+    "note",
+    "photo",
+    "empty",
+    "foreign-photo",
+    "already-saved",
+    "expired-only",
+  ])("handles shared resolution proof: %s", async (kind) => {
+    const task = {
+      pk: "SITE#site-1",
+      sk: "TASK#task-1",
+      taskId: "task-1",
+      checkId: "check-1",
+      status: kind === "expired-only" ? "open" : "completed",
+      completionMethod: "site_team_resolved",
+      createdAt: "2020-01-01",
+      completedAt: "2020-01-02",
+      updatedAt: "2020-01-02",
+      actorId: "another-session",
+      proofAddedAt: kind === "already-saved" ? "2020-01-03" : null,
+    };
+    send.mockImplementation(async (command) => {
+      if (command instanceof GetCommand && command.input.Key?.sk === task.sk)
+        return { Item: task };
+      if (
+        command instanceof GetCommand &&
+        command.input.Key?.sk.includes("MEDIA") &&
+        kind === "photo"
+      )
+        return { Item: { taskId: "task-1", artifactId: "photo" } };
+      return {};
+    });
+    const response = await createTaskUpdate(
+      event({
+        type: "resolution_proof",
+        notes: kind === "empty" || kind.includes("photo") ? [] : ["Cleaned"],
+        photoKeys: kind.includes("photo") ? ["photo"] : [],
+      }),
+    );
+    const expected = ["note", "photo"].includes(kind)
+      ? 201
+      : ["empty", "foreign-photo"].includes(kind)
+        ? 400
+        : 409;
+    expect(response.statusCode).toBe(expected);
+    const writes = send.mock.calls.filter(
+      ([command]) => command instanceof TransactWriteCommand,
+    );
+    expect(writes).toHaveLength(expected === 201 ? 1 : 0);
+    if (expected === 201) {
+      const body = JSON.parse(response.body);
+      expect(body.task.status).toBe("completed");
+      expect(body.task.completedAt).toBe("2020-01-02");
+      expect(body.task.proofAddedAt).toBeTruthy();
+      expect(body.update.actorId).toBe("device-1");
+      expect(writes[0][0].input.TransactItems).toHaveLength(3);
+      expect(
+        writes[0][0].input.TransactItems.at(-1).Put.ConditionExpression,
+      ).toContain("attribute_not_exists(proofAddedAt)");
+    }
+  });
+
+  it("does not overwrite proof saved by another session during a race", async () => {
+    let committed = false;
+    send.mockImplementation(async (command) => {
+      if (
+        command instanceof GetCommand &&
+        command.input.Key?.sk === "TASK#task-1"
+      )
+        return {
+          Item: {
+            taskId: "task-1",
+            status: "completed",
+            completionMethod: "site_team_resolved",
+            updatedAt: committed ? "new" : "old",
+            proofAddedAt: committed ? "2026-10-28" : null,
+          },
+        };
+      if (command instanceof TransactWriteCommand) {
+        committed = true;
+        throw Object.assign(new Error("conflict"), {
+          name: "TransactionCanceledException",
+        });
+      }
+      return {};
+    });
+    const response = await createTaskUpdate(
+      event({ type: "resolution_proof", notes: ["My result"], photoKeys: [] }),
+    );
+    expect(response.statusCode).toBe(409);
+    const writes = send.mock.calls.filter(
+      ([command]) => command instanceof TransactWriteCommand,
+    );
+    expect(writes).toHaveLength(1);
+    expect(
+      writes[0][0].input.TransactItems.at(-1).Put.ConditionExpression,
+    ).toContain("updatedAt = :prior");
+  });
+
+  it.each(["missing", "closed", "in_progress"])(
+    "publishes and enforces ticket eligibility: %s",
+    async (scenario) => {
+      const task = {
+        taskId: "task-1",
+        status: scenario === "in_progress" ? "in_progress" : "completed",
+        completionMethod: "311_filed",
+        appActionResults:
+          scenario === "missing"
+            ? []
+            : [
+                {
+                  code: "create_311_ticket",
+                  payload: { tickets: [{ srNum: "123" }] },
+                },
+                {
+                  code: "close_311_ticket",
+                  payload: { closures: [{ srNum: "123", status: "closed" }] },
+                },
+              ],
+      };
+      send
+        .mockResolvedValueOnce({ Item: task })
+        .mockResolvedValueOnce({ Items: [] });
+      const detail = JSON.parse((await getTaskUpdates(event({}))).body);
+      expect(detail.task.canUpdate).toBe(scenario === "in_progress");
+      expect(detail.task.canRequestCityHelp).toBe(false);
+      send
+        .mockReset()
+        .mockResolvedValue({})
+        .mockResolvedValueOnce({ Item: task });
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const response = await createTaskUpdate(
+        event({
+          type: "note_photo_update",
+          notes: ["Local update"],
+          photoKeys: [],
+        }),
+      );
+      expect(response.statusCode).toBe(scenario === "in_progress" ? 201 : 409);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(
+        send.mock.calls.some(
+          ([command]) => command instanceof TransactWriteCommand,
+        ),
+      ).toBe(scenario === "in_progress");
+    },
+  );
 
   it.each([
     [false, true],
@@ -180,16 +544,108 @@ describe("task update handlers", () => {
     },
   );
 
-  it("registers update media without enqueuing analysis", async () => {
+  it.each(["image/jpeg", "image/heic", "image/heif"])(
+    "registers %s update media without enqueuing analysis",
+    async (contentType) => {
+      headObject.mockResolvedValue({
+        contentType,
+        contentLength: 1024,
+        metadata: { "declared-bytes": "1024" },
+      });
+      send
+        .mockResolvedValueOnce({
+          Item: {
+            taskId: "task-1",
+            status: "in_progress",
+            checkId: "check-1",
+          },
+        })
+        .mockResolvedValueOnce({});
+
+      const response = await /** @type {any} */ (
+        registerTaskUpdateMedia(
+          event({
+            checkId: "check-1",
+            artifactId: "photo-1",
+            s3Key: "checks/site-1/check-1/photo-1",
+            contentType,
+            contentLength: 1024,
+          }),
+        )
+      );
+
+      expect(response.statusCode).toBe(201);
+      expect(send.mock.calls[1][0]).toBeInstanceOf(TransactWriteCommand);
+      const [mediaPut, pointerPut] = send.mock.calls[1][0].input.TransactItems;
+      expect(mediaPut.Put.Item).toMatchObject({
+        sk: "TASK#task-1#MEDIA#photo-1",
+        purpose: "task_update",
+        taskId: "task-1",
+        artifactId: "photo-1",
+        contentLength: 1024,
+      });
+      expect(mediaPut.Put.Item.displayS3Key).toBe(
+        contentType === "image/jpeg"
+          ? undefined
+          : "checks/site-1/check-1/photo-1.display.jpg",
+      );
+      expect(pointerPut.Put.Item).toMatchObject({
+        sk: "CHECK#check-1#UPDATE_MEDIA#photo-1",
+        mediaSk: "TASK#task-1#MEDIA#photo-1",
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("returns registration without waiting for thumbnail work", async () => {
+    getObjectBytes.mockImplementation(() => new Promise(() => {}));
     send
+      .mockResolvedValueOnce({
+        Item: { taskId: "task-1", status: "in_progress", checkId: "check-1" },
+      })
+      .mockResolvedValueOnce({});
+    const response = await registerTaskUpdateMedia(
+      event({
+        checkId: "check-1",
+        artifactId: "photo-1",
+        s3Key: "checks/site-1/check-1/photo-1",
+        contentType: "image/jpeg",
+        contentLength: 1024,
+      }),
+    );
+    expect(response.statusCode).toBe(201);
+    expect(getObjectBytes).not.toHaveBeenCalled();
+    expect(storeThumbnail).not.toHaveBeenCalled();
+  });
+
+  it("does not redo the thumbnail on an exact retry that already has one", async () => {
+    const conflict = new Error("conflict");
+    conflict.name = "TransactionCanceledException";
+    send
+      .mockResolvedValueOnce({
+        Item: { taskId: "task-1", status: "in_progress", checkId: "check-1" },
+      })
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({
+        Item: {
+          sk: "TASK#task-1#MEDIA#photo-1",
+          taskId: "task-1",
+          checkId: "check-1",
+          artifactId: "photo-1",
+          s3Key: "checks/site-1/check-1/photo-1",
+          contentType: "image/jpeg",
+          contentLength: 1024,
+          thumbS3Key: "checks/site-1/check-1/photo-1.thumb.webp",
+        },
+      })
       .mockResolvedValueOnce({
         Item: {
           taskId: "task-1",
-          status: "in_progress",
           checkId: "check-1",
+          artifactId: "photo-1",
+          mediaSk: "TASK#task-1#MEDIA#photo-1",
         },
-      })
-      .mockResolvedValueOnce({});
+      });
 
     const response = await /** @type {any} */ (
       registerTaskUpdateMedia(
@@ -203,21 +659,8 @@ describe("task update handlers", () => {
       )
     );
 
-    expect(response.statusCode).toBe(201);
-    expect(send.mock.calls[1][0]).toBeInstanceOf(TransactWriteCommand);
-    const [mediaPut, pointerPut] = send.mock.calls[1][0].input.TransactItems;
-    expect(mediaPut.Put.Item).toMatchObject({
-      sk: "TASK#task-1#MEDIA#photo-1",
-      purpose: "task_update",
-      taskId: "task-1",
-      artifactId: "photo-1",
-      contentLength: 1024,
-    });
-    expect(pointerPut.Put.Item).toMatchObject({
-      sk: "CHECK#check-1#UPDATE_MEDIA#photo-1",
-      mediaSk: "TASK#task-1#MEDIA#photo-1",
-    });
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(response.statusCode).toBe(200);
+    expect(getObjectBytes).not.toHaveBeenCalled();
   });
 
   it("accepts an exact retry after a conditional media conflict", async () => {
@@ -531,4 +974,340 @@ describe("task update handlers", () => {
       );
     },
   );
+  it("records simulated City-help choices without preparing or sending a City note", async () => {
+    send
+      .mockResolvedValueOnce({
+        Item: {
+          pk: "SITE#site-1",
+          sk: "TASK#task-1",
+          taskId: "task-1",
+          status: "in_progress",
+          updatedAt: "2026-10-26T19:41:25Z",
+          appActionResults: [
+            {
+              code: "create_311_ticket",
+              status: "submitted",
+              payload: {
+                tickets: [
+                  { srNum: "SIM-synthetic", deliveryMode: "simulated" },
+                ],
+              },
+            },
+          ],
+        },
+      })
+      .mockResolvedValue({});
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const response = await createTaskUpdate(
+      event({
+        type: "note_photo_update",
+        notes: ["Still present"],
+        photoKeys: [],
+        cityHelpNeeded: false,
+      }),
+    );
+    expect(response.statusCode, response.body).toBe(201);
+    expect(fetch).not.toHaveBeenCalled();
+    const items = send.mock.calls.flatMap(
+      ([command]) => command.input.TransactItems || [],
+    );
+    const update = items.find(
+      (/** @type {any} */ row) => row.Put?.Item.entityType === "task_update",
+    )?.Put?.Item;
+    expect(update).toMatchObject({ cityHelpNeeded: false });
+    expect(update.cityNotePayload).toBeUndefined();
+  });
+  it.each(["completing", "completed"])(
+    "updates a recoverable %s filing without resubmitting tickets",
+    async (status) => {
+      const results = [
+        {
+          code: "create_311_ticket",
+          status: "failed",
+          reason: "fanout_incomplete",
+          payload: {
+            tickets: [{ srNum: "existing-1" }, { srNum: "existing-2" }],
+          },
+        },
+      ];
+      const task = {
+        pk: "SITE#site-1",
+        sk: "TASK#task-1",
+        taskId: "task-1",
+        status,
+        updatedAt: "2026-10-26T19:41:25Z",
+        completionLeaseExpiresAt: "2020-01-01T00:00:00Z",
+        completionMethod: "311_filed",
+        completedAt: "2026-10-26T19:41:25Z",
+        resolvedAt: "2026-10-26T19:41:25Z",
+        appActionStatus: "failed",
+        appActionResults: results,
+      };
+      send
+        .mockResolvedValueOnce({ Item: task })
+        .mockResolvedValueOnce({})
+        .mockResolvedValue({});
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const response = await createTaskUpdate(
+        event({
+          type: "note_photo_update",
+          notes: ["Still present"],
+          photoKeys: [],
+          cityHelpNeeded: true,
+        }),
+      );
+      expect(response.statusCode, response.body).toBe(201);
+      expect(fetch).not.toHaveBeenCalled();
+      const transaction = send.mock.calls.find(
+        ([command]) => command instanceof TransactWriteCommand,
+      )?.[0].input;
+      const write = transaction.TransactItems.find(
+        (/** @type {any} */ row) => row.Put?.Item.sk === "TASK#task-1",
+      ).Put;
+      expect(write.Item).toMatchObject({
+        status: "in_progress",
+        appActionStatus: "failed",
+        appActionResults: results,
+      });
+      expect(write.Item).not.toHaveProperty("resolvedAt");
+      expect(write.Item).not.toHaveProperty("completedAt");
+      expect(write.Item).not.toHaveProperty("completionLeaseExpiresAt");
+      expect(write.ConditionExpression).toContain("updatedAt = :prior");
+      expect(write.ConditionExpression).toContain(
+        "appActionResults = :priorResults",
+      );
+      if (status === "completing")
+        expect(write.ConditionExpression).toContain("#lease = :lease");
+      expect(
+        transaction.TransactItems.some(
+          (/** @type {any} */ row) =>
+            row.Put?.Item.entityType === "SF311_OUTBOX",
+        ),
+      ).toBe(false);
+      expect(JSON.parse(response.body).task.canUpdate).toBe(true);
+    },
+  );
+
+  it("rejects recovery when another worker has renewed the completion lease", async () => {
+    const expired = {
+      taskId: "task-1",
+      status: "completing",
+      completionLeaseExpiresAt: "2020-01-01T00:00:00Z",
+      updatedAt: "old",
+      appActionResults: [
+        {
+          code: "create_311_ticket",
+          payload: { tickets: [{ srNum: "existing" }] },
+        },
+      ],
+    };
+    send
+      .mockResolvedValueOnce({ Item: expired })
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        Object.assign(new Error("race"), {
+          name: "TransactionCanceledException",
+        }),
+      )
+      .mockResolvedValueOnce({ Items: [] })
+      .mockResolvedValueOnce({
+        Item: { ...expired, completionLeaseExpiresAt: "2099-01-01T00:00:00Z" },
+      })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] });
+    const response = await createTaskUpdate(
+      event({
+        type: "note_photo_update",
+        notes: ["Still present"],
+        photoKeys: [],
+        cityHelpNeeded: true,
+      }),
+    );
+    expect(response.statusCode).toBe(409);
+    expect(
+      send.mock.calls.filter(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toHaveLength(1);
+  });
+});
+
+it("does not register proof media when conversion fails", async () => {
+  const { InvalidTaskPhoto } = await import("../media/task-photo.js");
+  process.env.DYNAMO_TABLE = "tasks";
+  process.env.S3_UPLOAD_BUCKET = "uploads";
+  send.mockReset().mockResolvedValue({
+    Item: { taskId: "task-1", status: "completed", checkId: "check-1" },
+  });
+  headObject.mockResolvedValue({
+    contentType: "image/heic",
+    contentLength: 1024,
+    metadata: { "declared-bytes": "1024" },
+  });
+  storeTaskPhotoDisplay.mockRejectedValue(new InvalidTaskPhoto("bad image"));
+  const response = await registerTaskUpdateMedia(
+    event({
+      artifactId: "photo-1",
+      checkId: "check-1",
+      s3Key: "checks/site-1/check-1/photo-1",
+      contentType: "image/heic",
+      contentLength: 1024,
+    }),
+  );
+  expect(response.statusCode).toBe(422);
+  expect(
+    send.mock.calls.some(
+      ([command]) => command instanceof TransactWriteCommand,
+    ),
+  ).toBe(false);
+});
+
+describe("City help notes always use the outbox", () => {
+  const filedTask = {
+    pk: "SITE#site-1",
+    sk: "TASK#task-1",
+    taskId: "task-1",
+    status: "in_progress",
+    updatedAt: "2026-10-26T19:41:25Z",
+    appActionResults: [
+      {
+        code: "create_311_ticket",
+        status: "submitted",
+        payload: { tickets: [{ srNum: "123" }] },
+      },
+    ],
+  };
+  /** @type {Record<string, any> | undefined} */
+  let saved;
+  /** @type {ReturnType<typeof vi.fn>} */
+  let fetch;
+  beforeEach(() => {
+    process.env.DYNAMO_TABLE = "tasks";
+    process.env.S3_UPLOAD_BUCKET = "uploads";
+    process.env.SQS_QUEUE_URL = "analysis";
+    vi.stubEnv("GNP_311_SUBMISSION_ENABLED", "true");
+    vi.stubEnv("GNP_311_ASYNC_FILING", "true");
+    saved = undefined;
+    fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    send.mockReset().mockImplementation(async (command) => {
+      const sk = command.input.Key?.sk || "";
+      if (command instanceof GetCommand) {
+        if (sk === "TASK#task-1") return { Item: filedTask };
+        if (sk === "#META") return { Item: { name: "Example Site" } };
+        if (sk.includes("#UPDATE_ID#") && saved)
+          return { Item: { updateSk: "TASK#task-1#UPDATE#saved#request-1" } };
+        if (sk === "TASK#task-1#UPDATE#saved#request-1") return { Item: saved };
+      }
+      return {};
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+  const noNote = () =>
+    createTaskUpdate(
+      event({
+        type: "note_photo_update",
+        notes: ["Resolved on site"],
+        photoKeys: [],
+        cityHelpNeeded: false,
+      }),
+    );
+
+  it("commits the note job with the update and makes no HUB call", async () => {
+    const response = await noNote();
+    expect(response.statusCode, response.body).toBe(201);
+    expect(fetch).not.toHaveBeenCalled();
+    const items = send.mock.calls.flatMap(
+      ([command]) => command.input.TransactItems || [],
+    );
+    const update = items.find(
+      (/** @type {any} */ row) => row.Put?.Item.entityType === "task_update",
+    )?.Put?.Item;
+    expect(update).toMatchObject({
+      cityHelpNeeded: false,
+      cityNoteStatus: "pending",
+      cityNotePayload: { SRnum: "123" },
+    });
+    expect(
+      items.filter((row) => row.Put?.Item.entityType === "SF311_OUTBOX"),
+    ).toHaveLength(1);
+    const job = items.find(
+      (/** @type {any} */ row) => row.Put?.Item.entityType === "SF311_OUTBOX",
+    )?.Put;
+    expect(job.Item).toMatchObject({
+      sk: "SF311_JOB#task-1#note-request-1",
+      status: "pending",
+      trigger: "city_note",
+      updateSk: `TASK#task-1#UPDATE#${update.occurredAt}#request-1`,
+    });
+    expect(job.ConditionExpression).toBe("attribute_not_exists(pk)");
+  });
+
+  it("queues no job when City help is still needed", async () => {
+    const response = await createTaskUpdate(
+      event({
+        type: "note_photo_update",
+        notes: ["Still present"],
+        photoKeys: [],
+        cityHelpNeeded: true,
+      }),
+    );
+    expect(response.statusCode, response.body).toBe(201);
+    const items = send.mock.calls.flatMap(
+      ([command]) => command.input.TransactItems || [],
+    );
+    expect(
+      items.some(
+        (/** @type {any} */ row) => row.Put?.Item.entityType === "SF311_OUTBOX",
+      ),
+    ).toBe(false);
+  });
+
+  it("answers a replay from the saved update and makes sure its job exists", async () => {
+    saved = {
+      taskId: "task-1",
+      updateId: "request-1",
+      occurredAt: "saved",
+      type: "note_photo_update",
+      cityHelpNeeded: false,
+      cityNoteStatus: "unknown",
+      cityNotePayload: { SRnum: "123" },
+    };
+    const response = await noNote();
+    expect(response.statusCode, response.body).toBe(200);
+    expect(fetch).not.toHaveBeenCalled();
+    const put = send.mock.calls.find(
+      ([command]) => command instanceof PutCommand,
+    )?.[0];
+    expect(put.input.Item).toMatchObject({
+      sk: "SF311_JOB#task-1#note-request-1",
+      trigger: "city_note",
+      updateSk: "TASK#task-1#UPDATE#saved#request-1",
+    });
+    expect(
+      send.mock.calls.some(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toBe(false);
+  });
+
+  it("still queues atomically when the filing flag is off", async () => {
+    vi.stubEnv("GNP_311_ASYNC_FILING", "false");
+    const response = await noNote();
+    expect(response.statusCode).toBe(201);
+    expect(fetch).not.toHaveBeenCalled();
+    const items = send.mock.calls.flatMap(
+      ([command]) => command.input.TransactItems || [],
+    );
+    expect(
+      items.some(
+        (/** @type {any} */ row) => row.Put?.Item.entityType === "SF311_OUTBOX",
+      ),
+    ).toBe(true);
+  });
 });

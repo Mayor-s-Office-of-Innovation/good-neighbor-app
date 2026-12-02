@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.21"
+      version = "~> 6.71"
     }
     archive = {
       source  = "hashicorp/archive"
@@ -74,18 +74,36 @@ module "app" {
   bedrock_model_id            = var.bedrock_model_id
   analyzer_base_url           = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
   duplicate_analyzer_base_url = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
+  enable_support_chat         = true
+
+  # Good Neighbor - Prod feedback survey; identifiers only (key stored in Secrets Manager).
+  feedback_survey_id   = "01a184ca-e77d-0000-d993-bb815ab74819"
+  feedback_question_id = "47e4c35b-7e7c-4c84-9fb8-a9e9a35dfaca"
+
   # Production cutover enabled after deployed dev validation and comparison-key provisioning.
   enable_duplicate_detection               = true
   duplicate_worker_maximum_concurrency     = 20
   duplicate_comparison_requests_per_second = 3
   duplicate_comparison_cache_version       = "image-comparison-v2"
-  alarm_emails                             = var.alarm_emails
-  daily_cost_warning_usd                   = 50
-  enable_alarm_delivery_drills             = true
-  tags                                     = local.common_tags
-  sf311_media_domain_name                  = "media.${local.frontend_domain_name}"
-  sf311_media_zone_id                      = aws_route53_zone.goodneighbor.zone_id
+  # Production HUB credentials are populated out-of-band in Secrets Manager.
+  # Use the durable worker path already exercised in dev for every filing.
+  enable_311_submission   = true
+  enable_311_async_filing = true
+  # Production uses its own HUB host; the module defaults remain DEV endpoints.
+  sf311_createsr_url           = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/CREATESR/2.0/servicerequest"
+  sf311_updatesr_url           = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/UPDATESRREST/1.0/"
+  sf311_agency_lookup_url      = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/HUBWEB/1.0/lookup_agency_table"
+  sf311_latest_updates_url     = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/GETSTATUSUPDATESBYSOURCEAGENCY/1.0/new_updates_by_source_agency/{agencyID}"
+  alarm_emails                 = var.alarm_emails
+  daily_cost_warning_usd       = 50
+  enable_alarm_delivery_drills = true
+  tags                         = local.common_tags
+  sf311_media_domain_name      = "media.${local.frontend_domain_name}"
+  sf311_media_zone_id          = aws_route53_zone.goodneighbor.zone_id
 
-  frontend_domain_names    = local.frontend_domain_names
-  frontend_certificate_arn = aws_acm_certificate_validation.frontend.certificate_arn
+  frontend_domain_names           = local.frontend_domain_names
+  frontend_certificate_arn        = aws_acm_certificate_validation.frontend.certificate_arn
+  media_signing_public_key_pem    = var.media_signing_public_key_pem
+  duplicate_alarm_route_confirmed = var.duplicate_alarm_route_confirmed
+  posthog_digest_route_confirmed  = var.posthog_digest_route_confirmed
 }

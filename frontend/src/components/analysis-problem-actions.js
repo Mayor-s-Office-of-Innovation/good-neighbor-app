@@ -8,7 +8,7 @@
   elements: they differ in how failures surface (inline error vs toast vs
   local delete) and how they refresh afterwards (re-render vs full reload).
 */
-import { ApiError, rejectAnalysisCondition } from "../services/api.js";
+import { rejectAnalysisCondition } from "../services/api.js";
 import { refreshEvidenceAnalysis } from "../services/photo-analysis.js";
 import { getCurrentCheck } from "../state/check-session.js";
 import { t } from "../i18n/i18n.js";
@@ -19,10 +19,13 @@ import { t } from "../i18n/i18n.js";
  * @property {string} checkId
  * @property {string} artifactId
  * @property {string} taskId
+ * @property {string} [assessmentId]
  * @property {string} conditionId
  * @property {string} actionKind
  * @property {string} title
+ * @property {"selected"} [deletionMode]
  * @property {string} description
+ * @property {import("../state/pending-deletions.js").DeletedProblem[]} [deletionTargets]
  */
 
 /**
@@ -36,11 +39,15 @@ export function problemFromCard(card) {
     checkId: card.getAttribute("data-check-id") || "",
     artifactId: card.getAttribute("data-artifact-id") || "",
     taskId: card.getAttribute("data-task-id") || "",
+    assessmentId: card.getAttribute("data-assessment-id") || "",
     conditionId: card.getAttribute("data-condition-id") || "",
     actionKind: card.getAttribute("data-action-kind") || "",
     title:
       card.getAttribute("data-card-title") || t("card.title.problemFallback"),
-    description: card.getAttribute("data-card-description") || "",
+    description:
+      card.getAttribute("data-card-edit-description") ||
+      card.getAttribute("data-card-description") ||
+      "",
   };
 }
 
@@ -61,7 +68,7 @@ export function missingConditionMessage(problem, action) {
 
 /**
  * Reject a condition on the backend, then reconcile the local session:
- * - 404 (already gone): drop it locally if this is the current check
+ * - unconfirmed failures (including 404) propagate to the caller
  * - no assessment in the reply: drop it locally
  * - otherwise refresh the item's analysis from the reply; if that refresh
  *   fails, hand off to `onRefreshFailure`
@@ -73,23 +80,26 @@ export async function rejectProblemCondition(
   problem,
   { requestId, deleteLocally, onRefreshFailure },
 ) {
-  let result;
-  try {
-    result = await rejectAnalysisCondition(
-      problem.checkId,
-      problem.artifactId,
-      problem.conditionId,
-      {
-        reason: { key: "not_a_problem" },
-        ...(problem.taskId ? { taskId: problem.taskId } : {}),
-        caller: { request_id: requestId },
-      },
-    );
-  } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 404) throw err;
-    if (getCurrentCheck()?.id === problem.checkId) deleteLocally();
-    return;
-  }
+  // A 404 alone does not prove a durable dismissal. The backend returns 200
+  // only once a verified expired condition has an app-owned dismissal receipt.
+  const result = await rejectAnalysisCondition(
+    problem.checkId,
+    problem.artifactId,
+    problem.conditionId,
+    {
+      reason: { key: "not_a_problem" },
+      ...(problem.deletionMode ? { deletionMode: problem.deletionMode } : {}),
+      ...(problem.taskId ? { taskId: problem.taskId } : {}),
+      ...(problem.deletionTargets
+        ? {
+            deletionTaskIds: problem.deletionTargets.map(
+              (target) => target.taskId,
+            ),
+          }
+        : {}),
+      caller: { request_id: requestId },
+    },
+  );
   if (!result?.assessment) {
     deleteLocally();
     return;
@@ -102,4 +112,15 @@ export async function rejectProblemCondition(
       onRefreshFailure();
     });
   }
+}
+
+/** Open the shared editor while capture routes stay lazy-loaded.
+ * @param {CardProblem} problem
+ * @param {() => void} onChanged
+ */
+export function openProblemDetails(problem, onChanged) {
+  const trigger = document.activeElement;
+  void import("./task-details-dialog.js").then(({ openDescriptionDetails }) =>
+    openDescriptionDetails(problem, trigger, onChanged),
+  );
 }

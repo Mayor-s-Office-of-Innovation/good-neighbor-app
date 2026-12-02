@@ -1,4 +1,9 @@
 // @ts-nocheck -- lenient migration baseline (checkJs).
+import { answerCaptureQuestion } from "./capture-card-actions.js";
+import { showInlineError } from "./error-notice.js";
+import { patchHtml } from "../lib/patch-html.js";
+import { renderCaptureGrid } from "./capture-grid.js";
+import { CaptureFileQueue } from "../services/capture-files.js";
 import { resolveSessionTask } from "./session-task-resolution.js";
 import { openSessionDuplicate } from "./duplicate-issue-launcher.js";
 import { captureGuidance } from "../domain/capture-guidance.js";
@@ -21,19 +26,16 @@ import {
 */
 import "./perimeter-check.css";
 import {
+  showToast,
   show311FilingToast,
   show311ErrorToast,
   showActionSaveErrorToast,
-  showAnswerSaveErrorToast,
   showDeleteErrorToast,
-  showEditErrorToast,
-  showEditRefreshErrorToast,
-  showEditSavedToast,
-  showReanalysisErrorToast,
 } from "../state/toasts.js";
 import { requestId, setBusy, setDialogError } from "../lib/dialog-controls.js";
-import { getLocale, t } from "../i18n/i18n.js";
+import { t } from "../i18n/i18n.js";
 import {
+  openProblemDetails,
   missingConditionMessage,
   problemFromCard,
   rejectProblemCondition,
@@ -41,22 +43,23 @@ import {
 import { onDeletionsChange } from "../state/pending-deletions.js";
 import {
   deleteAnalysisCard,
+  prepareCardDeletion,
   isDeletingAnalysisCard,
 } from "./analysis-card-deletion.js";
 import { getSite } from "../db.js";
 import { navigate, replaceRoute } from "../router.js";
 import { openOverlayDialog, awaitOverlayUnwind } from "../dialog-history.js";
-import { announceScreenHeading } from "../screen-focus.js";
+import {
+  announceScreenHeading,
+  revealCaptureResults,
+} from "../screen-focus.js";
 import { mark } from "../services/instrument.js";
 import {
-  answerAnalysisQuestion,
-  analyzeNoIssueDescriptionEdit,
   analyzeEvidenceItem,
+  shouldResumeEvidenceItem,
   retryEvidenceItem,
-  refreshEvidenceAnalysis,
   removeEvidenceItem,
 } from "../services/photo-analysis.js";
-import { editAnalysisCondition } from "../services/api.js";
 import {
   expectedArtifactCountForCheck,
   finalizeCaptureScorecardInBackground,
@@ -79,8 +82,7 @@ import {
   getItems,
   getCurrentCheck,
   getFlowType,
-  addItem,
-  removeItem,
+  addCapturedPhoto,
   isCurrentSession,
   getAnalyzingOpen,
   setAnalyzingOpen,
@@ -93,7 +95,6 @@ import {
 import {
   shell,
   progressLine,
-  photoGrid,
   footer,
   analyzingSection,
 } from "./perimeter-check.templates.js";
@@ -104,7 +105,9 @@ import { trackEvent } from "../services/analytics.js";
 class PerimeterCheck extends HTMLElement {
   constructor() {
     super();
-    this._answeringConditionIds = new Set();
+    this._captureReadVersion = 0;
+    this._captureFiles = new CaptureFileQueue(true);
+    this._answeringConditionIds = new Map();
   }
 
   async connectedCallback() {
@@ -130,8 +133,9 @@ class PerimeterCheck extends HTMLElement {
     this._deletionUnsub = onDeletionsChange(() => {
       if (this.isConnected && !this._finishing) this._render();
     });
-    this._unsubscribe = onCheckSessionChange(() => {
-      if (this.isConnected && !this._finishing) this._render();
+    this._unsubscribe = onCheckSessionChange((changed) => {
+      if (changed && changed.id !== this._checkId) return;
+      if (this.isConnected && !this._finishing) this._requestRender();
     });
     this.innerHTML = shell();
     this._fileInput = this.querySelector("#file-input");
@@ -142,10 +146,6 @@ class PerimeterCheck extends HTMLElement {
     );
     this._analysisProgressDialog = this.querySelector(
       "#analysis-progress-dialog",
-    );
-    this._analysisEditDialog = this.querySelector("#analysis-edit-dialog");
-    this._analysisEditDescription = this.querySelector(
-      "#analysis-edit-description",
     );
 
     this.querySelector("#cancel")?.addEventListener("click", () =>
@@ -185,21 +185,33 @@ class PerimeterCheck extends HTMLElement {
     );
     this.addEventListener("click", (e) => this._onAnalysisClick(e));
     this._fileInput.addEventListener("change", () => this._onFilePicked());
-    [
-      this._analysisDeleteDialog,
-      this._analysisSuccessDialog,
-      this._analysisEditDialog,
-    ].forEach((dialog) => {
-      dialog?.addEventListener("click", (e) => {
-        if (e.target === dialog) dialog.close();
-      });
-    });
+    this.querySelector("#add-photo").addEventListener("click", () =>
+      this._openCamera(),
+    );
+    const gallery = /** @type {HTMLInputElement} */ (
+      this.querySelector("#gallery-input")
+    );
+    this.querySelector("[data-capture-upload]").addEventListener(
+      "click",
+      () => {
+        gallery.value = "";
+        markCameraOpen("/check");
+        gallery.click();
+      },
+    );
+    gallery.addEventListener("change", () => this._onFilePicked(gallery));
+    this._fileInput.oncancel = gallery.oncancel = clearCameraOpen;
+
+    [this._analysisDeleteDialog, this._analysisSuccessDialog].forEach(
+      (dialog) => {
+        dialog?.addEventListener("click", (e) => {
+          if (e.target === dialog) dialog.close();
+        });
+      },
+    );
     this.querySelector("#analysis-delete-confirm")?.addEventListener(
       "click",
       () => this._confirmDeleteProblem(),
-    );
-    this.querySelector("#analysis-edit-save")?.addEventListener("click", () =>
-      this._saveProblemEdit(),
     );
     this.querySelector("#analysis-success-undo")?.addEventListener(
       "click",
@@ -277,9 +289,18 @@ class PerimeterCheck extends HTMLElement {
     }
     const del = target.closest("[data-del]");
     if (del) {
-      removeItem(del.getAttribute("data-del"));
-      this._render();
+      void removeEvidenceItem(del.getAttribute("data-del")).catch(() => {
+        this._deleteError();
+      });
     }
+  }
+
+  _deleteError() {
+    showInlineError(t("card.failed.deleteError"), {
+      target: this,
+      key: "delete-evidence",
+      duration: 5000,
+    });
   }
 
   /**
@@ -300,11 +321,9 @@ class PerimeterCheck extends HTMLElement {
     }
     const toggle = target.closest("#toggle-analyzing");
     if (toggle) {
-      setAnalyzingOpen(!getAnalyzingOpen());
-      const replacement = this.querySelector("#toggle-analyzing");
-      if (replacement instanceof HTMLElement) {
-        replacement.focus({ preventScroll: true });
-      }
+      const opening = !getAnalyzingOpen();
+      setAnalyzingOpen(opening);
+      revealCaptureResults(this, opening);
     }
   }
 
@@ -319,16 +338,24 @@ class PerimeterCheck extends HTMLElement {
       openSessionDuplicate(button, this);
       return;
     }
+    if (action === "delete-failed-item") {
+      const button = target.closest("button");
+      const itemId = button
+        ?.closest("[data-item-id]")
+        ?.getAttribute("data-item-id");
+      if (!itemId || button.disabled) return;
+      button.disabled = true;
+      void removeEvidenceItem(itemId).catch(() => {
+        button.disabled = false;
+        this._deleteError();
+      });
+      return;
+    }
     if (action === "retry") {
       const card = button.closest(".analysis-card");
       const itemId = card?.getAttribute("data-item-id") || "";
-      if (itemId) retryEvidenceItem(itemId);
-      return;
-    }
-    if (action === "remove-item") {
-      const card = button.closest(".analysis-card");
-      const itemId = card?.getAttribute("data-item-id") || "";
-      if (itemId) this._removeFailedItem(itemId);
+      if (itemId && retryEvidenceItem(itemId))
+        button.setAttribute("disabled", "");
       return;
     }
 
@@ -369,6 +396,7 @@ class PerimeterCheck extends HTMLElement {
       title.textContent = t("analysis.deleteDialog.titleFor", {
         title: problem.title,
       });
+    void prepareCardDeletion(this, problem);
     openOverlayDialog(
       /** @type {HTMLDialogElement} */ (this._analysisDeleteDialog),
       "analysis-delete",
@@ -376,15 +404,9 @@ class PerimeterCheck extends HTMLElement {
   }
 
   _openEditProblem(problem) {
-    this._activeProblem = problem;
-    this._setDialogError("analysis-edit-error", "");
-    if (this._analysisEditDescription) {
-      this._analysisEditDescription.value = problem.description;
-    }
-    openOverlayDialog(
-      /** @type {HTMLDialogElement} */ (this._analysisEditDialog),
-      "analysis-edit",
-    );
+    openProblemDetails(problem, () => {
+      if (this.isConnected) return this._render();
+    });
   }
 
   async _confirmDeleteProblem() {
@@ -433,83 +455,6 @@ class PerimeterCheck extends HTMLElement {
     if (rejectConditionLocally(problem) && this.isConnected) this._render();
   }
 
-  async _saveProblemEdit() {
-    const problem = this._activeProblem;
-    if (!problem) return;
-    const description = this._analysisEditDescription?.value?.trim() || "";
-    if (description.length < 5) {
-      this._setDialogError(
-        "analysis-edit-error",
-        t("analysis.editDialog.tooShort"),
-      );
-      return;
-    }
-    if (description === problem.description.trim()) {
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      return;
-    }
-    if (!problem.conditionId) {
-      const button = this.querySelector("#analysis-edit-save");
-      setBusy(button, true);
-      this._setDialogError("analysis-edit-error", "");
-      try {
-        await analyzeNoIssueDescriptionEdit(problem.itemId, description);
-        this._analysisEditDialog?.close();
-        this._activeProblem = null;
-        this._render();
-        showEditSavedToast();
-      } catch (err) {
-        console.error("text-only no-issue reanalysis failed", err);
-        showReanalysisErrorToast();
-      } finally {
-        setBusy(button, false);
-      }
-      return;
-    }
-    if (!problem.checkId || !problem.artifactId) {
-      this._setDialogError(
-        "analysis-edit-error",
-        missingConditionMessage(problem, "edited"),
-      );
-      return;
-    }
-
-    const button = this.querySelector("#analysis-edit-save");
-    setBusy(button, true);
-    this._setDialogError("analysis-edit-error", "");
-    try {
-      const result = await editAnalysisCondition(
-        problem.checkId,
-        problem.artifactId,
-        problem.conditionId,
-        {
-          description,
-          language: getLocale(),
-          caller: { request_id: this._requestId("edit", problem) },
-        },
-      );
-      try {
-        await refreshEvidenceAnalysis(problem.itemId, result);
-      } catch (error) {
-        console.error("refresh after saved edit failed", error);
-        this._analysisEditDialog?.close();
-        this._activeProblem = null;
-        showEditRefreshErrorToast();
-        return;
-      }
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      this._render();
-      showEditSavedToast();
-    } catch (err) {
-      console.error("edit analysis condition failed", err);
-      showEditErrorToast();
-    } finally {
-      setBusy(button, false);
-    }
-  }
-
   async _resolveProblem(problem) {
     if (!problem.taskId) {
       openOverlayDialog(
@@ -520,10 +465,7 @@ class PerimeterCheck extends HTMLElement {
     }
 
     if (problem.actionKind === "escalation") {
-      openOverlayDialog(
-        /** @type {HTMLDialogElement} */ (this._analysisProgressDialog),
-        "analysis-progress",
-      );
+      show311FilingToast(problem);
       try {
         const result = await completeCardAction(problem.taskId, {
           completionMethod: "311_filed",
@@ -534,7 +476,6 @@ class PerimeterCheck extends HTMLElement {
           return;
         }
         this._markProblemResolved(problem);
-        show311FilingToast(result.task);
       } catch (err) {
         console.error("escalation failed", err);
         this._analysisProgressDialog?.close();
@@ -557,44 +498,11 @@ class PerimeterCheck extends HTMLElement {
   }
 
   async _answerProblemQuestion(problem, button) {
-    if (!(button instanceof HTMLButtonElement)) return;
-    const answerKey = button.getAttribute("data-answer-key") || "";
-    const answerValue = button.getAttribute("data-answer-value") === "true";
-    if (!problem.itemId || !problem.conditionId || !answerKey) {
-      showAnswerSaveErrorToast();
-      return;
-    }
-    if (this._answeringConditionIds.has(problem.conditionId)) return;
-
-    this._answeringConditionIds.add(problem.conditionId);
-    setQuestionAnswerBusy(this, problem.conditionId, true);
-    try {
-      await answerAnalysisQuestion(
-        problem.itemId,
-        problem.conditionId,
-        answerKey,
-        answerValue,
-      );
-      this._render();
-    } catch (err) {
-      console.error("answer condition failed", err);
-      showAnswerSaveErrorToast();
-    } finally {
-      this._answeringConditionIds.delete(problem.conditionId);
-      setQuestionAnswerBusy(this, problem.conditionId, false);
-    }
+    return answerCaptureQuestion(this, problem, button);
   }
 
   _markProblemResolved(problem) {
     if (resolveConditionLocally(problem)) this._render();
-  }
-
-  /** Drop a failed, never-uploaded photo from the session entirely. */
-  _removeFailedItem(itemId) {
-    const item = findItem(itemId);
-    if (!item) return;
-    if (item.upload?.status === "uploaded") return;
-    removeItem(itemId);
   }
 
   /**
@@ -646,11 +554,13 @@ class PerimeterCheck extends HTMLElement {
 
   /** Finish is disabled until the completion rule is met; this is the backstop. */
   _done() {
-    if (!isPerimeterCheckComplete(getCurrentCheck())) return;
+    if (this._captureFiles.busy || !isPerimeterCheckComplete(getCurrentCheck()))
+      return;
     this._finishCheck();
   }
 
   async _finishCheck() {
+    if (this._captureFiles.busy) return;
     const check = getCurrentCheck();
     const expectedArtifacts = expectedArtifactCountForCheck(check);
     this._finishing = true;
@@ -688,51 +598,70 @@ class PerimeterCheck extends HTMLElement {
     this._fileInput.click();
   }
 
-  _onFilePicked() {
+  _onFilePicked(input = this._fileInput) {
     clearCameraOpen();
-    const file = this._fileInput.files && this._fileInput.files[0];
-    if (!file) return;
-    mark("camera:picked", { bytes: file.size, type: file.type });
-    void trackEvent("photo_picked", {
-      flow: "perimeter",
-      photo_bytes: file.size,
-      photo_type: file.type,
-    });
-    if (this._fileReader?.readyState === FileReader.LOADING) {
-      this._fileReader.abort();
-    }
+    const files = [...(input?.files || [])];
+    if (input) input.value = "";
+    if (!files.length) return;
+    if (input === this._fileInput)
+      mark("camera:picked", { bytes: files[0].size, type: files[0].type });
     const originCheckId = this._checkId;
-    const reader = new FileReader();
-    this._fileReader = reader;
-    reader.onload = () => {
-      if (!this.isConnected || !isCurrentSession(originCheckId, "perimeter")) {
-        this._fileReader = null;
-        return;
-      }
-      this._fileReader = null;
-      if (typeof reader.result === "string") {
-        this._addPhoto(reader.result);
-      }
-    };
-    reader.onerror = () => {
-      this._fileReader = null;
-    };
-    reader.onabort = () => {
-      this._fileReader = null;
-    };
-    reader.readAsDataURL(file);
+    const version = this._captureReadVersion;
+    const rejected = this._captureFiles.enqueue(
+      files,
+      getItems(),
+      () =>
+        this.isConnected &&
+        !this._finishing &&
+        version === this._captureReadVersion &&
+        isCurrentSession(originCheckId, "perimeter"),
+      (dataUrl) => this._addPhoto(dataUrl),
+      () => this._requestRender(),
+    );
+    if (rejected)
+      showToast({
+        title: t("capture.files.rejectedTitle"),
+        message: t("capture.files.rejectedMessage", { count: rejected }),
+        tone: "warning",
+        duration: 0,
+      });
+    for (const file of files)
+      void trackEvent("photo_picked", {
+        flow: "perimeter",
+        photo_bytes: file.size,
+        photo_type: file.type,
+      });
   }
 
-  _addPhoto(dataUrl) {
-    const record = addItem({ kind: "photo", dataUrl });
-    if (record) {
-      setAnalyzingOpen(true);
-      analyzeEvidenceItem(record.id);
+  async _addPhoto(file) {
+    try {
+      const record = await addCapturedPhoto(file);
+      if (record) {
+        setAnalyzingOpen(true);
+        analyzeEvidenceItem(record.id);
+      }
+    } catch {
+      showToast({
+        title: t("capture.saveFailed.title"),
+        message: t("capture.saveFailed.message"),
+        tone: "warning",
+        duration: 0,
+      });
     }
-    this._render();
+    this._requestRender();
+  }
+
+  _requestRender() {
+    if (this._renderFrame) return;
+    this._renderFrame = requestAnimationFrame(() => {
+      this._renderFrame = null;
+      if (this.isConnected && !this._finishing) this._render();
+    });
   }
 
   _render() {
+    // Keep the answered question present until its confirmation has been seen.
+    if (this._answeringConditionIds.size) return;
     if (isDeletingAnalysisCard(this) || isCompletingAnalysisCard(this)) return;
     const check = getCurrentCheck();
     if (!check) return;
@@ -744,51 +673,62 @@ class PerimeterCheck extends HTMLElement {
       check,
       check.captureGuidanceContext?.titleKey,
     );
-    this.querySelector(".check-timeline__title").textContent = t(
-      guidance.titleKey,
-    );
+    const title = this.querySelector(".check-timeline__title");
+    const titleText = t(guidance.titleKey);
+    if (title.textContent !== titleText) title.textContent = titleText;
     const progress = this.querySelector("#check-progress");
     progress.hidden = guidance.photos === 0;
-    progress.innerHTML = progressLine(guidance);
+    patchHtml(progress, progressLine(guidance));
     const grid = this.querySelector("#shotgrid");
     grid.classList.toggle(
       "shotgrid--empty",
       photos.length === 0 && !description,
     );
-    grid.innerHTML = photoGrid(photos, description);
+    renderCaptureGrid(grid, photos, description);
 
     const evidence = getItems();
-    this.querySelector("#capture-labels").innerHTML = captureLabels(getItems());
-    this.querySelector("#check-footer").innerHTML = footer({
-      items: evidence,
-      analyzingOpen: getAnalyzingOpen(),
-      complete: status.complete,
-    });
-    const existingTray = this.querySelector("#analysis-tray");
-    existingTray?.remove();
-    if (getAnalyzingOpen() && evidence.length) {
-      this.querySelector("#check-footer").insertAdjacentHTML(
-        "afterend",
-        analyzingSection(evidence, check.id, {
-          startedAt: check.startedAt,
-          siteName: this._site?.name || "",
-          siteAddress: this._site?.address || "",
-        }),
-      );
+    patchHtml(this.querySelector("#capture-labels"), captureLabels(getItems()));
+    patchHtml(
+      this.querySelector("#check-footer"),
+      footer({
+        items: evidence,
+        analyzingOpen: getAnalyzingOpen(),
+        complete: !this._captureFiles.busy && status.complete,
+      }),
+    );
+    let tray = this.querySelector("#capture-tray-slot");
+    if (!tray) {
+      tray = document.createElement("div");
+      tray.id = "capture-tray-slot";
+      this.querySelector("#check-footer").after(tray);
     }
-    for (const conditionId of this._answeringConditionIds) {
-      setQuestionAnswerBusy(this, conditionId, true);
+    patchHtml(
+      tray,
+      getAnalyzingOpen() && evidence.length
+        ? analyzingSection(evidence, check.id, {
+            startedAt: check.startedAt,
+            siteName: this._site?.name || "",
+            siteAddress: this._site?.address || "",
+          })
+        : "",
+    );
+    for (const {
+      itemId,
+      conditionId,
+    } of this._answeringConditionIds.values()) {
+      setQuestionAnswerBusy(this, conditionId, true, { itemId });
     }
-    this._startElapsedTicker();
+    if (!this._elapsedTicker) this._startElapsedTicker();
   }
 
   disconnectedCallback() {
+    if (this._renderFrame) cancelAnimationFrame(this._renderFrame);
+    this._renderFrame = null;
+    this._captureReadVersion += 1;
+    this._captureFiles = new CaptureFileQueue(true);
     this._guidanceAbort?.abort();
     // Only an abnormal document death leaves the marker behind.
     clearCameraOpen();
-    if (this._fileReader?.readyState === FileReader.LOADING) {
-      this._fileReader.abort();
-    }
     this._stopElapsedTicker();
     this._deletionUnsub?.();
     this._unsubscribe?.();
@@ -797,20 +737,5 @@ class PerimeterCheck extends HTMLElement {
 
 customElements.define("perimeter-check", PerimeterCheck);
 
-export function shouldResumeEvidenceItem(item) {
-  const analysisStatus = item?.analysis?.status;
-  const hasArtifact = Boolean(
-    item?.analysis?.artifactId || item?.upload?.artifactId,
-  );
-  const hasUploadedArtifact = Boolean(
-    item?.upload?.status === "uploaded" && hasArtifact,
-  );
-  const isRetryableTextRegistration = Boolean(
-    item?.kind === "text" && analysisStatus === "failed" && !hasArtifact,
-  );
-  return Boolean(
-    ["queued", "analyzing"].includes(analysisStatus) ||
-      (analysisStatus === "failed" &&
-        (hasUploadedArtifact || isRetryableTextRegistration)),
-  );
-}
+// Re-exported for existing callers; the rule lives with the pipeline.
+export { shouldResumeEvidenceItem };

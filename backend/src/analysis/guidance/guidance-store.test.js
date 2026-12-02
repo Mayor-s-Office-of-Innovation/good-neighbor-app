@@ -21,7 +21,51 @@ const {
   getAssessmentGuidance,
   storeEvaluatedAssessment,
   supersedeOpenTasksForCondition,
+  withConditionDismissals,
 } = await import("./guidance-store.js");
+
+it.each([0, 1, 2])(
+  "dismisses multi-source guidance only when all sources are deleted (%i)",
+  async (count) => {
+    send.mockReset();
+    send.mockImplementation(async (command) => {
+      expect(command).toBeInstanceOf(BatchGetCommand);
+      const keys = batchKeys(command);
+      expect(
+        keys.filter((key) => key.sk.startsWith("EVIDENCE_DELETION#")),
+      ).toHaveLength(2);
+      return {
+        Responses: {
+          table: ["a", "b"].slice(0, count).map((id) => ({
+            pk: "SITE#site",
+            sk: `EVIDENCE_DELETION#["check","${id}"]`,
+            deletedAt: "now",
+          })),
+        },
+      };
+    });
+    const result = await withConditionDismissals("table", "site", {
+      assessment: { checkId: "check" },
+      tasks: [],
+      conditions: [
+        {
+          conditionId: "shared",
+          status: "needs_answer",
+          source: { artifactIds: ["a", "b"] },
+        },
+        {
+          conditionId: "no-source",
+          status: "needs_answer",
+          source: { artifactIds: [] },
+        },
+      ],
+    });
+    expect(result.conditions.map((row) => row.status)).toEqual([
+      count === 2 ? "rejected" : "needs_answer",
+      "needs_answer",
+    ]);
+  },
+);
 
 /**
  * @param {BatchGetCommand} command
@@ -57,6 +101,105 @@ describe("storeEvaluatedAssessment", () => {
     send.mockReset();
     send.mockResolvedValue({});
   });
+
+  it.each([1, 24])(
+    "keeps maximum admitted tasks, jobs and %i evidence guards atomic",
+    async (evidenceCount) => {
+      const evidence = Array.from(
+        { length: evidenceCount },
+        (_, i) => `artifact-${i}`,
+      );
+      const condition = {
+        category: "Litter",
+        severity: 1,
+        sourceArtifactIds: evidence,
+      };
+      const input = {
+        siteId: "site-1",
+        assessmentId: "budget",
+        checkId: "check-1",
+        reportedAt: "2026-10-30T12:00:00Z",
+        rawAssessment: { artifactId: evidence[0] },
+        conditions: [condition],
+      };
+      const limit = Math.floor((100 - 2 - evidenceCount) / 3);
+      input.conditions = Array.from({ length: limit }, () => ({
+        ...condition,
+      }));
+      mockTaskShortIdAllocation();
+      let sequence = 0;
+      const result = await storeEvaluatedAssessment(input, {
+        tableName: "table",
+        idFactory: () => `task-${sequence++}`,
+        env: { GNP_311_SUBMISSION_ENABLED: "true" },
+      });
+      const transaction = send.mock.calls
+        .map(([command]) => command)
+        .find((command) => command instanceof TransactWriteCommand);
+      const items = transaction?.input.TransactItems || [];
+      expect(result.taskItems).toHaveLength(limit);
+      expect(items.filter((item) => item.ConditionCheck)).toHaveLength(
+        evidenceCount,
+      );
+      expect(
+        items.filter((item) => item.Put?.Item?.entityType === "SF311_OUTBOX"),
+      ).toHaveLength(limit);
+      expect(items.length).toBeLessThanOrEqual(100);
+      send.mockClear();
+      input.conditions.push(condition);
+      await expect(
+        storeEvaluatedAssessment(input, {
+          tableName: "table",
+          env: { GNP_311_SUBMISSION_ENABLED: "true" },
+        }),
+      ).rejects.toMatchObject({ name: "TransactionTooLarge" });
+      expect(send).not.toHaveBeenCalled();
+      input.conditions.pop();
+      send.mockImplementation(async (command) => {
+        if (command instanceof GetCommand)
+          return { Item: result.assessmentItem };
+        if (command instanceof QueryCommand)
+          return { Items: result.conditionItems };
+        if (command instanceof BatchGetCommand)
+          return { Responses: { table: result.taskItems } };
+        return {};
+      });
+      const revision = {
+        ...input,
+        assessmentId: "revision",
+        previousAssessmentId: "budget",
+      };
+      const retained = await storeEvaluatedAssessment(revision, {
+        tableName: "table",
+      });
+      expect(retained.taskItems.map((task) => task.taskId)).toEqual(
+        result.taskItems.map((task) => task.taskId),
+      );
+      expect(
+        send.mock.calls.some(([command]) => command instanceof UpdateCommand),
+      ).toBe(false);
+      send.mockClear();
+      await expect(
+        storeEvaluatedAssessment(
+          {
+            ...revision,
+            conditions: input.conditions.map((condition) => ({
+              ...condition,
+              description: "Changed evidence",
+            })),
+          },
+          { tableName: "table", env: { GNP_311_SUBMISSION_ENABLED: "true" } },
+        ),
+      ).rejects.toMatchObject({ name: "TransactionTooLarge" });
+      expect(
+        send.mock.calls.some(
+          ([command]) =>
+            command instanceof UpdateCommand ||
+            command instanceof TransactWriteCommand,
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("stores the assessment, conditions, and immediately resolvable tasks", async () => {
     mockTaskShortIdAllocation();
@@ -115,7 +258,9 @@ describe("storeEvaluatedAssessment", () => {
     });
     const command = send.mock.calls[2][0];
     expect(command).toBeInstanceOf(TransactWriteCommand);
-    const writes = /** @type {any[]} */ (command.input.TransactItems);
+    const writes = /** @type {any[]} */ (command.input.TransactItems).filter(
+      (write) => !write.ConditionCheck,
+    );
     expect(writes).toHaveLength(5);
 
     const assessment = writes[0].Put.Item;
@@ -156,9 +301,9 @@ describe("storeEvaluatedAssessment", () => {
       },
       taskIds: ["task-1"],
       resolvedToTasks: true,
-      gsi4pk: "SITE#site-1#CONDITION#SEV#3",
-      gsi4sk: "2026-08-18T12:00:00.000Z#asm-1#001-litter",
     });
+    // Conditions carry no index keys: GSI4/GSI5 were removed, nothing read them.
+    expect(litter).not.toHaveProperty("gsi4pk");
     expect(litter).not.toHaveProperty("gsi5pk");
 
     const graffiti = writes[2].Put.Item;
@@ -168,10 +313,8 @@ describe("storeEvaluatedAssessment", () => {
       status: "needs_answer",
       needsAnswer: { key: "onsite" },
       resolvedToTasks: false,
-      gsi4pk: "SITE#site-1#CONDITION#SEV#2",
-      gsi5pk: "SITE#site-1#CONDITION#UNRESOLVED",
-      gsi5sk: "2026-08-18T12:00:00.000Z#SEV#2#asm-1#002-graffiti",
     });
+    expect(graffiti).not.toHaveProperty("gsi5pk");
     expect(graffiti).not.toHaveProperty("translations");
 
     const task = writes[3].Put.Item;
@@ -318,7 +461,6 @@ describe("storeEvaluatedAssessment", () => {
     expect(writes[1].Put.Item).toMatchObject({
       status: "manual_review",
       resolvedToTasks: false,
-      gsi5pk: "SITE#site-1#CONDITION#UNRESOLVED",
     });
     expect(writes).toHaveLength(2);
   });
@@ -367,13 +509,12 @@ describe("answerCondition", () => {
       answers: {},
       taskIds: [],
       source: { artifactIds: ["art-1"] },
-      gsi5pk: "SITE#site-1#CONDITION#UNRESOLVED",
-      gsi5sk: "x",
     };
     send.mockResolvedValueOnce({
       Item: { ...assessmentBase, assessmentRevision: 0 },
     });
     send.mockResolvedValueOnce({ Item: condition });
+    send.mockResolvedValueOnce({}); // evidence is still present
     mockTaskShortIdAllocation({
       providerShortCode: "MOI",
       siteShortCode: "CIT",
@@ -398,6 +539,7 @@ describe("answerCondition", () => {
       },
     });
     send.mockResolvedValueOnce({ Item: condition });
+    send.mockResolvedValueOnce({}); // evidence is still present
     mockTaskShortIdAllocation({
       providerShortCode: "MOI",
       siteShortCode: "CIT",
@@ -420,8 +562,8 @@ describe("answerCondition", () => {
       now: new Date("2026-08-18T12:02:00.000Z"),
     });
 
-    expect(send).toHaveBeenCalledTimes(10);
-    const finalTx = send.mock.calls[9][0];
+    expect(send).toHaveBeenCalledTimes(12);
+    const finalTx = send.mock.calls[11][0];
     expect(finalTx).toBeInstanceOf(TransactWriteCommand);
     expect(finalTx.input.TransactItems[0].Put).toMatchObject({
       ConditionExpression:
@@ -1366,12 +1508,16 @@ describe("completeTaskWithAppActions with async 311 filing", () => {
       siteId: "site-1",
       taskId: "task-1",
       task: existing,
+      filingDecision: expect.objectContaining({
+        mode: "production",
+        acceptedAt: now.toISOString(),
+      }),
       actorId: "user-1",
       duplicateChecks: undefined,
       now,
     });
-    // Only the task read: no claim, no HUB call, no final write.
-    expect(send).toHaveBeenCalledTimes(1);
+    // Read the task and Site flag; no claim, HUB call or final write.
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the in-request path while 311 submission is off", async () => {
@@ -1977,7 +2123,8 @@ describe("assessment refresh preserves unchanged conditions", () => {
 
     expect(result.assessmentItem.reportedAt).toBe("2026-09-10T19:00:00Z");
     expect(result.assessmentItem.gsi1sk).toContain("2026-09-10T19:00:00Z");
-    expect(result.conditionItems[0].gsi4sk).toContain("2026-09-10T19:00:00Z");
+    // A retained condition's pinned time was only observable through its GSI4
+    // sort key, which no longer exists; the assessment assertions cover the pin.
   });
 
   it("does not reuse answers from different evidence", async () => {
@@ -2168,4 +2315,363 @@ describe("assessment refresh preserves unchanged conditions", () => {
       ),
     ).toHaveLength(1);
   });
+});
+
+it("atomically rejects an answer when another device confirms dismissal", async () => {
+  send.mockReset();
+  send.mockResolvedValueOnce({
+    Item: {
+      assessmentId: "a",
+      checkId: "check",
+      policyVersion: "actions-escalations-v3",
+    },
+  });
+  send.mockResolvedValueOnce({
+    Item: {
+      conditionId: "c",
+      status: "needs_answer",
+      analyzerCategory: "Unrecognized",
+      policyVersion: "actions-escalations-v3",
+      source: { artifactIds: ["artifact"] },
+    },
+  });
+  send.mockResolvedValueOnce({}); // evidence is still present
+  send.mockImplementationOnce(async (command) => {
+    const tx = command.input.TransactItems;
+    expect(tx.at(-1).ConditionCheck).toMatchObject({
+      Key: { pk: "SITE#site", sk: "ISSUE_DELETION#check:artifact:c" },
+      ConditionExpression:
+        "attribute_not_exists(deletedAt) AND attribute_not_exists(dismissedAt)",
+    });
+    throw Object.assign(new Error("dismissal won"), {
+      name: "TransactionCanceledException",
+      CancellationReasons: tx.map(
+        (/** @type {any} */ _, /** @type {number} */ i) => ({
+          Code: i === tx.length - 1 ? "ConditionalCheckFailed" : "None",
+        }),
+      ),
+    });
+  });
+  await expect(
+    answerCondition({
+      tableName: "table",
+      siteId: "site",
+      assessmentId: "a",
+      conditionId: "c",
+      answers: {},
+    }),
+  ).rejects.toMatchObject({ name: "ConditionDismissed" });
+  expect(send).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  "survives",
+  "all-deleted",
+  "deletion-race",
+  "single-deleted",
+  "single-race",
+  "unrelated-conflict",
+  "partial-race",
+  "last-attempt-deletion",
+])("answers shared evidence safely: %s", async (mode) => {
+  send.mockReset();
+  const assessment = {
+    assessmentId: "a",
+    checkId: "check",
+    policyVersion: "actions-escalations-v3",
+    assessmentRevision: 0,
+  };
+  const condition = {
+    conditionId: "c",
+    assessmentId: "a",
+    checkId: "check",
+    status: "needs_answer",
+    analyzerCategory: "Graffiti",
+    canonicalCategory: "Graffiti",
+    severity: 2,
+    policyVersion: "actions-escalations-v3",
+    source: {
+      artifactIds: mode.startsWith("single") ? ["live"] : ["deleted", "live"],
+    },
+  };
+  let raced = false;
+  let writes = 0;
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand) {
+      const sk = command.input.Key?.sk;
+      if (sk === "ASSESSMENT#a") return { Item: assessment };
+      if (sk === "ASSESSMENT#a#COND#c") return { Item: condition };
+      if (sk?.startsWith("EVIDENCE_DELETION#"))
+        return (sk.includes('"deleted"') &&
+          (mode !== "partial-race" || raced)) ||
+          mode === "all-deleted" ||
+          mode === "single-deleted" ||
+          (raced && mode !== "partial-race")
+          ? { Item: { deletedAt: "now" } }
+          : {};
+      return { Item: { providerShortCode: "MOI", siteShortCode: "CIT" } };
+    }
+    if (command instanceof UpdateCommand)
+      return { Attributes: { nextTaskDisplayNumber: 1 } };
+    if (
+      command instanceof TransactWriteCommand &&
+      ([
+        "deletion-race",
+        "single-race",
+        "unrelated-conflict",
+        "last-attempt-deletion",
+      ].includes(mode) ||
+        (mode === "partial-race" && !raced))
+    ) {
+      writes++;
+      raced =
+        mode !== "unrelated-conflict" &&
+        (mode !== "last-attempt-deletion" || writes === 3);
+      throw Object.assign(new Error("evidence removed"), {
+        name: "TransactionCanceledException",
+      });
+    }
+    return {};
+  });
+  const promise = answerCondition({
+    tableName: "table",
+    siteId: "site",
+    assessmentId: "a",
+    conditionId: "c",
+    answers: { onsite: false },
+  });
+  if (!["survives", "partial-race"].includes(mode))
+    await expect(promise).rejects.toMatchObject({
+      name:
+        mode === "unrelated-conflict"
+          ? "TransactionCanceledException"
+          : "ConditionDismissed",
+    });
+  else {
+    const result = await promise;
+    expect(result.taskItem?.sourceArtifactIds).toEqual(["live"]);
+    const tx = /** @type {any[]} */ (
+      send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof TransactWriteCommand)
+        .at(-1)?.input.TransactItems || []
+    );
+    const guards = tx
+      .filter((entry) => entry.ConditionCheck)
+      .map((entry) => entry.ConditionCheck.Key.sk);
+    expect(guards).toEqual([
+      'EVIDENCE_DELETION#["check","live"]',
+      "ISSUE_DELETION#check:deleted:c",
+    ]);
+    expect(
+      /** @type {any} */ (result.conditionItem.source).artifactIds,
+    ).toEqual(["deleted", "live"]);
+  }
+});
+
+describe("manual clarification replacement", () => {
+  const assessment = {
+    pk: "SITE#site-1",
+    sk: "ASSESSMENT#manual",
+    assessmentId: "manual",
+    assessmentRevision: 3,
+    policyVersion: activeCatalog().policyVersion,
+    summary: { totalConditions: 1, conditionsNeedAnswer: 1 },
+  };
+  const condition = {
+    pk: "SITE#site-1",
+    sk: "ASSESSMENT#manual#COND#one",
+    conditionId: "one",
+    assessmentId: "manual",
+    status: "needs_answer",
+    policyVersion: activeCatalog().policyVersion,
+    analyzerCategory: "Litter",
+    canonicalCategory: "Litter",
+    severity: 1,
+    description: "Original synthetic description",
+    taskIds: [],
+    needsAnswer: { key: "test" },
+  };
+  const options = {
+    tableName: "table",
+    siteId: "site-1",
+    assessmentId: "manual",
+    conditionId: "one",
+    answers: {},
+    idFactory: () => "manual-task",
+  };
+  beforeEach(() => send.mockReset());
+  it.each([null, false, true])(
+    "atomically retires the question without silent filing (custom resolved=%s)",
+    async (resolved) => {
+      const custom = resolved !== null;
+      send
+        .mockResolvedValueOnce({ Item: assessment })
+        .mockResolvedValueOnce({ Item: condition });
+      mockTaskShortIdAllocation({
+        providerShortCode: "MOI",
+        siteShortCode: "CIT",
+        nextTaskDisplayNumber: 43,
+      });
+      send.mockResolvedValue({});
+      const result = await answerCondition({
+        ...options,
+        manualEdit: {
+          revision: 3,
+          requestId: "manual-edit",
+          ruleId: "LITTER-2",
+          title: "Corrected title",
+          description: "Corrected observation",
+          ...(custom
+            ? { customAction: { text: "Asked a teammate", resolved } }
+            : {}),
+        },
+      });
+      expect(result.conditionItem).toMatchObject({
+        status: "tasks_created",
+        needsAnswer: null,
+        userFriendlyLabel: "Corrected title",
+        titleEdited: true,
+      });
+      expect(result.assessmentItem.summary).toMatchObject({
+        conditionsNeedAnswer: 0,
+        conditionsResolvedToTasks: 1,
+        openTaskCount: custom ? 0 : 1,
+      });
+      expect(result.taskItem).toMatchObject({
+        userFriendlyLabel: "Corrected title",
+        description: "Corrected observation",
+        titleEdited: true,
+        status: custom ? (resolved ? "completed" : "in_progress") : "open",
+      });
+      if (custom) expect(result.taskItem?.guidance).toBe("");
+      const tx = send.mock.calls.find(
+        ([command]) => command instanceof TransactWriteCommand,
+      )?.[0].input.TransactItems;
+      expect(
+        tx.some(
+          (/** @type {any} */ entry) =>
+            entry.Put?.Item.entityType === "SF311_OUTBOX",
+        ),
+      ).toBe(false);
+      expect(tx[0].Put.ExpressionAttributeValues[":priorRevision"]).toBe(3);
+    },
+  );
+  it("rejects a stale editor after another answer or edit", async () => {
+    send
+      .mockResolvedValueOnce({ Item: { ...assessment, assessmentRevision: 4 } })
+      .mockResolvedValueOnce({ Item: condition });
+    await expect(
+      answerCondition({
+        ...options,
+        manualEdit: {
+          revision: 3,
+          ruleId: "LITTER-2",
+          description: "Corrected description",
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AssessmentRevisionConflict" });
+    expect(
+      send.mock.calls.some(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toBe(false);
+  });
+});
+
+it("edits a retained task after another issue on its photo is removed", async () => {
+  send.mockReset();
+  send.mockResolvedValue({});
+  mockTaskShortIdAllocation();
+  const input = {
+    siteId: "site-1",
+    assessmentId: "original",
+    checkId: "check",
+    reportedAt: "2026-11-03T12:00:00Z",
+    rawAssessment: { artifactId: "photo" },
+    conditions: ["survivor", "removed"].map((conditionId) => ({
+      conditionId,
+      category: "Litter",
+      severity: 1,
+      description: `Synthetic ${conditionId} issue`,
+      sourceArtifactIds: ["photo"],
+    })),
+  };
+  let sequence = 0;
+  const original = await storeEvaluatedAssessment(input, {
+    tableName: "table",
+    idFactory: () => `task-${sequence++}`,
+  });
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand)
+      return {
+        Item:
+          command.input.Key?.sk === "ASSESSMENT#original"
+            ? original.assessmentItem
+            : undefined,
+      };
+    if (command instanceof QueryCommand)
+      return { Items: original.conditionItems };
+    if (command instanceof BatchGetCommand)
+      return { Responses: { table: original.taskItems } };
+    return {};
+  });
+  const successor = await storeEvaluatedAssessment(
+    {
+      ...input,
+      assessmentId: "successor",
+      previousAssessmentId: "original",
+      conditions: [input.conditions[0]],
+    },
+    { tableName: "table" },
+  );
+  const survivor = successor.taskItems[0];
+  expect(successor.taskItems).toHaveLength(1);
+  expect(survivor.taskId).toBe(original.taskItems[0].taskId);
+  expect(survivor.assessmentId).toBe("original");
+  const rows = [
+    { ...original.assessmentItem, supersededByAssessmentId: "successor" },
+    successor.assessmentItem,
+    ...successor.conditionItems,
+    {
+      pk: "SITE#site-1",
+      sk: 'GUIDANCE_CURRENT#["check","photo"]',
+      assessmentId: "successor",
+    },
+  ];
+  send.mockImplementation(async (command) => ({
+    Item: rows.find(
+      (row) =>
+        row.pk === command.input.Key.pk && row.sk === command.input.Key.sk,
+    ),
+  }));
+  const { descriptionWrites } = await import(
+    "../../handlers/description-edits.js"
+  );
+  const edit = await descriptionWrites({
+    table: "table",
+    siteId: "site-1",
+    task: survivor,
+    title: "Edited surviving issue",
+    description: "Corrected surviving issue text",
+  });
+  expect(edit.writes[0]).toMatchObject({
+    Update: { Key: { sk: "ASSESSMENT#successor" } },
+  });
+  expect(edit.writes[1]).toMatchObject({
+    Update: { Key: { sk: "ASSESSMENT#successor#COND#survivor" } },
+  });
+  expect(edit.condition).toMatchObject({
+    description: "Corrected surviving issue text",
+    userFriendlyLabel: "Edited surviving issue",
+  });
+  // A reload still returns the original task provenance; it must remain editable.
+  await expect(
+    descriptionWrites({
+      table: "table",
+      siteId: "site-1",
+      task: { ...survivor },
+      description: "Another correction after reload",
+    }),
+  ).resolves.toMatchObject({ tasks: [survivor] });
 });

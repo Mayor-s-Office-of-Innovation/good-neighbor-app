@@ -1,4 +1,9 @@
 // @ts-nocheck -- lenient migration baseline (checkJs). Ratchet target: remove this line and add JSDoc types, one file per PR. See memory step2-gnp-port-scope.
+import "./styles/overlays.css";
+import { startErrorPresentation } from "./components/error-notice.js";
+import { mountConnectionBanner } from "./components/connection-banner.js";
+startErrorPresentation();
+mountConnectionBanner();
 /*
   Bootstrap: register the icon library, load styles + Web Awesome components,
   register our own components, mount the app.
@@ -19,9 +24,10 @@
   package, so the app remains fully CDN-free at runtime while matching the official
   Web Awesome Figma kit.
 
-  (No service worker ships in the MVP — real offline/precaching is a later pass; see
-  vite.config.js and memory step2-gnp-port-scope. The manifest + icons in /public do
-  ship, so the app is installable where the browser allows it without one.)
+  A service worker precaches the built app so it opens offline (deployed dev and
+  prod; not the local Vite dev server — see services/service-worker.js and
+  vite.config.js). The manifest + icons in
+  /public make it installable.
 */
 // Error capture installs FIRST — this is the first import in the module graph,
 // and the module self-installs its `error` + `unhandledrejection` listeners at
@@ -30,11 +36,16 @@
 import "./services/error-report.js";
 // Load photo renewal and its styles only when a screen renders a photo.
 // Observe until the first instance; defining the element upgrades all instances.
+const photoModules = new Set();
 const photoObserver = new MutationObserver(loadArtifactPhotos);
 function loadArtifactPhotos() {
-  if (!document.querySelector("artifact-photo")) return;
-  photoObserver.disconnect();
-  void import("./components/artifact-photo.js");
+  for (const tag of ["artifact-photo", "capture-photo"]) {
+    if (photoModules.has(tag) || !document.querySelector(tag)) continue;
+    photoModules.add(tag);
+    if (tag === "artifact-photo") void import("./components/artifact-photo.js");
+    else void import("./components/capture-photo.js");
+  }
+  if (photoModules.size === 2) photoObserver.disconnect();
 }
 photoObserver.observe(document.body, { childList: true, subtree: true });
 loadArtifactPhotos();
@@ -54,15 +65,12 @@ registerIconLibrary("default", {
 });
 
 // Web Awesome base styles and component behavior utilities. Layout, spacing,
-// and typography use our own styles; importing utilities.css also ships those
-// unused utility classes and exceeds the main CSS budget.
+// typography, and pre-upgrade visibility use our own styles. The app uses
+// its own .visually-hidden class; keep unused visibility, size, placeholder,
+// and wa-cloak utilities out of the main CSS bundle.
 import "@awesome.me/webawesome/dist/styles/layers.css";
 import "@awesome.me/webawesome/dist/styles/native.css";
-import "@awesome.me/webawesome/dist/styles/utilities/fouce.css";
-import "@awesome.me/webawesome/dist/styles/utilities/visually-hidden.css";
 import "@awesome.me/webawesome/dist/styles/utilities/scroll-lock.css";
-import "@awesome.me/webawesome/dist/styles/utilities/placeholder.css";
-import "@awesome.me/webawesome/dist/styles/utilities/size.css";
 import "@awesome.me/webawesome/dist/styles/utilities/variants.css";
 // Match the official Figma kit: Default theme + Default palette. The theme
 // stylesheet imports the palette and uses only local/system font stacks.
@@ -92,6 +100,11 @@ import "./components/site-setup.js";
 import "./components/app-toasts.js";
 import "./components/app-root.js";
 
+// Checks finished offline wait on the device; send them when the connection
+// returns (services/check-submissions.js).
+import { startCheckSubmissionRecovery } from "./services/check-submissions.js";
+startCheckSubmissionRecovery();
+
 // Page views + app events (services/analytics.js): one `$pageview` per route
 // change, beaconed to our own intake and forwarded to PostHog server-side
 // with browser/OS/device properties. No vendor SDK ships.
@@ -101,3 +114,6 @@ startPageViewTracking({ currentRoute, onRouteChange });
 
 import { startCareSubmissionRecovery } from "./services/care-submissions.js";
 startCareSubmissionRecovery();
+
+import { registerServiceWorker } from "./services/service-worker.js";
+registerServiceWorker();

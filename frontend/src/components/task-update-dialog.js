@@ -1,3 +1,5 @@
+import { validPhotoAttachments } from "../domain/attachment-files.js";
+import { t } from "../i18n/i18n.js";
 import {
   map311StatusResponse,
   taskWith311Status,
@@ -6,23 +8,22 @@ import { openOverlayDialog, onBackdropDismiss } from "../dialog-history.js";
 import "./timeline.css";
 import "./task-update-dialog.css";
 import {
-  ApiError,
   createTaskUpdate,
   documentTaskUpdate,
-  getMediaUrl,
   getTaskUpdates,
   get311RequestDetails,
   uploadTaskUpdatePhoto,
 } from "../services/api.js";
 import { showTaskUpdateErrorToast } from "../state/toasts.js";
+import { cachedMediaUrls } from "../services/task-evidence.js";
 import { taskArtifactIds, submitted311Ticket } from "../domain/home-tasks.js";
 import { taskMediaUrl } from "../domain/task-media.js";
 import {
   emptyTaskUpdateNotes,
   hasUnsavedTaskUpdateDraft,
-  MAX_TASK_UPDATE_PHOTOS,
   MAX_TASK_UPDATE_TEXT,
 } from "../domain/task-update-draft.js";
+import { cityNoteInFlight } from "../domain/task-updates.js";
 import {
   taskUpdateActionEditor,
   taskUpdateActionPhotos,
@@ -31,6 +32,19 @@ import {
   taskUpdateNoteEditor,
   taskUpdateTimeline,
 } from "./task-update-dialog.templates.js";
+import { bindYesNoChoice } from "./yes-no-choice.js";
+
+// While a City note is still sending, re-check its status this often, for up
+// to this many times (about two minutes); after that, the next open shows it.
+export const CITY_NOTE_POLL_MS = 10_000;
+export const CITY_NOTE_POLL_LIMIT = 12;
+
+/** @param {Record<string, any>[] | undefined} updates */
+function updateIds(updates) {
+  return new Set(
+    (updates || []).map((update) => update.updateId).filter(Boolean),
+  );
+}
 
 export class TaskUpdateDialog extends HTMLElement {
   /** @type {boolean | undefined} */
@@ -41,40 +55,42 @@ export class TaskUpdateDialog extends HTMLElement {
     this._task = null;
     /** @type {Record<string, any> | null} */
     this._detail = null;
-    this._savingNotes = false;
+    this._saveController = null;
+    this._activeSave = null;
+    this._boundDialogs = new WeakSet();
     this._results = false;
     this._mode = "timeline";
     this._editorOnly = false;
     /** @type {boolean | null | undefined} */
     this._cityHelpNeeded = undefined;
     this._requests = new Map();
+    /** @type {Map<string, ReturnType<Crypto["randomUUID"]>>} */
+    this._resolutionIds = new Map();
     this._cityUpdates = [];
     this._loadGeneration = 0;
     /** @type {Set<AbortController>} */
     this._timelineReads = new Set();
     this._timelineFrame = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._notePollTimer = null;
+    /** Update ids on the newest timeline page, the only page polling re-reads. */
+    this._newestPageIds = new Set();
     this._retryToken = "";
     /** @type {Record<string, any> | null} */
     this._pendingEvent = null;
-    /**
-     * Results mode opened before the completion response: resolves to the
-     * documentation event once it lands (null when there is none).
-     * @type {Promise<Record<string, any> | null> | null}
-     */
-    this._completion = null;
     /** @type {File[]} */
     this._files = [];
     this._actionText = "";
     this._noteDrafts = emptyTaskUpdateNotes();
     this._noteIndex = 0;
     /** @type {string[]} */
-    this._filePreviews = [];
+    this._previews = [];
     this._open = false;
     this._state = "idle";
     this._nextToken = null;
     /** @type {Map<File, Promise<string>>} */
-    this._fileUploads = new Map();
-    /** @type {Map<string, string>} */
+    this._uploads = new Map();
+    /** @type {Map<string, import("../services/task-evidence.js").MediaUrls>} */
     this._mediaUrls = new Map();
   }
 
@@ -104,7 +120,12 @@ export class TaskUpdateDialog extends HTMLElement {
 
   /** Resolve immediately; documentation never holds the status update. */
   markResolved(task = this._task) {
-    if (!task || task.status !== "in_progress" || this._resolving) return;
+    if (
+      !task ||
+      !(task.canUpdate ?? task.status === "in_progress") ||
+      this._resolving
+    )
+      return;
     if (
       this.dispatchEvent(
         new CustomEvent("taskresolve", {
@@ -115,8 +136,16 @@ export class TaskUpdateDialog extends HTMLElement {
     )
       return;
     this._resolving = true;
-    const completion = createTaskUpdate(task.taskId, { type: "issue_resolved" })
+    const requestId =
+      this._resolutionIds.get(task.taskId) || crypto.randomUUID();
+    this._resolutionIds.set(task.taskId, requestId);
+    const completion = createTaskUpdate(
+      task.taskId,
+      { type: "issue_resolved" },
+      requestId,
+    )
       .then((response) => {
+        this._resolutionIds.delete(task.taskId);
         this._task = {
           ...task,
           ...response.task,
@@ -132,68 +161,29 @@ export class TaskUpdateDialog extends HTMLElement {
       .finally(() => {
         this._resolving = false;
       });
-    this.openResults(task, completion);
+    void completion.then(({ task: saved }) => {
+      if (saved) this._dismiss();
+    });
   }
 
-  /**
-   * Collect documentation for the action that just completed this task.
-   * With `completion` the prompt opens before the completion response: the
-   * user can pick photos and type notes right away. Done and Skip both close
-   * at once; the documentation finishes in the background (_finishResults).
-   * @param {Record<string, any>} task
-   * @param {Promise<{ task: Record<string, any> | null, failed?: boolean }> | null} [completion]
-   */
-  openResults(task, completion = null) {
+  /** Open proof with fresh photo permissions and task state. */
+  async openProof(task) {
+    await this.open(task, "proof");
+  }
+
+  /** @param {Record<string, any>} task */
+  openResults(task) {
     ++this._loadGeneration;
     this._cancelTimelineReads();
     this._task = task;
     this._results = true;
     this._editorOnly = false;
     this._resetDraft();
-    this._completion = completion
-      ? completion.then((completed) => this._adoptCompletion(completed))
-      : null;
-    this._pendingEvent = { updateId: completion ? null : task.latestUpdateId };
+    this._pendingEvent = {};
     this._mode = "notes";
     this._state = "ready";
     this._open = true;
     this._render();
-  }
-
-  /**
-   * The completion response landed: adopt its task (documentation event,
-   * photo permission), or close when there is nothing to document.
-   * @param {{ task: Record<string, any> | null, failed?: boolean }} completed
-   */
-  _adoptCompletion(completed) {
-    const photosAllowed = this._photosAllowed();
-    this._completion = null;
-    const task = completed.task;
-    const showing = this._open && this._results;
-    if (!task) {
-      if (showing) {
-        this._pendingEvent = null;
-        // The action failed (reported on the card) or opened no documentation
-        // window: an empty prompt just goes away, but a draft typed meanwhile
-        // stays on screen with a note saying so, so it can be copied first.
-        if (this._hasUnsavedDraft()) this._render();
-        else this._dismiss();
-      }
-      return null;
-    }
-    const pendingEvent = { updateId: task.latestUpdateId };
-    if (showing) {
-      this._task = { ...this._task, ...task };
-      this._pendingEvent = pendingEvent;
-      if (this._photosAllowed() !== photosAllowed) this._render();
-    }
-    return pendingEvent;
-  }
-
-  /** Before the response lands, any task with a check can take photos. */
-  _photosAllowed() {
-    if (this._completion) return Boolean(this._task?.checkId);
-    return this._task?.canUploadPhotos === true;
   }
 
   /** @param {string} [nextToken] */
@@ -219,9 +209,17 @@ export class TaskUpdateDialog extends HTMLElement {
           }
         : page;
       this._nextToken = page.nextToken;
+      if (!nextToken) this._newestPageIds = updateIds(page.updates);
       this._task = { ...this._task, ...this._detail.task };
+      if (this._task.canRequestCityHelp === false)
+        this._cityHelpNeeded = undefined;
       this._state = "ready";
+      if (this._mode === "proof") {
+        this.openResults(this._task);
+        return;
+      }
       this._render();
+      this._scheduleCityNotePoll(generation);
       void this._loadCityUpdates(generation);
       void this._loadTimelinePhotos(generation);
     } catch {
@@ -296,15 +294,21 @@ export class TaskUpdateDialog extends HTMLElement {
     await Promise.all(
       photoIds.map(async (artifactId) => {
         try {
+          // Shared with the cards and <artifact-photo>: one signing request
+          // per photo per page load, not one here and another per tile.
           const media = await this._timelineRead((signal) =>
-            getMediaUrl(checkId, artifactId, { signal }),
+            cachedMediaUrls(checkId, artifactId, { signal }),
           );
           if (generation !== this._loadGeneration) return;
+          // A thumbnail saves downloading the multi-MB original for a small tile.
+          const src = media.thumbnailUrl || media.downloadUrl;
+          const previous = this._mediaUrls.get(artifactId);
           if (
-            media.downloadUrl &&
-            this._mediaUrls.get(artifactId) !== media.downloadUrl
+            src &&
+            (previous?.downloadUrl !== media.downloadUrl ||
+              previous?.thumbnailUrl !== media.thumbnailUrl)
           ) {
-            this._mediaUrls.set(artifactId, media.downloadUrl);
+            this._mediaUrls.set(artifactId, media);
             this._refreshTimeline();
           }
         } catch {
@@ -334,7 +338,82 @@ export class TaskUpdateDialog extends HTMLElement {
     }
   }
 
+  /**
+   * Check again later while a note on the newest page is still on its way to
+   * the City. Older pages aren't re-read; the next open picks those up.
+   * @param {number} generation @param {number} [attempt]
+   */
+  _scheduleCityNotePoll(generation, attempt = 0) {
+    if (this._notePollTimer !== null) clearTimeout(this._notePollTimer);
+    this._notePollTimer = null;
+    if (
+      attempt >= CITY_NOTE_POLL_LIMIT ||
+      !(this._detail?.updates || []).some(
+        (update) =>
+          this._newestPageIds.has(update.updateId) && cityNoteInFlight(update),
+      )
+    )
+      return;
+    this._notePollTimer = setTimeout(() => {
+      this._notePollTimer = null;
+      void this._pollCityNotes(generation, attempt + 1);
+    }, CITY_NOTE_POLL_MS);
+  }
+
+  /**
+   * Re-read the newest page and copy only note statuses onto loaded updates,
+   * so the timeline doesn't flash a loading state or lose older pages.
+   * @param {number} generation @param {number} attempt
+   */
+  async _pollCityNotes(generation, attempt) {
+    if (generation !== this._loadGeneration || !this._open || !this._task)
+      return;
+    try {
+      const page = await this._timelineRead((signal) =>
+        getTaskUpdates(this._task.taskId, undefined, { signal }),
+      );
+      if (generation !== this._loadGeneration || !this._detail) return;
+      this._newestPageIds = updateIds(page.updates);
+      const statuses = new Map(
+        (page.updates || [])
+          .filter((update) => update.updateId)
+          .map((update) => [
+            update.updateId,
+            {
+              cityNoteStatus: update.cityNoteStatus,
+              cityNotes: update.cityNotes,
+            },
+          ]),
+      );
+      let changed = false;
+      const updates = (this._detail.updates || []).map((update) => {
+        if (
+          !update.updateId ||
+          !statuses.has(update.updateId) ||
+          JSON.stringify(statuses.get(update.updateId)) ===
+            JSON.stringify({
+              cityNoteStatus: update.cityNoteStatus,
+              cityNotes: update.cityNotes,
+            })
+        )
+          return update;
+        changed = true;
+        return { ...update, ...statuses.get(update.updateId) };
+      });
+      if (changed) {
+        this._detail = { ...this._detail, updates };
+        this._refreshTimeline();
+      }
+    } catch {
+      // A missed check is fine; the next one (or the next open) catches up.
+    }
+    if (generation === this._loadGeneration)
+      this._scheduleCityNotePoll(generation, attempt);
+  }
+
   _cancelTimelineReads() {
+    if (this._notePollTimer !== null) clearTimeout(this._notePollTimer);
+    this._notePollTimer = null;
     for (const controller of this._timelineReads) controller.abort();
     this._timelineReads.clear();
     if (this._timelineFrame !== null) cancelAnimationFrame(this._timelineFrame);
@@ -381,10 +460,10 @@ export class TaskUpdateDialog extends HTMLElement {
         pendingEvent: this._pendingEvent,
         results: this._results,
         task: this._results ? this._task : null,
-        photosAllowed: this._photosAllowed(),
+        photosAllowed: this._task?.canUploadPhotos === true,
         files: this._files,
         notes: this._noteDrafts,
-        previews: this._filePreviews,
+        previews: this._previews,
         cityHelpNeeded: this._cityHelpNeeded,
       });
     if (this._mode === "note-text")
@@ -397,24 +476,26 @@ export class TaskUpdateDialog extends HTMLElement {
       });
     if (this._mode === "action-photos")
       return taskUpdateActionPhotos(
-        this._filePreviews,
+        this._previews,
         this._files,
         this._task?.canUploadPhotos === true,
       );
     const task = this._task || {};
+    const sourceMedia = this._mediaUrls.get(
+      task.evidence?.artifactId || taskArtifactIds(task)[0],
+    );
     return taskUpdateTimeline({
       task,
       updates: [...(this._detail?.updates || []), ...this._cityUpdates],
       issueOrigin: this._detail?.issueOrigin || "perimeter",
       originalMediaUrl:
         taskMediaUrl(task) ||
-        this._mediaUrls.get(
-          task.evidence?.artifactId || taskArtifactIds(task)[0],
-        ) ||
+        sourceMedia?.thumbnailUrl ||
+        sourceMedia?.downloadUrl ||
         "",
       // The lightbox always opens the full-size original, never the card
       // thumbnail `taskMediaUrl` may have picked above.
-      originalFullMediaUrl: task.mediaUrl || "",
+      originalFullMediaUrl: task.mediaUrl || sourceMedia?.downloadUrl || "",
       mediaUrls: this._mediaUrls,
       nextToken: this._nextToken,
       readOnly: this.readOnly,
@@ -422,11 +503,29 @@ export class TaskUpdateDialog extends HTMLElement {
   }
 
   _render() {
-    this.innerHTML = taskUpdateDialogShell({
+    const markup = taskUpdateDialogShell({
       mode: this._mode,
       state: this._state,
-      content: this._state === "ready" ? this._content() : "",
+      content:
+        this._state === "ready" || (this._state === "error" && this._detail)
+          ? this._content()
+          : "",
     });
+    const existing = this.querySelector("dialog.task-update");
+    if (existing) {
+      // Preserve the native modal/top-layer identity when returning from the
+      // mobile photo picker or switching editor modes.
+      const template = document.createElement("template");
+      template.innerHTML = markup;
+      existing.replaceChildren(
+        ...template.content.querySelector("dialog.task-update").childNodes,
+      );
+      const discard = this.querySelector("[data-discard-dialog]");
+      if (discard)
+        discard.replaceChildren(
+          ...template.content.querySelector("[data-discard-dialog]").childNodes,
+        );
+    } else this.innerHTML = markup;
     const dialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector("dialog.task-update")
     );
@@ -438,11 +537,14 @@ export class TaskUpdateDialog extends HTMLElement {
       this._mode = this._mode === "note-text" ? "notes" : "action";
       this._render();
     });
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      void this._close();
-    });
-    onBackdropDismiss(dialog, () => void this._close());
+    if (!this._boundDialogs.has(dialog)) {
+      this._boundDialogs.add(dialog);
+      dialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        void this._close();
+      });
+      onBackdropDismiss(dialog, () => void this._close());
+    }
     const discardDialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector("[data-discard-dialog]")
     );
@@ -456,7 +558,12 @@ export class TaskUpdateDialog extends HTMLElement {
       ?.querySelector("[data-continue-editing]")
       ?.addEventListener("click", () => discardDialog.close());
     this._wire(dialog);
+    if (this._busy) this._setSaveFeedback(dialog, t("care.saving"));
     if (this._open) {
+      // Reattaching after a host render can retain `open` while losing the
+      // browser's modal top layer. Restore it without firing a close event.
+      if (dialog.open && !dialog.matches(":modal"))
+        dialog.removeAttribute("open");
       if (this._editorOnly)
         openOverlayDialog(
           dialog,
@@ -482,19 +589,20 @@ export class TaskUpdateDialog extends HTMLElement {
 
   /** @param {HTMLDialogElement} root */
   _wire(root) {
-    root
-      .querySelector("[data-retry-timeline]")
-      ?.addEventListener("click", () => void this._load(this._retryToken));
-    root.querySelectorAll("[data-city-help]").forEach((element) => {
-      const button = /** @type {HTMLButtonElement} */ (element);
-      button.addEventListener("click", () => {
-        if (this._busy) return;
-        this._cityHelpNeeded = button.dataset.cityHelp === "yes";
-        this._render();
-        /** @type {HTMLButtonElement | null} */ (
-          this.querySelector(`[data-city-help="${button.dataset.cityHelp}"]`)
-        )?.focus();
-      });
+    /** @param {string} selector @param {() => void} action */
+    const onClick = (selector, action) =>
+      root
+        .querySelector(`[data-${selector}]`)
+        ?.addEventListener("click", action);
+    onClick("cancel-save", () => this._saveController?.abort());
+    onClick("retry-timeline", () => void this._load(this._retryToken));
+    bindYesNoChoice(root, "city-help", (value, button) => {
+      if (this._busy) return false;
+      this._cityHelpNeeded = value;
+      this._render();
+      /** @type {HTMLButtonElement | null} */ (
+        this.querySelector(`[data-city-help="${button.dataset.cityHelp}"]`)
+      )?.focus();
     });
     root.querySelectorAll("[data-mode]").forEach((element) => {
       const button = /** @type {HTMLButtonElement} */ (element);
@@ -508,16 +616,97 @@ export class TaskUpdateDialog extends HTMLElement {
         this._render();
       });
     });
-    root.querySelector("[data-load-older]")?.addEventListener("click", () => {
+    onClick("load-older", () => {
       if (this._nextToken) void this._load(this._nextToken);
     });
-    root.querySelector("[data-photos]")?.addEventListener("change", (event) => {
-      const input = /** @type {HTMLInputElement} */ (event.currentTarget);
-      this._resetFiles();
-      this._files = [...(input.files || [])].slice(0, MAX_TASK_UPDATE_PHOTOS);
-      this._filePreviews = this._files.map((file) => URL.createObjectURL(file));
-      this._render();
+    for (const [button, picker] of [
+      ["[data-capture-camera]", "[data-update-camera]"],
+      ["[data-capture-upload]", "[data-update-gallery]"],
+    ]) {
+      const input = /** @type {HTMLInputElement | null} */ (
+        root.querySelector(picker)
+      );
+      root.querySelector(button)?.addEventListener("click", () => {
+        if (!input || this._busy) return;
+        input.value = "";
+        input.click();
+      });
+    }
+    onClick("take-photo", () => {
+      /** @type {HTMLInputElement | null} */ (
+        root.querySelector("[data-photos]")
+      )?.click();
     });
+    onClick("upload-photos", () => {
+      /** @type {HTMLInputElement | null} */ (
+        root.querySelector("[data-upload-input]")
+      )?.click();
+    });
+    root.querySelectorAll(".task-update__photo--draft").forEach((image) => {
+      const unavailable = () => {
+        const draft = image.closest(".task-update__draft-photo");
+        const trigger = /** @type {HTMLButtonElement | null} */ (
+          image.closest("button")
+        );
+        const notice = /** @type {HTMLElement | null} */ (
+          draft?.querySelector("[data-preview-unavailable]")
+        );
+        if (trigger) {
+          trigger.hidden = true;
+          trigger.disabled = true;
+        }
+        if (notice) notice.hidden = false;
+      };
+      image.addEventListener("error", unavailable, { once: true });
+      const img = /** @type {HTMLImageElement} */ (image);
+      if (img.complete && !img.naturalWidth) unavailable();
+    });
+    root.querySelectorAll("[data-remove-photo]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (this._busy) return;
+        const index = Number(button.getAttribute("data-remove-photo"));
+        const file = this._files[index];
+        if (!file) return;
+        URL.revokeObjectURL(this._previews[index]);
+        this._uploads.delete(file);
+        this._files.splice(index, 1);
+        this._previews.splice(index, 1);
+        this._render();
+        /** @type {HTMLElement | null} */ (
+          this.querySelector("[data-capture-upload]") ||
+            this.querySelector("[data-upload-photos]") ||
+            this.querySelector("[data-photos]")
+        )?.focus();
+      });
+    });
+    root
+      .querySelectorAll(
+        "[data-photos], [data-upload-input], [data-update-camera], [data-update-gallery]",
+      )
+      .forEach((element) => {
+        const input = /** @type {HTMLInputElement} */ (element);
+        input.addEventListener("change", () => {
+          const selected = [...(input.files || [])];
+          if (!selected.length) return;
+          const files = [...this._files, ...selected];
+          if (!validPhotoAttachments(files)) {
+            const error = /** @type {HTMLElement | null} */ (
+              root.querySelector("[data-photo-error]")
+            );
+            if (error) {
+              error.hidden = false;
+              error.textContent = t("taskUpdate.capture.photoLimits");
+            }
+            input.value = "";
+            return;
+          }
+          this._files = files;
+          this._previews.push(
+            ...selected.map((file) => URL.createObjectURL(file)),
+          );
+          this._render();
+        });
+      });
     root
       .querySelector("[data-action-text]")
       ?.addEventListener("input", (event) => {
@@ -532,11 +721,13 @@ export class TaskUpdateDialog extends HTMLElement {
                 this._cityHelpNeeded === null);
           });
       });
-    root.querySelector("[data-add-note]")?.addEventListener("click", () => {
-      this._noteIndex = this._noteDrafts.findIndex((note) => !note.trim());
-      this._mode = "note-text";
-      this._render();
-    });
+    root
+      .querySelector("[data-add-note], [data-capture-text]")
+      ?.addEventListener("click", () => {
+        this._noteIndex = this._noteDrafts.findIndex((note) => !note.trim());
+        this._mode = "note-text";
+        this._render();
+      });
     root.querySelectorAll("[data-edit-note]").forEach((element) => {
       const button = /** @type {HTMLButtonElement} */ (element);
       button.addEventListener("click", () => {
@@ -558,15 +749,15 @@ export class TaskUpdateDialog extends HTMLElement {
         );
         if (save) save.disabled = !this._noteDrafts[this._noteIndex].trim();
       });
-    root.querySelector("[data-clear-note]")?.addEventListener("click", () => {
+    onClick("clear-note", () => {
       this._noteDrafts[this._noteIndex] = "";
       this._render();
     });
-    root.querySelector("[data-save-note]")?.addEventListener("click", () => {
+    onClick("save-note", () => {
       this._mode = "notes";
       this._render();
     });
-    root.querySelector("[data-clear]")?.addEventListener("click", () => {
+    onClick("clear", () => {
       this._actionText = "";
       this._render();
     });
@@ -582,36 +773,30 @@ export class TaskUpdateDialog extends HTMLElement {
           ),
       );
     });
-    root
-      .querySelector("[data-save-notes]")
-      ?.addEventListener("click", () => void this._saveNotes(root));
-    root
-      .querySelector("[data-skip]")
-      ?.addEventListener(
-        "click",
-        () => void this._finishDocumentation(root, [], []),
-      );
-    root
-      .querySelector("[data-save-action]")
-      ?.addEventListener("click", () => void this._saveAction(root));
-    root
-      .querySelector("[data-skip-action]")
-      ?.addEventListener("click", () => void this._saveAction(root, true));
+    onClick("save-notes", () => void this._saveNotes(root));
+    onClick("skip", () => void this._finishDocumentation(root, [], []));
+    onClick("save-action", () => void this._saveAction(root));
+    onClick("skip-action", () => void this._saveAction(root, true));
   }
 
   /** @returns {Promise<string[] | null>} */
   async _uploadFiles() {
-    this._busy = true;
+    if (!this._task) return null;
+    const button = /** @type {HTMLElement | null} */ (
+      this.querySelector?.("[data-capture-upload], [data-upload-photos]")
+    );
+    const status = /** @type {HTMLElement | null} */ (
+      this.querySelector?.("[data-photo-upload-status]")
+    );
+    if (button) button.hidden = this._files.length > 0;
+    if (status) status.hidden = this._files.length === 0;
     try {
-      if (!this._task) return null;
       return await Promise.all(
         this._files.map((file) => this._uploadFile(file)),
       );
-    } catch {
-      showTaskUpdateErrorToast();
-      return null;
     } finally {
-      this._busy = false;
+      if (button) button.hidden = false;
+      if (status) status.hidden = true;
     }
   }
 
@@ -621,26 +806,44 @@ export class TaskUpdateDialog extends HTMLElement {
    * @returns {Promise<string>}
    */
   _uploadFile(file, task = this._task) {
-    const cached = this._fileUploads.get(file);
+    const cached = this._uploads.get(file);
     if (cached) return cached;
-    const upload = uploadTaskUpdatePhoto(task.taskId, task.checkId, {
-      file,
-      capturedAt: new Date().toISOString(),
-    })
+    const signal = this._saveController?.signal;
+    const forget = () => {
+      if (this._uploads.get(file) === upload) this._uploads.delete(file);
+    };
+    const upload = uploadTaskUpdatePhoto(
+      task.taskId,
+      task.checkId,
+      {
+        file,
+        capturedAt: new Date().toISOString(),
+      },
+      {
+        signal,
+        onProgress: (progress) => {
+          const root = this.querySelector?.("dialog.task-update");
+          if (root && this._busy && this._saveController?.signal === signal)
+            this._setSaveFeedback(root, t("care.uploading", { progress }));
+        },
+      },
+    )
       .then((uploaded) => uploaded.artifactId)
       .catch((error) => {
-        this._fileUploads.delete(file);
+        forget();
         throw error;
-      });
-    this._fileUploads.set(file, upload);
+      })
+      .finally(() => signal?.removeEventListener("abort", forget));
+    signal?.addEventListener("abort", forget, { once: true });
+    this._uploads.set(file, upload);
     return upload;
   }
 
   _resetFiles() {
-    this._filePreviews.forEach((url) => URL.revokeObjectURL(url));
-    this._filePreviews = [];
+    this._previews.forEach((url) => URL.revokeObjectURL(url));
+    this._previews = [];
     this._files = [];
-    this._fileUploads.clear();
+    this._uploads.clear();
   }
 
   /** @param {HTMLElement} root */
@@ -648,95 +851,78 @@ export class TaskUpdateDialog extends HTMLElement {
     if (
       !this._task ||
       this._busy ||
-      this._savingNotes ||
       this._cityHelpNeeded === null ||
       (this._results && !this._pendingEvent)
     )
       return;
     const notes = this._noteDrafts.map((note) => note.trim()).filter(Boolean);
     if (this._results) {
-      this._finishResults(notes, this._files);
+      await this._finishResults(notes, this._files);
       return;
     }
-    this._savingNotes = true;
-    root.inert = true;
-    try {
-      const photos = await this._uploadFiles();
-      if (!photos || (!this._pendingEvent && !notes.length && !photos.length))
-        return;
-      if (this._pendingEvent)
-        await this._finishDocumentation(root, notes, photos);
-      else {
-        const response = await this._runMutation(
-          root,
-          "[data-save-notes]",
-          () =>
-            this._createUpdate({
-              type: "note_photo_update",
-              notes,
-              photoKeys: photos,
-            }),
-        );
-        if (response) await this._finishSave();
-      }
-    } finally {
-      this._savingNotes = false;
-      root.inert = false;
+    const response = await this._runMutation(
+      root,
+      "[data-save-notes]",
+      async (signal) => {
+        const photos = await this._uploadFiles();
+        signal.throwIfAborted();
+        if (!photos || (!this._pendingEvent && !notes.length && !photos.length))
+          return null;
+        if (this._pendingEvent)
+          return documentTaskUpdate(
+            this._task.taskId,
+            this._pendingEvent.updateId,
+            { notes, photoKeys: photos },
+            { signal: this._saveController?.signal },
+          );
+        return this._createUpdate({
+          type: "note_photo_update",
+          notes,
+          photoKeys: photos,
+        });
+      },
+    );
+    if (response) {
+      this._pendingEvent = null;
+      await this._finishSave();
     }
   }
 
-  /**
-   * Results mode (Done, Skip, close): the prompt closes now and the
-   * documentation finishes in the background: the completion response when
-   * still in flight, then photo uploads (update media registers only once
-   * the server has moved the task on), then the document write that seals
-   * the window. A results prompt is a single-use element (openResultsDialog
-   * creates one per prompt and removes it on close), so its fields are free
-   * to carry the late work. The draft leaves with the prompt: a failed save
-   * surfaces as the update error toast with a retry that re-runs this chain
-   * (uploads that succeeded are cached per file; the document route replays
-   * identical content), except when another window already closed the
-   * event. An empty seal fails silently.
+  /** Save proof before dismissing; failed saves keep the draft available.
    * @param {string[]} notes @param {File[]} files
    */
-  _finishResults(notes, files) {
-    const task = this._task;
-    const pending = this._completion ?? Promise.resolve(this._pendingEvent);
-    const draft = Boolean(notes.length || files.length);
-    this._dismiss();
-    if (!task) return;
-    const attempt = () =>
-      pending
-        .then(async (pendingEvent) => {
-          // No documentation window (the action failed, or nothing to
-          // document): a draft typed for it cannot be attached anywhere.
-          if (!pendingEvent) {
-            if (draft) showTaskUpdateErrorToast();
-            return;
-          }
-          const photoKeys = await Promise.all(
-            files.map((file) => this._uploadFile(file, task)),
-          );
-          await documentTaskUpdate(task.taskId, pendingEvent.updateId, {
-            notes,
-            photoKeys,
-          });
-        })
-        .catch((error) => {
-          if (!draft) return;
-          const conflict =
-            error instanceof ApiError &&
-            /** @type {{ code?: string }} */ (error.body)?.code ===
-              "DocumentationConflict";
-          showTaskUpdateErrorToast(error, conflict ? undefined : attempt);
+  async _finishResults(notes, files) {
+    if (!notes.length && !files.length) {
+      this._dismiss();
+      return;
+    }
+    if (this._busy) return;
+    return this._runMutation(
+      this,
+      "[data-save-notes], [data-skip]",
+      async (signal) => {
+        const photoKeys = await this._uploadFiles();
+        signal.throwIfAborted();
+        if (!photoKeys) return null;
+        return this._createUpdate({
+          type: "resolution_proof",
+          notes,
+          photoKeys,
         });
-    void attempt();
+      },
+    ).then((response) => {
+      if (!response) return;
+      this._task = { ...this._task, ...response.task };
+      this._resetDraft();
+      this._notifyUpdated();
+      this._dismiss();
+    });
   }
 
   /** @param {HTMLElement} root @param {string[]} notes @param {string[]} photos */
   async _finishDocumentation(root, notes, photos) {
     if (this._results) {
-      this._finishResults(notes, []);
+      await this._finishResults(notes, []);
       return;
     }
     if (!this._task || !this._pendingEvent) return;
@@ -744,10 +930,15 @@ export class TaskUpdateDialog extends HTMLElement {
       root,
       "[data-save-notes], [data-skip], [data-save-action], [data-skip-action]",
       () =>
-        documentTaskUpdate(this._task.taskId, this._pendingEvent.updateId, {
-          notes,
-          photoKeys: photos,
-        }),
+        documentTaskUpdate(
+          this._task.taskId,
+          this._pendingEvent.updateId,
+          {
+            notes,
+            photoKeys: photos,
+          },
+          { signal: this._saveController?.signal },
+        ),
     );
     if (!response) return;
     this._pendingEvent = null;
@@ -762,11 +953,7 @@ export class TaskUpdateDialog extends HTMLElement {
     const response = await this._runMutation(
       root,
       "[data-action-outcome]",
-      () =>
-        createTaskUpdate(this._task.taskId, {
-          type,
-          text,
-        }),
+      () => this._createUpdate({ type, text }),
     );
     if (!response) return;
     this._pendingEvent = response.update;
@@ -781,24 +968,31 @@ export class TaskUpdateDialog extends HTMLElement {
   /** @param {HTMLElement} root @param {boolean} [skipPhotos] */
   async _saveAction(root, skipPhotos = false) {
     if (!this._task || this._busy || this._cityHelpNeeded === null) return;
-    const photos = skipPhotos ? [] : await this._uploadFiles();
-    if (!photos) return;
-    if (this._pendingEvent) {
-      await this._finishDocumentation(root, [], photos);
-      if (!this._pendingEvent) this._notifyUpdated();
-      return;
-    }
     const response = await this._runMutation(
       root,
       "[data-save-action], [data-skip-action]",
-      () =>
-        this._createUpdate({
+      async (signal) => {
+        const photos = skipPhotos ? [] : await this._uploadFiles();
+        signal.throwIfAborted();
+        if (!photos) return null;
+        if (this._pendingEvent)
+          return documentTaskUpdate(
+            this._task.taskId,
+            this._pendingEvent.updateId,
+            { notes: [], photoKeys: photos },
+            { signal: this._saveController?.signal },
+          );
+        return this._createUpdate({
           type: "additional_action",
           text: this._actionText.trim(),
           photoKeys: photos,
-        }),
+        });
+      },
     );
-    if (response) await this._finishSave();
+    if (response) {
+      this._pendingEvent = null;
+      await this._finishSave();
+    }
   }
 
   /**
@@ -809,8 +1003,11 @@ export class TaskUpdateDialog extends HTMLElement {
     if (this._cityHelpNeeded !== undefined)
       body.cityHelpNeeded = this._cityHelpNeeded;
     const key = JSON.stringify(body);
-    if (!this._requests.has(key)) this._requests.set(key, crypto.randomUUID());
-    return createTaskUpdate(this._task.taskId, body, this._requests.get(key));
+    const requestId = this._requests.get(key) || crypto.randomUUID();
+    this._requests.set(key, requestId);
+    return createTaskUpdate(this._task.taskId, body, requestId, {
+      signal: this._saveController?.signal,
+    });
   }
 
   async _finishSave() {
@@ -829,24 +1026,65 @@ export class TaskUpdateDialog extends HTMLElement {
    * Run one dialog mutation with consistent busy and retry feedback.
    * @param {HTMLElement} root
    * @param {string} buttonSelector
-   * @param {() => Promise<any>} action
+   * @param {(signal: AbortSignal) => Promise<any>} action
    */
   async _runMutation(root, buttonSelector, action) {
     if (this._busy) return null;
     this._busy = true;
-    const buttons = /** @type {NodeListOf<HTMLButtonElement>} */ (
-      root.querySelectorAll(buttonSelector)
+    const controller = new AbortController();
+    this._saveController = controller;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 120_000);
+    this._setSaveFeedback(root, t("care.saving"));
+    let onAbort;
+    const cancelled = new Promise((_, reject) => {
+      onAbort = () => reject(new DOMException("Save cancelled", "AbortError"));
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    this._activeSave = Promise.race([
+      Promise.resolve().then(() => {
+        controller.signal.throwIfAborted();
+        return action(controller.signal);
+      }),
+      cancelled,
+    ])
+      .catch((error) => {
+        if (!controller.signal.aborted || timedOut)
+          showTaskUpdateErrorToast(error, () =>
+            /** @type {HTMLButtonElement | null} */ (
+              root.querySelector(buttonSelector)
+            )?.click(),
+          );
+        return null;
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        controller.signal.removeEventListener("abort", onAbort);
+        controller.abort(); // Also stop sibling uploads when one leg fails.
+        this._busy = false;
+        this._saveController = null;
+        this._activeSave = null;
+        this._setSaveFeedback(root, "");
+      });
+    return this._activeSave;
+  }
+
+  /** Keep the close/cancel controls outside the inert editor. */
+  _setSaveFeedback(root, message) {
+    const editor = root.querySelector?.(
+      ".task-update__capture, .task-update__action",
     );
-    buttons.forEach((button) => (button.disabled = true));
-    try {
-      return await action();
-    } catch (caught) {
-      showTaskUpdateErrorToast(caught);
-      return null;
-    } finally {
-      this._busy = false;
-      buttons.forEach((button) => (button.disabled = false));
-    }
+    if (editor) editor.inert = Boolean(message);
+    const status = root.querySelector?.("[data-save-status]");
+    if (status) status.textContent = message;
+    const cancel = root.querySelector?.("[data-cancel-save]");
+    if (cancel) cancel.hidden = !message;
+    root.querySelectorAll?.("[data-back]").forEach((button) => {
+      button.disabled = Boolean(message);
+    });
   }
 
   _hasUnsavedDraft() {
@@ -870,7 +1108,11 @@ export class TaskUpdateDialog extends HTMLElement {
 
   /** @param {boolean} [discardConfirmed] */
   async _close(discardConfirmed = false) {
-    if (this._busy || (this._savingNotes && !discardConfirmed)) return;
+    if (this._saveController) {
+      this._saveController.abort();
+      await this._activeSave;
+    }
+    if (this._busy) return;
     if (!discardConfirmed && this._hasUnsavedDraft()) {
       this._showDiscard();
       return;
@@ -899,7 +1141,6 @@ export class TaskUpdateDialog extends HTMLElement {
     ++this._loadGeneration;
     this._cancelTimelineReads();
     this._resetDraft();
-    this._completion = null;
     this._results = false;
     this._editorOnly = false;
     this._open = false;
@@ -917,16 +1158,25 @@ export class TaskUpdateDialog extends HTMLElement {
 
   async _sealPendingEvent() {
     if (!this._pendingEvent || !this._task) return;
-    await documentTaskUpdate(this._task.taskId, this._pendingEvent.updateId, {
-      notes: [],
-      photoKeys: [],
-    }).catch(() => {});
+    await documentTaskUpdate(
+      this._task.taskId,
+      this._pendingEvent.updateId,
+      {
+        notes: [],
+        photoKeys: [],
+      },
+      { signal: AbortSignal.timeout(15_000) },
+    ).catch(() => {});
     this._pendingEvent = null;
   }
 
   _resetDraft() {
     this._cityHelpNeeded =
-      !this._results && submitted311Ticket(this._task) ? null : undefined;
+      !this._results &&
+      (this._task?.canRequestCityHelp ??
+        Boolean(submitted311Ticket(this._task)))
+        ? null
+        : undefined;
     this._requests.clear();
     this._resetFiles();
     this._noteDrafts = emptyTaskUpdateNotes();

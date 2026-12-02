@@ -1,4 +1,5 @@
 // @ts-nocheck -- lenient migration baseline (checkJs). Ratchet target: remove this line and add JSDoc types, one file per PR. See memory step2-gnp-port-scope.
+import { loadError } from "./load-error.js";
 import { startPhoneCompletionRecovery } from "../services/phone-completion.js";
 /*
   app-root — the shell. Enforces first-run site setup, renders the header, and swaps
@@ -31,9 +32,12 @@ import {
   ensureHandoffManifest,
   readHandoffCredentials,
   rememberConsumedGrant,
+  retireHandoff,
   stripHandoffCredentials,
   uninstallHandoffManifest,
 } from "../services/session-handoff.js";
+import { pauseCheck } from "../state/check-session.js";
+import { stripCodeFromUrl } from "./site-setup.js";
 import {
   startHealthMonitoring,
   stopHealthMonitoring,
@@ -56,17 +60,16 @@ import { trackEvent } from "../services/analytics.js";
 import { setupView, appShell, handoffView } from "./app-root.templates.js";
 import "./connection-status.js";
 import { isInAppBrowser } from "../services/browser-context.js";
-import { shouldOfferInstall } from "../services/install-prompt.js";
+import {
+  isStandalone,
+  shouldOfferInstall,
+} from "../services/install-prompt.js";
 import {
   deepActiveElement,
   isEditable,
   keyboardViewport,
   revealEditable,
 } from "../services/keyboard-viewport.js";
-import {
-  showQueuedSiteSwitchSuccessToast,
-  showSiteSwitchSuccessToast,
-} from "../state/toasts.js";
 import {
   hasEnrollmentCredentials,
   isFatalSessionError,
@@ -85,6 +88,9 @@ const ROUTE_VIEW = [
   ["/manage-access", "site-access-view"],
   ["/site-admin/access", "site-access-view"],
   ["/site-admin", "site-admin-view"],
+  ["/language", "language-view"],
+  ["/feedback", "feedback-view"],
+  ["/attributions", "attributions-view"],
   ["/problem/describe", "describe-instead"],
   ["/problem", "problem-report"],
   ["/check/describe", "describe-instead"],
@@ -103,6 +109,15 @@ function handoffFailureReason(err) {
   if (err instanceof InvalidHandoffGrantError) return "rejected";
   if (err instanceof ApiError) return err.status === 0 ? "network" : "error";
   return "storage";
+}
+
+/** Avoid invalidating styles when viewport values have not changed.
+ * @param {CSSStyleDeclaration} style @param {string} name @param {string} value
+ */
+function syncViewportProperty(style, name, value) {
+  if (style.getPropertyValue(name) === value) return;
+  if (value) style.setProperty(name, value);
+  else style.removeProperty(name);
 }
 
 export class AppRoot extends HTMLElement {
@@ -164,11 +179,16 @@ export class AppRoot extends HTMLElement {
       };
       window.addEventListener("localechange", this._onLocaleChange);
     }
+    this._onBindingsVisible = () => {
+      if (!document.hidden) void this._refreshDeviceBindings();
+    };
+    document.addEventListener("visibilitychange", this._onBindingsVisible);
     requestLocationPermissionEarly();
     this._site = await getSite();
     this._stopPhoneRecovery?.();
     this._stopPhoneRecovery = startPhoneCompletionRecovery();
     this._onAuthSignout = () => {
+      setDuplicateUiSite(null);
       // Recovery is IN PROGRESS: the user chose sign-out, so the health
       // state must leave `auth` now — a freshly mounted connection-status on
       // the setup screen would otherwise re-open its modal over the site
@@ -185,7 +205,8 @@ export class AppRoot extends HTMLElement {
     };
     window.addEventListener("authsignout", this._onAuthSignout);
     this._onEnrollmentUrlChange = () => {
-      if (hasEnrollmentCredentials()) this._beginEnrollmentFromUrl();
+      if (hasEnrollmentCredentials(location.href, Boolean(this._site)))
+        this._beginEnrollmentFromUrl();
     };
     window.addEventListener("hashchange", this._onEnrollmentUrlChange);
     this._onSiteRequested = (event) => {
@@ -201,12 +222,13 @@ export class AppRoot extends HTMLElement {
     // Health monitoring starts regardless of binding state: /health is
     // authorizer-free, and the AUTH dialog is meaningful before setup too.
     startHealthMonitoring();
-    if (hasEnrollmentCredentials()) {
+    if (hasEnrollmentCredentials(location.href, Boolean(this._site))) {
       this._beginEnrollmentFromUrl();
       return;
     }
     if (!this._site) {
-      if (handoff) await this._beginHandoffFromUrl(handoff);
+      if (handoff || isStandalone())
+        await this._beginHandoffFromUrl(handoff ?? {});
       else this._renderSetup();
       return;
     }
@@ -214,6 +236,9 @@ export class AppRoot extends HTMLElement {
     // grant this install has not recorded as consumed (storage was cleared):
     // a stale grant never replaces a live session.
     if (handoff) void trackEvent("handoff_stale_ignored", {});
+    // Already bound: remove any stray ?code=/#code= from the address bar/history.
+    stripCodeFromUrl();
+    void this._refreshDeviceBindings();
     await this._restoreInterruptedCapture();
     this._renderApp();
     this._unsub = onRouteChange(() => this._renderView());
@@ -230,6 +255,7 @@ export class AppRoot extends HTMLElement {
   }
 
   disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this._onBindingsVisible);
     this._stopPhoneRecovery?.();
     if (this._unsub) this._unsub();
     stopHealthMonitoring();
@@ -251,13 +277,23 @@ export class AppRoot extends HTMLElement {
   _startKeyboardViewportSync() {
     const viewport = window.visualViewport;
     if (!viewport || this._onKeyboardViewport) return;
-    this._onKeyboardViewport = () => this._syncKeyboardViewport();
+    this._keyboardViewportHeight = viewport.height;
+    this._keyboardUserScrolled = false;
+    this._onKeyboardViewport = (event) => this._syncKeyboardViewport(event);
     viewport.addEventListener("resize", this._onKeyboardViewport);
     // Pans (Safari revealing a newly focused field, or the user dragging)
     // change offsetTop without a resize; only "scroll" reports them.
     viewport.addEventListener("scroll", this._onKeyboardViewport);
     document.addEventListener("focusin", this._onKeyboardViewport);
     document.addEventListener("focusout", this._onKeyboardViewport);
+    document.addEventListener("input", this._onKeyboardViewport);
+    // Capture gestures even inside nested scrollers; native focus/keyboard
+    // panning also emits scroll, so scroll events alone cannot express intent.
+    for (const type of ["touchmove", "wheel"])
+      document.addEventListener(type, this._onKeyboardViewport, {
+        passive: true,
+        capture: true,
+      });
   }
 
   _stopKeyboardViewportSync() {
@@ -272,19 +308,67 @@ export class AppRoot extends HTMLElement {
     );
     document.removeEventListener("focusin", this._onKeyboardViewport);
     document.removeEventListener("focusout", this._onKeyboardViewport);
+    document.removeEventListener("input", this._onKeyboardViewport);
+    for (const type of ["touchmove", "wheel"])
+      document.removeEventListener(type, this._onKeyboardViewport, true);
     this._onKeyboardViewport = null;
+    document.documentElement.removeAttribute("data-keyboard-open");
+    document.documentElement.style.removeProperty("--editable-viewport-height");
+    document.documentElement.style.removeProperty("--editable-viewport-top");
     this._applyKeyboardViewport(null);
   }
 
-  _syncKeyboardViewport() {
+  /** @param {Event} [event] */
+  _syncKeyboardViewport(event) {
+    if (event?.type === "touchmove" || event?.type === "wheel") {
+      this._keyboardUserScrolled = true;
+      return;
+    }
+    if (event?.type === "focusin") this._keyboardUserScrolled = false;
+    const height = window.visualViewport?.height;
+    // Focus starts editing; a shrinking viewport covers keyboard/accessory-bar
+    // arrival. Scrolling and typing must never pull a reader back to the field.
+    const reveal =
+      event?.type === "focusin" ||
+      (event?.type === "resize" && height < this._keyboardViewportHeight);
+    // Only resize consumes the height change: a preceding pan/input event
+    // can already see the new geometry before resize is dispatched.
+    if (event?.type === "resize") this._keyboardViewportHeight = height;
     const active = deepActiveElement(document);
     const editing = isEditable(active);
-    this._applyKeyboardViewport(
-      keyboardViewport(window.visualViewport, window.innerHeight, editing),
+    const root = document.documentElement;
+    const wasOpen = root.hasAttribute("data-keyboard-open");
+    const box = keyboardViewport(
+      window.visualViewport,
+      window.innerHeight,
+      editing || wasOpen,
     );
-    if (editing && window.visualViewport?.scale === 1) {
+    if (wasOpen !== Boolean(box))
+      root.toggleAttribute("data-keyboard-open", Boolean(box));
+    const syncing = editing || Boolean(box);
+    syncViewportProperty(
+      root.style,
+      "--editable-viewport-height",
+      syncing ? `${window.visualViewport?.height || window.innerHeight}px` : "",
+    );
+    syncViewportProperty(
+      root.style,
+      "--editable-viewport-top",
+      syncing ? `${box?.top || 0}px` : "",
+    );
+    this._applyKeyboardViewport(box);
+    if (
+      reveal &&
+      !this._keyboardUserScrolled &&
+      editing &&
+      window.visualViewport?.scale === 1
+    ) {
       requestAnimationFrame(() => {
-        if (deepActiveElement(document) !== active) return;
+        if (
+          this._keyboardUserScrolled ||
+          deepActiveElement(document) !== active
+        )
+          return;
         revealEditable(active, window.visualViewport);
       });
     }
@@ -292,13 +376,16 @@ export class AppRoot extends HTMLElement {
 
   /** @param {{ height: number, top: number } | null} box */
   _applyKeyboardViewport(box) {
-    if (!box) {
-      this.style.removeProperty("--app-viewport-height");
-      this.style.removeProperty("--app-viewport-top");
-      return;
-    }
-    this.style.setProperty("--app-viewport-height", `${box.height}px`);
-    this.style.setProperty("--app-viewport-top", `${box.top}px`);
+    syncViewportProperty(
+      this.style,
+      "--app-viewport-height",
+      box ? `${box.height}px` : "",
+    );
+    syncViewportProperty(
+      this.style,
+      "--app-viewport-top",
+      box ? `${box.top}px` : "",
+    );
   }
 
   _renderSetup(options = {}) {
@@ -322,7 +409,6 @@ export class AppRoot extends HTMLElement {
         switching_site: switchingSite,
       });
       if (!(await this._enterAppAfterBind())) return;
-      if (switchingSite) showSiteSwitchSuccessToast();
     });
   }
 
@@ -354,12 +440,15 @@ export class AppRoot extends HTMLElement {
       // The start URL carries this grant for the life of the install: once
       // the server has said no for good, never present it again. A network
       // blip may succeed on the next launch, so that one is not remembered.
-      if (reason === "rejected") rememberConsumedGrant(grantId);
-      void trackEvent("handoff_failed", { reason });
-      this._renderSetup({ notice: "handoffFailed" });
+      if (reason === "rejected" && grantId) rememberConsumedGrant(grantId);
+      if (grantId || reason !== "rejected")
+        void trackEvent("handoff_failed", { reason });
+      this._renderSetup(
+        grantId || reason !== "rejected" ? { notice: "handoffFailed" } : {},
+      );
       return;
     }
-    rememberConsumedGrant(grantId);
+    if (grantId) rememberConsumedGrant(grantId);
     try {
       await setSite(session.site.name, bindingFromSession(session));
     } catch (err) {
@@ -403,6 +492,11 @@ export class AppRoot extends HTMLElement {
     this._site = await getSite();
     clearAuthState(); // re-bind heals an AUTH state
     if (!(await this._refreshSiteSettings())) return false;
+    // Complete the installation cookie before the enrolled app is shown: the
+    // person may immediately use the browser's own Add to Home Screen menu.
+    await ensureHandoffManifest({ site: this._site }).catch((err) =>
+      console.error("handoff preparation failed", err),
+    );
     this._renderApp();
     this._unsub = onRouteChange(() => this._renderView());
     navigate("/today");
@@ -417,9 +511,8 @@ export class AppRoot extends HTMLElement {
     this._maybeWarnInAppBrowser();
     this._view = this.querySelector("#view");
     this._shell = this.querySelector(".app");
-    showQueuedSiteSwitchSuccessToast();
     this._maybeOfferInstall();
-    // iOS Safari only, and only while not yet standalone: keep a handoff grant
+    // iOS browsers only, and only while not yet standalone: keep a handoff grant
     // in the manifest so an Add to Home Screen from any route carries the
     // session over. Off the critical path; the iOS install offer waits for it.
     void ensureHandoffManifest({ site: this._site }).catch((err) =>
@@ -429,7 +522,7 @@ export class AppRoot extends HTMLElement {
 
   /**
    * Add-to-Home-Screen offer: a bound device on the home hub gets one card
-   * (Install on Chromium, Share-sheet steps on iOS Safari). The service
+   * (Install on Chromium, Share-sheet steps on iOS browsers). The service
    * decides eligibility (standalone already, webview, snoozed); the element
    * sits above <main> so route swaps leave it alone and hides itself off
    * /today. Lazy like the webview banner to keep it out of the main bundle.
@@ -450,11 +543,7 @@ export class AppRoot extends HTMLElement {
     });
   }
 
-  /**
-   * In-app-webview heads-up: known webviews silently break the camera intent,
-   * so warn once per load and offer the escape hatch (Safari / default
-   * browser). Dismissible; nothing about the app is blocked.
-   */
+  /** Offer a dismissible warning without blocking setup or existing access. */
   _maybeWarnInAppBrowser() {
     if (!isInAppBrowser()) return;
     void import("./webview-warning.js").then(({ showWebviewWarning }) =>
@@ -487,7 +576,9 @@ export class AppRoot extends HTMLElement {
 
   _loadRoute(route, load) {
     const request = (this._routeLoad = {});
-    this._view.innerHTML = `<p role="status">${escapeHtml(t("care.loading"))}</p>`;
+    if (!this._view.firstElementChild)
+      this._view.innerHTML = `<p role="status">${escapeHtml(t("care.loading"))}</p>`;
+    this._view.inert = true;
     Promise.resolve()
       .then(load)
       .then(() => {
@@ -496,8 +587,9 @@ export class AppRoot extends HTMLElement {
       })
       .catch((error) => {
         if (this._routeLoad !== request || currentRoute() !== route) return;
+        this._view.inert = false;
         console.error("Route module failed to load", error);
-        this._view.innerHTML = `<p role="alert">${escapeHtml(t("route.loadError"))}</p><button type="button" class="btn-ink" data-route-reload>${escapeHtml(t("route.reload"))}</button><button type="button" class="btn-outline" data-route-back>${escapeHtml(t("common.back"))}</button>`;
+        this._view.innerHTML = `<div class="app-route-load-error">${loadError(t("route.loadError"), { retryAttribute: "data-route-reload" })}<div class="app-route-load-error__actions"><button type="button" class="btn-outline btn-outline--sm" data-route-back>${escapeHtml(t("common.back"))}</button></div></div>`;
         // Reload obtains the current asset manifest and clears cached import failures.
         this._view
           .querySelector("[data-route-reload]")
@@ -522,13 +614,22 @@ export class AppRoot extends HTMLElement {
       route.startsWith("/manage-access") ||
       route.startsWith("/reports");
     if (managerOnly && !hasAdminAccess(this._site)) {
-      navigate("/today");
+      // A site switch can leave Reports for the former site in history.
+      if (route.startsWith("/reports")) replaceRoute("/today");
+      else navigate("/today");
       return;
     }
     const match = ROUTE_VIEW.find(([prefix]) => route.startsWith(prefix));
     const tag = match ? match[1] : "today-view";
     const lazy = [
       [route === "/help", "support-view", () => import("./support-view.js")],
+      [
+        tag === "language-view" ||
+          tag === "attributions-view" ||
+          tag === "feedback-view",
+        tag,
+        () => import("./settings-pages.js"),
+      ],
       [
         tag === "describe-instead",
         "describe-instead",
@@ -582,6 +683,7 @@ export class AppRoot extends HTMLElement {
       if (currentRoute() !== route) return;
       this._swappedRoute = route;
       this._view.replaceChildren(document.createElement(tag));
+      this._view.inert = false;
       this._restateScreenFocus();
     };
     // Same-document View Transition: a cross-fade between sibling screens,
@@ -626,6 +728,8 @@ export class AppRoot extends HTMLElement {
     const view = this._view;
     if (!view) return;
     this._afterMount(() => {
+      // A toast may have focused Undo since this route announcement was queued.
+      if (document.activeElement?.closest?.("app-toasts")) return;
       const viewFocusPoint =
         view.querySelector("[data-screen-focus]") ||
         view.querySelector("h1[tabindex='-1']");
@@ -697,6 +801,12 @@ export class AppRoot extends HTMLElement {
         }
         const stored = await getSite().catch(() => null);
         if (!stored || stored.token !== bound?.token) return true;
+        // Drop only the rejected binding. Queued care logs and checks, drafts,
+        // photos and other Sites' bindings stay: a 401/403 here can be a
+        // revoked session, but also a WAF block, and unsent field work must
+        // survive both. The full wipe is reserved for an explicit sign-out.
+        await pauseCheck().catch(() => {});
+        await retireHandoff({ remote: false }).catch(() => {});
         await clearSite();
         this._site = null;
         clearAuthState();
@@ -706,6 +816,44 @@ export class AppRoot extends HTMLElement {
       }
       console.error("getSiteSettings failed", err);
       return true;
+    }
+  }
+
+  /** Discover later browser enrollments without replacing the active session. */
+  async _refreshDeviceBindings() {
+    if (this._bindingsRefresh) return this._bindingsRefresh;
+    const bound = this._site;
+    if (!bound?.physicalDeviceId || this.querySelector("site-setup")) return;
+    const pending = (async () => {
+      try {
+        const result = await listDeviceBindings();
+        const current = await getSite();
+        if (
+          this._site?.siteId !== bound.siteId ||
+          this._site?.deviceId !== bound.deviceId ||
+          current?.deviceId !== bound.deviceId ||
+          current?.physicalDeviceId !== bound.physicalDeviceId ||
+          this.querySelector("site-setup")
+        )
+          return;
+        if (!Array.isArray(result?.bindings)) return;
+        const saved = await saveDiscoveredBindings(
+          result.bindings,
+          bound.physicalDeviceId,
+          { expectedSession: bound },
+        );
+        if (!saved) return;
+        await this.querySelector(".app__main > *")?.refreshSiteBindings?.();
+      } catch (err) {
+        // Offline and discovery failures must preserve the cached sites/session.
+        console.error("device bindings refresh failed", err);
+      }
+    })();
+    this._bindingsRefresh = pending;
+    try {
+      await pending;
+    } finally {
+      if (this._bindingsRefresh === pending) this._bindingsRefresh = null;
     }
   }
 

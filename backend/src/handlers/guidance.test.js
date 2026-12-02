@@ -201,7 +201,9 @@ describe("guidance handlers", () => {
     expect(send.mock.calls[1][0]).toBeInstanceOf(UpdateCommand);
     const command = send.mock.calls[2][0];
     expect(command).toBeInstanceOf(TransactWriteCommand);
-    const writes = /** @type {any[]} */ (command.input.TransactItems);
+    const writes = /** @type {any[]} */ (command.input.TransactItems).filter(
+      (item) => item.Put,
+    );
     expect(writes[0].Put.Item).toMatchObject({
       pk: "SITE#site-1",
       sk: "ASSESSMENT#asm-1",
@@ -423,24 +425,143 @@ describe("guidance handlers", () => {
     });
   });
 
-  it("rejects assessments that exceed the transaction budget", async () => {
+  it.each([
+    [40, 1, 83],
+    [48, 2, 100],
+  ])(
+    "accepts %i tasks with %i evidence guards using %i operations",
+    async (count, evidenceCount, operations) => {
+      const evidence = Array.from(
+        { length: evidenceCount },
+        (_, i) => `photo-${i}`,
+      );
+      send.mockResolvedValue({});
+      mockTaskShortIdAllocation();
+      const res = await invoke(
+        evaluateAssessment,
+        event({
+          body: {
+            assessmentId: "forty",
+            checkId: "check",
+            rawAssessment: { artifactId: evidence[0] },
+            reportedAt: "2026-10-30T12:00:00Z",
+            conditions: Array.from({ length: count }, () => ({
+              category: "Litter",
+              severity: 3,
+              sourceArtifactIds: evidence,
+            })),
+          },
+        }),
+      );
+      expect(res.statusCode).toBe(201);
+      expect(parse(res).tasks).toHaveLength(count);
+      const tx = send.mock.calls.find(
+        ([command]) => command instanceof TransactWriteCommand,
+      )?.[0];
+      expect(tx?.input.TransactItems).toHaveLength(operations);
+    },
+  );
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])(
+    "checks published guidance when a replay exceeds the current budget (exists: %s, deleted evidence: %s)",
+    async (exists, deleted) => {
+      process.env.GNP_311_SUBMISSION_ENABLED = "true";
+      const saved = {
+        assessmentId: "saved",
+        checkId: "check",
+        summary: { totalConditions: 40 },
+      };
+      const conditions = Array.from({ length: 40 }, (_, i) => ({
+        conditionId: `stored-${i}`,
+        taskIds: [],
+        ...(deleted ? { source: { artifactIds: ["photo"] } } : {}),
+      }));
+      send.mockImplementation(async (command) => {
+        if (command instanceof GetCommand) return exists ? { Item: saved } : {};
+        if (command instanceof QueryCommand)
+          return { Items: exists ? conditions : [] };
+        if (command instanceof BatchGetCommand)
+          return {
+            Responses: {
+              table: [
+                {
+                  pk: "SITE#site-1",
+                  sk: 'EVIDENCE_DELETION#["check","photo"]',
+                  deletedAt: "2026-10-31T12:00:00Z",
+                },
+              ],
+            },
+          };
+        throw new Error("Replay must not write or allocate IDs");
+      });
+      const res = await invoke(
+        evaluateAssessment,
+        event({
+          body: {
+            assessmentId: "saved",
+            checkId: "check",
+            rawAssessment: { artifactId: "photo" },
+            reportedAt: "2026-10-30T12:00:00Z",
+            conditions: Array.from({ length: 40 }, () => ({
+              category: "Litter",
+              severity: 1,
+              sourceArtifactIds: ["photo"],
+            })),
+          },
+        }),
+      );
+      expect(res.statusCode).toBe(exists ? 200 : 400);
+      if (exists)
+        expect(parse(res)).toEqual({
+          assessment: saved,
+          conditions: deleted
+            ? conditions.map((condition) => ({
+                ...condition,
+                status: "rejected",
+                needsAnswer: null,
+              }))
+            : conditions,
+          tasks: [],
+        });
+      else expect(parse(res).error).toContain("123 DynamoDB transaction items");
+      expect(
+        send.mock.calls.map(([command]) => command.constructor.name),
+      ).toEqual([
+        "GetCommand",
+        "QueryCommand",
+        ...(deleted ? ["BatchGetCommand"] : []),
+      ]);
+      expect(enqueueTranslateArtifact).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects assessments that exceed the actual transaction budget without writing", async () => {
+    send.mockResolvedValue({});
     const res = await invoke(
       evaluateAssessment,
       event({
         body: {
-          assessmentId: "asm-1",
-          reportedAt: "2026-08-18T12:00:00.000Z",
-          conditions: Array.from({ length: 50 }, (_, index) => ({
+          assessmentId: "oversized",
+          reportedAt: "2026-10-30T12:00:00Z",
+          conditions: Array.from({ length: 100 }, () => ({
             category: "Litter",
-            severity: index % 6,
+            severity: 3,
           })),
         },
       }),
     );
-
     expect(res.statusCode).toBe(400);
-    expect(parse(res).error).toContain("Too many conditions");
-    expect(send).not.toHaveBeenCalled();
+    expect(parse(res).error).toContain("maximum is 100");
+    expect(
+      send.mock.calls.every(
+        ([command]) =>
+          command instanceof GetCommand || command instanceof QueryCommand,
+      ),
+    ).toBe(true);
   });
 
   it("gets assessment guidance with condition tasks", async () => {
@@ -504,10 +625,9 @@ describe("guidance handlers", () => {
         answers: {},
         taskIds: [],
         source: { artifactIds: ["art-1"] },
-        gsi5pk: "SITE#site-1#CONDITION#UNRESOLVED",
-        gsi5sk: "x",
       },
     });
+    send.mockResolvedValueOnce({}); // evidence is still present
     mockTaskShortIdAllocation({
       providerShortCode: "CHC",
       siteShortCode: "730",
@@ -524,7 +644,7 @@ describe("guidance handlers", () => {
     );
 
     expect(res.statusCode).toBe(200);
-    const tx = send.mock.calls[4][0];
+    const tx = send.mock.calls[5][0];
     expect(tx).toBeInstanceOf(TransactWriteCommand);
     const assessment = tx.input.TransactItems[0].Put.Item;
     expect(assessment).toMatchObject({
@@ -543,7 +663,6 @@ describe("guidance handlers", () => {
       answers: { onsite: false },
       resolvedToTasks: true,
     });
-    expect(condition).not.toHaveProperty("gsi5pk");
     expect(tx.input.TransactItems[2].Put.Item).toMatchObject({
       ruleId: "GRAFFITI-2",
       conditionId: "cond-1",
@@ -773,4 +892,81 @@ it("resolves a replaced assessment through the current pointer", async () => {
   );
   expect(response.statusCode).toBe(200);
   expect(parse(response).assessment.assessmentId).toBe("latest");
+});
+
+it.each(["deletedAt", "dismissedAt"])(
+  "projects %s receipts onto guidance returned to retained local cards",
+  async (field) => {
+    send.mockReset();
+    process.env.DYNAMO_TABLE = "table";
+    send.mockResolvedValueOnce({
+      Item: { assessmentId: "a", checkId: "check" },
+    });
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          conditionId: "c",
+          status: "needs_answer",
+          needsAnswer: { key: "question" },
+          source: { artifactIds: ["artifact"] },
+        },
+      ],
+    });
+    send.mockResolvedValueOnce({
+      Responses: {
+        table: [
+          {
+            pk: "SITE#site-1",
+            sk: "ISSUE_DELETION#check:artifact:c",
+            [field]: "2026-10-29T12:00:00Z",
+          },
+        ],
+      },
+    });
+    const result = await invoke(
+      getGuidance,
+      event({ pathParameters: { assessmentId: "a" } }),
+    );
+    expect(parse(result).conditions[0]).toMatchObject({
+      status: "rejected",
+      needsAnswer: null,
+    });
+    expect(send.mock.calls[2][0].input.RequestItems.table.ConsistentRead).toBe(
+      true,
+    );
+  },
+);
+
+it("does not recover a previously answered condition as success after dismissal", async () => {
+  send.mockReset();
+  process.env.DYNAMO_TABLE = "table";
+  const assessment = { assessmentId: "a", checkId: "check" };
+  const condition = {
+    conditionId: "c",
+    status: "completed",
+    answers: { onsite: false },
+    source: { artifactIds: ["artifact"] },
+  };
+  send.mockResolvedValueOnce({ Item: assessment });
+  send.mockResolvedValueOnce({ Item: condition });
+  send.mockResolvedValueOnce({ Item: assessment });
+  send.mockResolvedValueOnce({ Items: [condition] });
+  send.mockResolvedValueOnce({
+    Responses: {
+      table: [
+        {
+          sk: "ISSUE_DELETION#check:artifact:c",
+          dismissedAt: "2026-10-29T12:00:00Z",
+        },
+      ],
+    },
+  });
+  const result = await invoke(
+    submitConditionAnswers,
+    event({
+      pathParameters: { assessmentId: "a", conditionId: "c" },
+      body: { answers: { onsite: false } },
+    }),
+  );
+  expect(result.statusCode).toBe(409);
 });

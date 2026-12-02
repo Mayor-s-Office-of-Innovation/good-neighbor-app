@@ -1,11 +1,10 @@
 # Duplicate detection: continuation handoff
 
-**Current implementation (October 15):** The experiment has progressed to locally
-implemented product integration, still undeployed and feature-gated. See
-[ADR 0017](adr/0017-duplicate-issue-links.md) and the
-[operations runbook](runbooks/duplicate-detection.md) for the current behavior.
-They supersede the historical advisory-only, images-required and capture-time
-choices below. The current 72-hour window uses **issue generation time**.
+**Historical experiment handoff:** Duplicate processing is now deployed in dev and
+prod. Use the [operations runbook](runbooks/duplicate-detection.md) and environment
+configuration for current behavior and activation. The undeployed descriptions
+below record earlier experiment stages. The current 72-hour window uses **issue
+generation time**.
 
 
 Recorded October 9, 2026, for continuation on another machine with another agent.
@@ -30,9 +29,10 @@ is not needed for this experiment. Source and Match candidates folders select
 the evaluation corpus. Human review is still required; the existing text harness
 remains a comparison tool.
 
-Current policy amendment (October 15, 2026): the image matcher now requires the
+Historical intermediate policy (October 15, 2026): the image matcher used the
 same canonical analyzer category and a strictly under-72-hour capture/observation
-age relative to the source. This supersedes five-day and cross-category retrieval
+age. The current generation-time rule at the top of this document supersedes that
+time basis. This supersedes five-day and cross-category retrieval
 discussed in the historical notes below. Missing categories remain unknown.
 
 ## Start here

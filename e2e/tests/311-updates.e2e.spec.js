@@ -1,6 +1,8 @@
 // @ts-check
 import { test, expect } from "../helpers/harness.js";
+import { routeHomeLists } from "../helpers/app.js";
 import { t } from "../helpers/i18n.js";
+import { E2E_URLS } from "../helpers/ports.js";
 import { PHOTO_ISSUES } from "../helpers/fixtures.js";
 
 /** Stateful API boundary fixture: browser reloads must fetch the saved events. */
@@ -35,12 +37,7 @@ async function filedTicket(
   /** @type {Array<{body: Record<string, any>, key: string | undefined}>} */
   const requests = [];
   const state = { failDelivery: false, uploads: 0, task, updates, requests };
-  await page.route("**/v1/tasks?*", (route) =>
-    route.fulfill({ json: { tasks: [task] } }),
-  );
-  await page.route("**/v1/checks?*", (route) =>
-    route.fulfill({ json: { checks: [] } }),
-  );
+  await routeHomeLists(page, { checks: [], tasks: () => [task] });
   await page.route("**/v1/tasks/311-update-fixture/updates*", async (route) => {
     const request = route.request();
     if (request.method() === "POST") {
@@ -78,7 +75,7 @@ async function filedTicket(
       json: {
         artifactId: "update-photo",
         s3Key: "fixture/photo.jpg",
-        uploadUrl: "http://127.0.0.1:5173/e2e-photo-upload",
+        uploadUrl: `${E2E_URLS.app}/e2e-photo-upload`,
       },
     }),
   );
@@ -93,7 +90,7 @@ async function filedTicket(
     "**/v1/checks/311-update-check/artifacts/update-photo/media",
     (route) =>
       route.fulfill({
-        json: { downloadUrl: "http://127.0.0.1:5173/e2e-photo.jpg" },
+        json: { downloadUrl: `${E2E_URLS.app}/e2e-photo.jpg` },
       }),
   );
   await page.route("**/e2e-photo.jpg", (route) =>
@@ -128,25 +125,28 @@ for (const width of [393, 1178]) {
       await expect(no).toBeDisabled();
       await expect(done).toBeDisabled();
       if (mode === "notes") {
-        await expect(dialog.locator("[data-photos]")).toBeAttached();
-        await expect(
-          dialog.locator(".task-update__photo-picker"),
-        ).toBeVisible();
-        await dialog.locator("[data-photos]").setInputFiles(PHOTO_ISSUES);
+        await expect(dialog.locator("[data-update-gallery]")).toBeAttached();
+        await expect(dialog.locator("[data-capture-camera]")).toBeVisible();
+        await dialog
+          .locator("[data-update-gallery]")
+          .setInputFiles(PHOTO_ISSUES);
         await expect(yes).toBeEnabled();
         await expect(no).toBeEnabled();
         await expect(done).toBeDisabled();
-        await dialog.locator("[data-photos]").setInputFiles([]);
+        // Gallery picks append; discard the draft to exercise the empty state again.
+        await dialog.locator("[data-close]").click();
+        await page.locator("[data-confirm-discard]").click();
+        await launch();
         await expect(yes).toBeDisabled();
         await expect(no).toBeDisabled();
-        await dialog.locator("[data-add-note]").click();
+        await dialog.locator("[data-capture-text]").click();
         await dialog.locator("[data-note-text]").fill("A saved 311 note");
         await dialog.locator("[data-save-note]").click();
-        await expect(dialog.locator("[data-photos]")).toBeAttached();
-        await expect(
-          dialog.locator(".task-update__photo-picker"),
-        ).toBeVisible();
-        await dialog.locator("[data-photos]").setInputFiles(PHOTO_ISSUES);
+        await expect(dialog.locator("[data-update-gallery]")).toBeAttached();
+        await expect(dialog.locator("[data-capture-camera]")).toBeVisible();
+        await dialog
+          .locator("[data-update-gallery]")
+          .setInputFiles(PHOTO_ISSUES);
       } else {
         await dialog.locator("[data-action-text]").fill(" ");
         await expect(yes).toBeDisabled();
@@ -157,15 +157,14 @@ for (const width of [393, 1178]) {
       await expect(done).toBeDisabled();
       const before = await done.boundingBox();
       await no.click();
-      await expect(dialog.locator("#city-help-note")).toHaveText(
-        t("taskUpdate.cityHelp.notice"),
-      );
-      await expect(dialog.locator("#city-help-note")).toBeVisible();
+      await expect(dialog.locator("#city-help-note")).toHaveCount(0);
+      await expect(no).toHaveAttribute("aria-pressed", "true");
       await expect(done).toBeEnabled();
       const after = await done.boundingBox();
       expect(after?.y).toBe(before?.y);
       await yes.click();
-      await expect(dialog.locator("#city-help-note")).toBeHidden();
+      await expect(dialog.locator("#city-help-note")).toHaveCount(0);
+      await expect(yes).toHaveAttribute("aria-pressed", "true");
       expect((await done.boundingBox())?.y).toBe(before?.y);
       if (mode === "action") {
         await dialog.locator("[data-clear]").click();
@@ -208,7 +207,7 @@ for (const width of [393, 1178]) {
       // Discarding an editor draft returns to the timeline without another event.
       await launch();
       if (mode === "notes") {
-        await dialog.locator("[data-add-note]").click();
+        await dialog.locator("[data-capture-text]").click();
         await dialog.locator("[data-note-text]").fill("Unsaved note");
       } else await dialog.locator("[data-action-text]").fill("Unsaved action");
       await dialog.locator("[data-close]").click();
@@ -301,7 +300,7 @@ for (const mode of ["notes", "action"]) {
     await expect(page).toHaveURL(/#ticket-detail$/);
     await ticket.locator(`[data-mode="${mode}"]`).click();
     if (mode === "notes") {
-      await editor.locator("[data-add-note]").click();
+      await editor.locator("[data-capture-text]").click();
       await editor.locator("[data-note-text]").fill("Keep this draft");
     } else await editor.locator("[data-action-text]").fill("Keep this draft");
     await page.goBack();
@@ -321,7 +320,7 @@ for (const mode of ["notes", "action"]) {
     await expect(page).toHaveURL(/#ticket-detail$/);
     await ticket.locator(`[data-mode="${mode}"]`).click();
     if (mode === "notes") {
-      await editor.locator("[data-add-note]").click();
+      await editor.locator("[data-capture-text]").click();
       await editor.locator("[data-note-text]").fill("Saved from nested editor");
       await editor.locator("[data-save-note]").click();
     } else

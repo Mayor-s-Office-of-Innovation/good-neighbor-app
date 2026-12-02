@@ -1,9 +1,12 @@
+import { assignmentPointerPut } from "../lib/assignment-pointers.js";
+import { perimeterAttribution } from "../lib/perimeter-attribution.js";
 import { readSiteParts, boundedReads } from "../lib/admin-site-reads.js";
 import { loadAdminDirectory } from "./admin-users.js";
 import { registerPeopleChanges } from "../lib/people.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { contactRevisionChange } from "../lib/staff-contact-guard.js";
 import { currentManagerOversight } from "../lib/site-manager-name.js";
+import { projectSiteCompliance } from "../lib/site-compliance.js";
 import {
   DeleteCommand,
   GetCommand,
@@ -41,6 +44,7 @@ import {
   supervisorOnly,
   authorizeSiteChanges,
   adminPrincipal,
+  isComplianceSupervisor,
   ADMIN_GROUPS,
 } from "../lib/admin-auth.js";
 
@@ -192,6 +196,7 @@ export const listProviders = (event) =>
             if (item.sk !== "#META") return item;
             const summary = { ...item };
             delete summary.complianceLetters;
+            delete summary.compliance;
             return summary;
           }),
         };
@@ -287,7 +292,7 @@ export const getProvider = (event) =>
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2}
  */
 export const updateProvider = (event) =>
-  adminOnly(event, async (body) => {
+  supervisorOnly(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const name = String(body.name ?? "").trim();
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -423,6 +428,7 @@ export const createSite = (event) =>
       sk: "#META",
       type: "site",
       entityType: "SITE",
+      deliberate311ProductionEnabled: true,
       siteId,
       name,
       address,
@@ -548,6 +554,12 @@ export const createSite = (event) =>
               "attribute_not_exists(pk) AND attribute_not_exists(sk)",
           },
         },
+        assignmentPointerPut(tableName, {
+          programId: leadProgramId,
+          userId: primaryContactUserId,
+          siteId,
+          now,
+        }),
         {
           Update: {
             TableName: tableName,
@@ -623,6 +635,7 @@ export const getAdminSite = (event) =>
     const prefixes = {
       details: ["ASSIGNED_USER#", "MANAGER_MEMBERSHIP#", "COMPLIANCE_MANAGER#"],
       oversight: ["COMPLIANCE_MANAGER#"],
+      settings: [],
       access: ["ASSIGNED_USER#", "MANAGER_MEMBERSHIP#", "COMPLIANCE_MANAGER#"],
       compliance: [
         "ASSIGNED_USER#",
@@ -634,14 +647,23 @@ export const getAdminSite = (event) =>
       status: ["LETTER_EMAIL#", "LETTER_JOB#"],
       letters: ["COMPLIANCE_TERMS#", "LETTER_JOB#"],
     };
+    if (view && !Object.hasOwn(prefixes, view)) {
+      return jsonResponse(400, { error: "invalid_view" });
+    }
+    // Never fall back to an unfiltered SITE# partition dump (which would expose
+    // DEVICE#, DEVICE_BINDING#, *GRANT#, CHECK#, TASK#, COMPLAINT#, and CARE_WORK#).
+    const defaultPrefixes = [
+      "ASSIGNED_USER#",
+      "MANAGER_MEMBERSHIP#",
+      "COMPLIANCE_MANAGER#",
+      "COMPLIANCE_TERMS#",
+      "LETTER_JOB#",
+    ];
     const res = {
-      Items:
-        view && prefixes[view]
-          ? await readSiteParts(siteId, prefixes[view])
-          : await queryAll({
-              KeyConditionExpression: "pk = :pk",
-              ExpressionAttributeValues: { ":pk": `SITE#${siteId}` },
-            }),
+      Items: await readSiteParts(
+        siteId,
+        view ? prefixes[view] : defaultPrefixes,
+      ),
     };
     let nextCursor = "";
     if (view === "letters" && res.Items.length) {
@@ -669,6 +691,17 @@ export const getAdminSite = (event) =>
     if (!res.Items?.length) return jsonResponse(404, { error: "not_found" });
     const items = await Promise.all(
       res.Items.map(async (item) => {
+        if (item.sk === "#META" && item.perimeterUpdatedBy)
+          item = { ...item, ...(await perimeterAttribution(item, siteId)) };
+        if (
+          item.sk === "#META" &&
+          (!view || view === "compliance" || view === "letters")
+        ) {
+          const periods = res.Items.filter((row) =>
+            String(row.sk).startsWith("COMPLIANCE_TERMS#"),
+          );
+          item = { ...item, ...projectSiteCompliance(item, periods) };
+        }
         if (view === "status")
           return item.sk === "#META"
             ? {
@@ -693,6 +726,7 @@ export const getAdminSite = (event) =>
         ) {
           const summary = { ...item };
           delete summary.complianceLetters;
+          delete summary.compliance;
           item = summary;
         }
         if (item.sk === "#META" && item.oversight) {
@@ -790,7 +824,7 @@ export const reassignSite = (event) =>
     const siteId = event.pathParameters?.siteId ?? "";
     const providerId = cleanText(body.providerId);
     const leadProgramId = cleanText(body.leadProgramId);
-    if (!providerId || !leadProgramId) {
+    if (!providerId || typeof body.leadProgramId !== "string") {
       return jsonResponse(400, { error: "provider_and_program_required" });
     }
     const tableName = getDynamoTableName();
@@ -807,12 +841,14 @@ export const reassignSite = (event) =>
           Key: { pk: `PROVIDER#${providerId}`, sk: "#META" },
         }),
       ),
-      ddb.send(
-        new GetCommand({
-          TableName: tableName,
-          Key: { pk: `PROGRAM#${leadProgramId}`, sk: "#META" },
-        }),
-      ),
+      leadProgramId
+        ? ddb.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { pk: `PROGRAM#${leadProgramId}`, sk: "#META" },
+            }),
+          )
+        : Promise.resolve({ Item: undefined }),
     ]);
     const site = siteResult.Item;
     const provider = providerResult.Item;
@@ -823,12 +859,24 @@ export const reassignSite = (event) =>
     if (!provider || provider.status === "inactive") {
       return jsonResponse(404, { error: "provider_not_found" });
     }
-    if (!program || program.status === "inactive") {
+    if (leadProgramId && (!program || program.status === "inactive")) {
       return jsonResponse(400, { error: "incompatible_program" });
     }
     if (body.expectedUpdatedAt && body.expectedUpdatedAt !== site.updatedAt)
       return jsonResponse(409, { error: "site_reassignment_conflict" });
     if (body.preview === true) {
+      const previousProgram = site.leadProgramId
+        ? site.leadProgramId === leadProgramId
+          ? program
+          : (
+              await ddb.send(
+                new GetCommand({
+                  TableName: tableName,
+                  Key: { pk: `PROGRAM#${site.leadProgramId}`, sk: "#META" },
+                }),
+              )
+            ).Item
+        : undefined;
       const children = await queryAllItems({
         TableName: tableName,
         KeyConditionExpression: "pk = :pk",
@@ -840,8 +888,8 @@ export const reassignSite = (event) =>
           updatedAt: site.updatedAt,
           previousProvider: site.providerName,
           newProvider: provider.name,
-          previousProgram: site.programName,
-          newProgram: program.name,
+          previousProgram: previousProgram?.name || "",
+          newProgram: program?.name || "",
           retainedManagers: (children.Items || [])
             .filter(
               (r) =>
@@ -860,7 +908,7 @@ export const reassignSite = (event) =>
     }
     if (
       site.providerId === providerId &&
-      site.leadProgramId === leadProgramId
+      (site.leadProgramId || "") === leadProgramId
     ) {
       return jsonResponse(200, { site, unchanged: true });
     }
@@ -871,8 +919,9 @@ export const reassignSite = (event) =>
         Update: {
           TableName: tableName,
           Key: { pk: `SITE#${siteId}`, sk: "#META" },
-          UpdateExpression:
-            "SET providerId = :providerId, providerName = :providerName, leadProgramId = :programId, programName = :programName, updatedAt = :now, providerAccessGeneration = :providerGeneration REMOVE programMigrationRunId",
+          UpdateExpression: program
+            ? "SET providerId = :providerId, providerName = :providerName, leadProgramId = :programId, programName = :programName, updatedAt = :now, providerAccessGeneration = :providerGeneration REMOVE programMigrationRunId"
+            : "SET providerId = :providerId, providerName = :providerName, updatedAt = :now, providerAccessGeneration = :providerGeneration REMOVE leadProgramId, programName, programMigrationRunId",
           ConditionExpression: site.updatedAt
             ? "attribute_exists(pk) AND updatedAt = :expectedUpdatedAt"
             : "attribute_exists(pk)",
@@ -882,8 +931,9 @@ export const reassignSite = (event) =>
               Number(site.providerId !== providerId),
             ":providerId": providerId,
             ":providerName": provider.name,
-            ":programId": leadProgramId,
-            ":programName": program.name,
+            ...(program
+              ? { ":programId": leadProgramId, ":programName": program.name }
+              : {}),
             ":now": now,
             ...(site.updatedAt ? { ":expectedUpdatedAt": site.updatedAt } : {}),
           },
@@ -910,23 +960,27 @@ export const reassignSite = (event) =>
           },
         },
       },
-      {
-        Put: {
-          TableName: tableName,
-          Item: {
-            pk: `PROGRAM#${leadProgramId}`,
-            sk: `SITE#${siteId}`,
-            type: "programSiteMembership",
-            programId: leadProgramId,
-            programName: program.name,
-            siteId,
-            siteName: site.name,
-            status: "active",
-            createdAt: now,
-            updatedAt: now,
-          },
-        },
-      },
+      ...(program
+        ? [
+            {
+              Put: {
+                TableName: tableName,
+                Item: {
+                  pk: `PROGRAM#${leadProgramId}`,
+                  sk: `SITE#${siteId}`,
+                  type: "programSiteMembership",
+                  programId: leadProgramId,
+                  programName: program.name,
+                  siteId,
+                  siteName: site.name,
+                  status: "active",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            },
+          ]
+        : []),
       {
         Put: {
           TableName: tableName,
@@ -977,7 +1031,7 @@ export const reassignSite = (event) =>
           Number(site.providerAccessGeneration || 0) +
           Number(site.providerId !== providerId),
         leadProgramId,
-        programName: program.name,
+        programName: program?.name || "",
         updatedAt: now,
       },
     });
@@ -1423,7 +1477,9 @@ export const deactivateSite = (event) =>
             Update: {
               TableName: tableName,
               Key: { pk: `SITE#${siteId}`, sk: "#META" },
-              UpdateExpression: "SET #status = :inactive, updatedAt = :now",
+              // Its own close time: later edits and term sweeps move updatedAt.
+              UpdateExpression:
+                "SET #status = :inactive, deactivatedAt = :now, updatedAt = :now",
               ConditionExpression: "attribute_exists(pk)",
               ExpressionAttributeNames: { "#status": "status" },
               ExpressionAttributeValues: {
@@ -1483,6 +1539,7 @@ export const deactivateSite = (event) =>
       site: {
         ...site,
         status: "inactive",
+        deactivatedAt: now,
         updatedAt: now,
       },
     });
@@ -1517,6 +1574,7 @@ export const issueAdminSetupCode = (event) =>
       issuedTo: email,
       issuedBy: "central-admin",
       accessLevel,
+      siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
     });
     return jsonResponse(201, {
       setupCode: {
@@ -1586,11 +1644,12 @@ export const listDevices = (event) =>
         providerEmails.set(key, Item?.email || "");
       }
     }
+    const includePhysicalDeviceId = isComplianceSupervisor(event);
     /** @param {Record<string, any>} item */
     const describeDevice = (item) => {
       const grant = grants.get(item.enrolledByGrantId);
       return {
-        ...publicDevice(item),
+        ...publicDevice(item, { includePhysicalDeviceId }),
         managerEmail:
           item.authorityScope === "provider"
             ? providerEmails.get(
@@ -1962,9 +2021,12 @@ function normalizePhone(value) {
 /** @param {unknown} value */
 function normalizeSiteType(value) {
   const siteType = cleanText(value);
-  return ["permanent_supportive_housing", "shelter", "drop_in"].includes(
-    siteType,
-  )
+  return [
+    "permanent_supportive_housing",
+    "shelter",
+    "drop_in",
+    "other",
+  ].includes(siteType)
     ? siteType
     : "";
 }
@@ -2107,13 +2169,18 @@ function slug(provided, fallback) {
   return value || randomUUID();
 }
 
-/** @param {Record<string, any>} item */
-function publicDevice(item) {
+/**
+ * @param {Record<string, any>} item
+ * @param {{ includePhysicalDeviceId?: boolean }} [options]
+ */
+function publicDevice(item, { includePhysicalDeviceId = true } = {}) {
   const bindingId = String(item.bindingId ?? item.deviceId ?? "");
   return {
     bindingId,
     deviceId: bindingId,
-    physicalDeviceId: item.physicalDeviceId,
+    ...(includePhysicalDeviceId
+      ? { physicalDeviceId: item.physicalDeviceId }
+      : {}),
     siteId: item.siteId,
     label: item.label,
     accessLevel: item.accessLevel === "admin" ? "manager" : item.accessLevel,

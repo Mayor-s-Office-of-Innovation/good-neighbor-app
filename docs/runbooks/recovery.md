@@ -19,8 +19,10 @@ to a production queue, purge a shared queue, or replay real 311/email actions as
 test data. A production incident redrive needs a diagnosed cause and an owner.
 
 The queues are `good-neighbor-app-<env>-analysis` (foreground captures),
-`good-neighbor-app-<env>-submissions` (background/legacy work), and their `-dlq`
-queues. Main analysis/submissions queues retain messages for four days; their
+`good-neighbor-app-<env>-submissions` (background/legacy work),
+`good-neighbor-app-<env>-311` (311 jobs), and their `-dlq` queues.
+See the [311 runbook](sf311.md) for reconciliation and legacy messages.
+These source queues retain messages for four days; their
 DLQs retain them for 14 days. They dead-letter after five receives. Treat
 approximate message counts as diagnostic signals rather than an exact inventory.
 Duplicate detection has its own queues and recovery semantics; use the
@@ -59,6 +61,29 @@ Duplicate detection has its own queues and recovery semantics; use the
 8. Record time to detection, diagnosis, correction, and recovery. Remove only
    known synthetic fixtures using supported app cleanup after the drill. Do not
    delete real evidence, empty shared DLQs, or shorten queue retention.
+
+### SF311 closure recovery
+
+The 311 team confirmed that tickets owned by our agency (76) do not appear in
+`GetLatestUpdatesBySourceAgency`, and repeating a closure update is safe. The
+worker sends eligible owned-ticket closures directly to `UpdateSR`; it does not
+use that feed as a prerequisite. A failed or interrupted closure may be retried,
+while a saved successful closure is skipped. HTTP 200 alone is insufficient:
+`UpdateSR` must return an explicit `return_code = 0` before a closure is recorded
+as successful. Missing confirmation leaves the closure failed and retryable.
+Tickets owned by other agencies
+remain outside this automatic closure path.
+
+After deploying the fix through CI, identify affected closure-only jobs by their
+saved successful creation and unresolved closure checkpoints. Confirm their task
+state and ownership before replay; retain the existing job keys and checkpoints
+so recovery does not create another ticket. Use the controlled DLQ process above;
+do not move an entire mixed queue or discard unresolved closures. Verify the job
+reaches `complete` and its closure checkpoint records success after replay.
+
+This permission to repeat closures does **not** apply to `CreateSR` or attachment
+updates. `CreateSR` is non-idempotent; preserve pending/uncertain creation
+checkpoints and reconcile them rather than blindly issuing another creation.
 
 ## Database point-in-time recovery
 
@@ -130,3 +155,41 @@ media must stay unavailable; recovered records must still enforce expiry.
 The production Terraform backend has independent versioned/KMS-encrypted S3 state
 and its own PITR-enabled lock table. Do not restore or overwrite Terraform state
 as part of an application-data drill.
+
+## Issue updates after an interrupted 311 filing
+
+A `completing` task is an action attempt, not a resolved issue. Its
+`completionLeaseExpiresAt` prevents concurrent processing while the action runs.
+An expired lease does not undo tickets already filed or automatically change the
+task status. A partial filing can retain ticket references alongside
+`appActionStatus: failed` and `fanout_incomplete`.
+
+The task-update API exposes `task.canUpdate`. In addition to ordinary
+`in_progress` tasks, it permits updates to an expired completion claim with
+recorded 311 ticket references, expired resolution claims, and legacy
+`completed`/`311_filed` tasks whose recorded filing is not closed. The normal
+14-day archive boundary still applies. Active or malformed leases, completion
+claims without recorded tickets, and explicitly resolved issues are not opened
+by this recovery rule.
+
+Opening the timeline does not change data. The next successful note/photo or
+additional-action update atomically moves a recoverable task to `in_progress`,
+clears stale completion fields, and preserves the ticket references and partial
+filing outcome. Explicit resolution moves it to `completed` through the usual
+resolution flow. Conditional writes check the original status, timestamp,
+lease (when present), and action results; a renewed worker claim cannot be
+silently overwritten. Photo registration alone does not recover the task.
+
+To verify a reported case, inspect the task's status, lease, and recorded ticket
+references before acting. Do not re-file an existing ticket just to regain
+update controls. After an authorized issue update, verify its single timeline
+entry, the intended task status, unchanged ticket references, and the original
+filing failure information. Any incomplete City filing still needs separate
+reconciliation; accepting a local update does not declare that filing successful.
+
+For upload failures, the editor keeps Close and Cancel available while saving.
+Cancel stops waiting and preserves the draft; Close then offers the usual discard
+confirmation. A foreground save has a 120-second deadline. A cancelled or timed-out
+HTTP write may already have reached the server, so retry the unchanged draft:
+its idempotency key and successfully uploaded photos are reused. Refreshing the
+page discards the in-memory draft; no offline queue is provided.

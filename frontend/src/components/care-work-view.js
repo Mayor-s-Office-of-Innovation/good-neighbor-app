@@ -1,3 +1,4 @@
+import { loadError } from "./load-error.js";
 import "./care-work.css";
 import { announceScreenHeading } from "../screen-focus.js";
 import {
@@ -19,12 +20,18 @@ import {
   careCompose,
   careDetail,
 } from "./care-work.templates.js";
-import { listCareWork, getCareWork, getCarePhoto } from "../services/api.js";
+import {
+  listCareWork,
+  getCareWork,
+  getCarePhoto,
+  deleteCareWork,
+} from "../services/api.js";
 import {
   enqueueCareSubmission,
   retryCareSubmission,
   recoverCareSubmissions,
 } from "../services/care-submissions.js";
+import { showToast } from "../state/toasts.js";
 
 /** @type {any} Live-only, Site-bound draft; never an offline queue. */
 let draft = null;
@@ -104,6 +111,8 @@ export class CareWorkView extends HTMLElement {
     } else if (this._route === "/care-work") {
       clearDraft();
       window.addEventListener("caresubmissionschange", this._refreshPending);
+      window.addEventListener("online", this._refreshPending);
+      window.addEventListener("offline", this._refreshPending);
       void recoverCareSubmissions();
       await this._loadList();
     } else {
@@ -115,8 +124,12 @@ export class CareWorkView extends HTMLElement {
     void this._loadList();
   };
   _listVersion = 0;
+  _remoteWork = new Map();
+  _remoteSiteId = "";
   disconnectedCallback() {
     window.removeEventListener("caresubmissionschange", this._refreshPending);
+    window.removeEventListener("online", this._refreshPending);
+    window.removeEventListener("offline", this._refreshPending);
     this._controller?.abort();
     this._removeGuard?.();
     window.removeEventListener("beforeunload", this._beforeUnload);
@@ -171,16 +184,102 @@ export class CareWorkView extends HTMLElement {
         navigate(`/care-work/${button.getAttribute("data-work")}`),
       ),
     );
+    this.querySelectorAll("[data-delete-work]").forEach((button) =>
+      button.addEventListener("click", () =>
+        this._confirmDelete(button.getAttribute("data-delete-work")),
+      ),
+    );
+  }
+  _deletedWork = new Set();
+  _deletingWork = false;
+  _confirmDelete(workId) {
+    const dialog = this.querySelector("#care-delete");
+    if (!(dialog instanceof HTMLDialogElement)) return;
+    const error = dialog.querySelector("[data-delete-error]");
+    const button = dialog.querySelector("#care-delete-confirm");
+    if (
+      !(error instanceof HTMLElement) ||
+      !(button instanceof HTMLButtonElement)
+    )
+      return;
+    const siteId = this._siteId;
+    error.hidden = true;
+    dialog.oncancel = (event) => {
+      if (this._deletingWork) event.preventDefault();
+    };
+    dialog.showModal();
+    button.onclick = async () => {
+      if (this._deletingWork) return;
+      this._deletingWork = true;
+      ++this._listVersion;
+      button.disabled = true;
+      const cancel = dialog.querySelector('button[type="submit"]');
+      if (cancel instanceof HTMLButtonElement) cancel.disabled = true;
+      error.hidden = true;
+      try {
+        await deleteCareWork(workId);
+        this._deletedWork.add(workId);
+        this._remoteWork.delete(workId);
+        // Remove any saved local receipt as well as the server snapshot.
+        await deleteCareSubmission(siteId, workId).catch(() => {});
+        dialog.close();
+        this._deletingWork = false;
+        if (this.isConnected && this._siteId === siteId) {
+          await this._loadList();
+          this.querySelector("h1")?.focus();
+        }
+      } catch {
+        error.textContent = t("care.delete.error");
+        error.hidden = false;
+      } finally {
+        this._deletingWork = false;
+        button.disabled = false;
+        if (cancel instanceof HTMLButtonElement) cancel.disabled = false;
+      }
+    };
   }
   async _loadList() {
+    if (this._deletingWork) return;
     const version = ++this._listVersion;
-    const items = new Map();
-    const remoteIds = new Set();
+    if (this._remoteSiteId !== this._siteId) {
+      this._remoteWork.clear();
+      this._deletedWork.clear();
+      this._remoteSiteId = this._siteId;
+    }
+    const items = new Map(this._remoteWork);
+    const remoteIds = new Set(this._remoteWork.keys());
     let failed = false;
     let storageFailed = false;
+    let remoteLoaded = false;
     const render = async () => {
+      items.clear();
+      for (const [id, work] of this._remoteWork)
+        if (!this._deletedWork.has(id)) items.set(id, work);
       try {
         for (const record of await listCareSubmissions(this._siteId)) {
+          if (
+            record.status === "saved" &&
+            remoteLoaded &&
+            !remoteIds.has(record.workId) &&
+            !this._deletedWork.has(record.workId)
+          ) {
+            try {
+              // A missing index row may only be index lag. Confirm against the
+              // strongly consistent detail read before discarding a receipt.
+              await getCareWork(record.workId);
+            } catch (error) {
+              if (!this.isConnected || version !== this._listVersion) return;
+              if (error?.status === 404) this._deletedWork.add(record.workId);
+            }
+          }
+          if (this._deletedWork.has(record.workId)) {
+            try {
+              await deleteCareSubmission(this._siteId, record.workId);
+            } catch {
+              storageFailed = true;
+            }
+            continue;
+          }
           if (record.status === "saved" && remoteIds.has(record.workId)) {
             try {
               await deleteCareSubmission(this._siteId, record.workId);
@@ -194,7 +293,11 @@ export class CareWorkView extends HTMLElement {
         storageFailed = true;
       }
       if (!this.isConnected || version !== this._listVersion) return;
-      this.innerHTML = careList([...items.values()]);
+      this.innerHTML = careList(
+        [...items.values()],
+        false,
+        navigator.onLine === false,
+      );
       if (failed || storageFailed)
         this.insertAdjacentHTML(
           "beforeend",
@@ -215,24 +318,32 @@ export class CareWorkView extends HTMLElement {
       );
     };
     await render();
+    // Connectivity changes still refresh local queue labels, but retain the
+    // last complete server snapshot while the network is unavailable.
+    if (navigator.onLine === false) return;
     try {
+      const nextItems = new Map();
       let nextToken = "";
       do {
         const page = await listCareWork(nextToken);
         if (!this.isConnected || version !== this._listVersion) return;
         page.work.forEach((item) => {
-          items.set(item.workId, item);
-          remoteIds.add(item.workId);
+          if (!this._deletedWork.has(item.workId))
+            nextItems.set(item.workId, item);
         });
         nextToken = page.nextToken || "";
       } while (nextToken);
+      remoteLoaded = true;
+      this._remoteWork = nextItems;
+      remoteIds.clear();
+      for (const id of nextItems.keys()) remoteIds.add(id);
     } catch {
       failed = true;
     }
     await render();
   }
   _loadError(retry) {
-    this.innerHTML = `${careHeader(t("care.title"))}<p role="alert">${escapeHtml(t("care.loadError"))}</p><button type="button" class="btn-outline" data-retry>${escapeHtml(t("care.retry"))}</button>`;
+    this.innerHTML = `${careHeader(t("care.title"))}${loadError(t("care.loadError"), { retryAttribute: "data-retry" })}`;
     this._bindBack("/care-work");
     this.querySelector("[data-retry]")?.addEventListener("click", retry);
   }
@@ -253,10 +364,28 @@ export class CareWorkView extends HTMLElement {
     const input = /** @type {HTMLInputElement} */ (
       this.querySelector("#care-photo-input")
     );
-    this.querySelector("[data-add-photo]")?.addEventListener("click", () => {
-      if (!draft.payload) input.click();
-    });
+    this.querySelector("[data-capture-camera]")?.addEventListener(
+      "click",
+      () => {
+        if (!draft.payload) input.click();
+      },
+    );
     input.addEventListener("change", () => this._addFiles([...input.files]));
+    const gallery = /** @type {HTMLInputElement} */ (
+      this.querySelector("#care-gallery-input")
+    );
+    this.querySelector("[data-capture-upload]").addEventListener(
+      "click",
+      () => {
+        if (draft.payload || this._busy) return;
+        gallery.value = "";
+        gallery.click();
+      },
+    );
+    gallery.addEventListener("change", () =>
+      this._addFiles([...gallery.files]),
+    );
+
     this.querySelectorAll("[data-remove]").forEach((button) =>
       button.addEventListener("click", () => {
         if (draft.payload || this._busy) return;
@@ -272,6 +401,7 @@ export class CareWorkView extends HTMLElement {
     );
   }
   _addFiles(files) {
+    if (draft.payload || this._busy || !files.length) return;
     const selected = [...draft.files.map((entry) => entry.file), ...files];
     if (
       selected.length > MAX_CARE_PHOTOS ||
@@ -311,6 +441,9 @@ export class CareWorkView extends HTMLElement {
       this._busy = false;
       if (returnToList) returnToList();
       else replaceRoute("/care-work");
+      // Back on the list the new entry is at the top; the toast is the
+      // explicit receipt (close-the-loop: the effort got recorded).
+      showToast({ title: t("care.success"), message: "" });
     } catch (error) {
       saving.error = t(
         error?.code === "care_conflict"
@@ -328,10 +461,11 @@ export class CareWorkView extends HTMLElement {
         work.photos.map(async (photo) => {
           if (photo.expiresAt <= Date.now() / 1000) return photo;
           try {
-            return {
-              ...photo,
-              url: (await getCarePhoto(workId, photo.photoId)).downloadUrl,
-            };
+            const { downloadUrl, thumbnailUrl } = await getCarePhoto(
+              workId,
+              photo.photoId,
+            );
+            return { ...photo, url: downloadUrl, thumbnailUrl };
           } catch (error) {
             return { ...photo, unavailable: error?.status !== 410 };
           }
@@ -342,6 +476,12 @@ export class CareWorkView extends HTMLElement {
       this._bindBack("/care-work");
       this.querySelectorAll(".care-detail-photos img").forEach((image) =>
         image.addEventListener("error", () => {
+          // Fall back once, so a missing thumbnail never leaves a broken image.
+          const original = image.closest("button")?.dataset.fullSrc;
+          if (original && image.getAttribute("src") !== original) {
+            image.setAttribute("src", original);
+            return;
+          }
           image.closest("button")?.remove();
           if (!this.querySelector(".care-photo-unavailable")) {
             const message = document.createElement("p");

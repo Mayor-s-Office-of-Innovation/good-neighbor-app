@@ -1,3 +1,10 @@
+import { renderCaptureGrid } from "./capture-grid.js";
+import { answerCaptureQuestion } from "./capture-card-actions.js";
+import { showInlineError } from "./error-notice.js";
+import { reportCaughtError } from "../services/error-report.js";
+import { loadError } from "./load-error.js";
+import { escapeHtml } from "../lib/html.js";
+import { CaptureFileQueue } from "../services/capture-files.js";
 import { resolveSessionTask } from "./session-task-resolution.js";
 import { openSessionDuplicate } from "./duplicate-issue-launcher.js";
 import { captureLabels } from "./capture-analysis.templates.js";
@@ -14,20 +21,17 @@ import {
 import "./perimeter-check.css";
 import "./problem-report.css";
 import {
+  showToast,
   show311FilingToast,
   show311ErrorToast,
   showActionSaveErrorToast,
-  showAnswerSaveErrorToast,
   showDeletionRefreshToast,
   showDeleteErrorToast,
-  showEditErrorToast,
-  showEditRefreshErrorToast,
-  showEditSavedToast,
-  showReanalysisErrorToast,
 } from "../state/toasts.js";
 import { requestId, setBusy, setDialogError } from "../lib/dialog-controls.js";
-import { getLocale, t } from "../i18n/i18n.js";
+import { t } from "../i18n/i18n.js";
 import {
+  openProblemDetails,
   missingConditionMessage,
   problemFromCard,
   rejectProblemCondition,
@@ -35,6 +39,7 @@ import {
 import { onDeletionsChange } from "../state/pending-deletions.js";
 import {
   deleteAnalysisCard,
+  prepareCardDeletion,
   isDeletingAnalysisCard,
 } from "./analysis-card-deletion.js";
 import { getSite } from "../db.js";
@@ -42,15 +47,15 @@ import { navigate, replaceRoute } from "../router.js";
 import { markCameraOpen, clearCameraOpen } from "../state/capture-resume.js";
 import { trackEvent } from "../services/analytics.js";
 import { openOverlayDialog, awaitOverlayUnwind } from "../dialog-history.js";
-import { announceScreenHeading } from "../screen-focus.js";
 import {
-  answerAnalysisQuestion,
+  announceScreenHeading,
+  revealCaptureResults,
+} from "../screen-focus.js";
+import {
   analyzeEvidenceItem,
-  analyzeNoIssueDescriptionEdit,
-  refreshEvidenceAnalysis,
   retryEvidenceItem,
+  removeEvidenceItem,
 } from "../services/photo-analysis.js";
-import { editAnalysisCondition } from "../services/api.js";
 import {
   expectedArtifactCountForCheck,
   finalizeCaptureScorecardInBackground,
@@ -58,7 +63,6 @@ import {
 import { isAccepted311Filing } from "../domain/task-actions.js";
 import { hasEvidence, hasLiveEvidence } from "../domain/check-completion.js";
 import {
-  ensureProblemReport,
   startProblemReport,
   loadDraft,
   clearCheck,
@@ -78,7 +82,7 @@ import {
   setAnalyzingOpen,
 } from "../state/check-session.js";
 import { shell, analysisSection } from "./problem-report.templates.js";
-import { shotTile, addTile, footer } from "./perimeter-check.templates.js";
+import { footer } from "./perimeter-check.templates.js";
 import { setQuestionAnswerBusy } from "./analysis-answer-controls.js";
 
 /**
@@ -90,6 +94,8 @@ import { setQuestionAnswerBusy } from "./analysis-answer-controls.js";
 class ProblemReport extends HTMLElement {
   constructor() {
     super();
+    this._captureReadVersion = 0;
+    this._captureFiles = new CaptureFileQueue();
     /** @type {SiteRecord | null} */
     this._site = null;
     /** @type {string} */
@@ -98,24 +104,41 @@ class ProblemReport extends HTMLElement {
     this._checkId = "";
     /** @type {HTMLInputElement | null} */
     this._fileInput = null;
-    /** @type {FileReader | null} */
-    this._fileReader = null;
     this._finishing = false;
     this._unsubscribe = null;
     this._activeProblem = null;
     this._analysisDeleteDialog = null;
     this._analysisSuccessDialog = null;
     this._analysisProgressDialog = null;
-    this._analysisEditDialog = null;
-    this._analysisEditDescription = null;
     this._initGeneration = 0;
-    this._answeringConditionIds = new Set();
+    this._answeringConditionIds = new Map();
   }
 
   /** @returns {Promise<void>} */
   async connectedCallback() {
     const initGeneration = ++this._initGeneration;
     this._cleanupSubscription();
+    this.innerHTML = `<p role="status">${escapeHtml(t("care.loading"))}</p>`;
+    try {
+      await this._initialize(initGeneration);
+    } catch (error) {
+      if (!this._isCurrentInit(initGeneration)) return;
+      this._cleanupSubscription();
+      reportCaughtError(error);
+      console.error("Single issue initialization failed", error);
+      this.innerHTML = `${loadError(t("route.loadError"))}<button type="button" class="btn-outline" data-startup-back>${escapeHtml(t("common.back"))}</button>`;
+      this.querySelector("[data-load-retry]")?.addEventListener(
+        "click",
+        () => void this.connectedCallback(),
+      );
+      this.querySelector("[data-startup-back]")?.addEventListener("click", () =>
+        replaceRoute("/today"),
+      );
+    }
+  }
+
+  /** @param {number} initGeneration */
+  async _initialize(initGeneration) {
     // A boot that lands here directly has no interrupted hand-off to resume.
     clearCameraOpen();
     /** @type {SiteRecord | null} */
@@ -125,18 +148,23 @@ class ProblemReport extends HTMLElement {
       this._site?.siteId || this._site?.providerSiteId || this._site?.id || "";
 
     let check = getCurrentCheck();
-    if (!check) {
+    if (
+      !check ||
+      check.status !== "in-progress" ||
+      check.siteId !== this._siteId
+    ) {
       check = (await loadDraft("single-problem")) || null;
       if (!this._isCurrentInit(initGeneration)) return;
     }
-    if (!check) {
-      ensureProblemReport(this._siteId);
+    if (!check || check.siteId !== this._siteId) {
+      startProblemReport(this._siteId);
     } else if (getFlowType() !== "single-problem") {
       startProblemReport(this._siteId);
     }
     this._checkId = getCurrentCheck()?.id || "";
 
-    const unsubscribe = onCheckSessionChange(() => {
+    const unsubscribe = onCheckSessionChange((changed) => {
+      if (changed && changed.id !== this._checkId) return;
       if (this.isConnected && !this._finishing) this._render();
     });
     if (!this._isCurrentInit(initGeneration)) {
@@ -197,18 +225,9 @@ class ProblemReport extends HTMLElement {
     this._analysisProgressDialog = /** @type {HTMLDialogElement | null} */ (
       this.querySelector("#analysis-progress-dialog")
     );
-    this._analysisEditDialog = /** @type {HTMLDialogElement | null} */ (
-      this.querySelector("#analysis-edit-dialog")
-    );
-    this._analysisEditDescription = /** @type {HTMLTextAreaElement | null} */ (
-      this.querySelector("#analysis-edit-description")
-    );
     this.querySelector("#analysis-delete-confirm")?.addEventListener(
       "click",
       () => this._confirmDeleteProblem(),
-    );
-    this.querySelector("#analysis-edit-save")?.addEventListener("click", () =>
-      this._saveProblemEdit(),
     );
     this.querySelector("#analysis-progress-cancel")?.addEventListener(
       "click",
@@ -225,6 +244,22 @@ class ProblemReport extends HTMLElement {
       this._onGridClick(e),
     );
     this._fileInput.addEventListener("change", () => this._onFilePicked());
+    this.querySelector("#add-photo").addEventListener("click", () =>
+      this._openCamera(),
+    );
+    const gallery = /** @type {HTMLInputElement} */ (
+      this.querySelector("#gallery-input")
+    );
+    this.querySelector("[data-capture-upload]").addEventListener(
+      "click",
+      () => {
+        gallery.value = "";
+        markCameraOpen("/problem");
+        gallery.click();
+      },
+    );
+    gallery.addEventListener("change", () => this._onFilePicked(gallery));
+    this._fileInput.oncancel = gallery.oncancel = clearCameraOpen;
 
     this._render();
     // Async-init announcement: the heading may not exist at route-mount time.
@@ -254,42 +289,36 @@ class ProblemReport extends HTMLElement {
   }
 
   /** @returns {void} */
-  _onFilePicked() {
+  _onFilePicked(input = this._fileInput) {
     clearCameraOpen();
-    if (!this._fileInput) return;
-    const file = this._fileInput.files && this._fileInput.files[0];
-    if (!file) return;
-    void trackEvent("photo_picked", {
-      flow: "single-problem",
-      photo_bytes: file.size,
-      photo_type: file.type,
-    });
-    if (this._fileReader?.readyState === FileReader.LOADING) {
-      this._fileReader.abort();
-    }
+    const files = [...(input?.files || [])];
+    if (!files.length) return;
     const originCheckId = this._checkId;
-    const reader = new FileReader();
-    this._fileReader = reader;
-    reader.onload = () => {
-      if (
-        !this.isConnected ||
-        !isCurrentSession(originCheckId, "single-problem")
-      ) {
-        this._fileReader = null;
-        return;
-      }
-      this._fileReader = null;
-      if (typeof reader.result === "string") {
-        this._addPhoto(reader.result);
-      }
-    };
-    reader.onerror = () => {
-      this._fileReader = null;
-    };
-    reader.onabort = () => {
-      this._fileReader = null;
-    };
-    reader.readAsDataURL(file);
+    const version = this._captureReadVersion;
+    const rejected = this._captureFiles.enqueue(
+      files,
+      getItems(),
+      () =>
+        this.isConnected &&
+        !this._finishing &&
+        version === this._captureReadVersion &&
+        isCurrentSession(originCheckId, "single-problem"),
+      (dataUrl) => this._addPhoto(dataUrl),
+      () => this._render(),
+    );
+    if (rejected)
+      showToast({
+        title: t("capture.files.rejectedTitle"),
+        message: t("capture.files.rejectedMessage", { count: rejected }),
+        tone: "warning",
+        duration: 0,
+      });
+    for (const file of files)
+      void trackEvent("photo_picked", {
+        flow: "single-problem",
+        photo_bytes: file.size,
+        photo_type: file.type,
+      });
   }
 
   /** @param {string} dataUrl */
@@ -314,11 +343,9 @@ class ProblemReport extends HTMLElement {
     }
     const toggle = target.closest("#toggle-analyzing");
     if (toggle) {
-      setAnalyzingOpen(!getAnalyzingOpen());
-      const replacement = this.querySelector("#toggle-analyzing");
-      if (replacement instanceof HTMLElement) {
-        replacement.focus({ preventScroll: true });
-      }
+      const opening = !getAnalyzingOpen();
+      setAnalyzingOpen(opening);
+      revealCaptureResults(this, opening);
     }
   }
 
@@ -332,8 +359,13 @@ class ProblemReport extends HTMLElement {
     }
     const del = target.closest("[data-del]");
     if (del) {
-      removeItem(del.getAttribute("data-del"));
-      this._render();
+      void removeEvidenceItem(del.getAttribute("data-del")).catch(() => {
+        showInlineError(t("card.failed.deleteError"), {
+          target: this,
+          key: "delete-evidence",
+          duration: 5000,
+        });
+      });
     }
   }
 
@@ -358,14 +390,12 @@ class ProblemReport extends HTMLElement {
   /** @returns {void} */
   _renderShots() {
     // The shot grid is photo-only: typed descriptions are items too, but they
-    // render as analysis cards below (shotTile assumes item.dataUrl is an img src).
+    // render as analysis cards below.
     const items = this._photoItems();
     const grid = this.querySelector("#shotgrid");
     if (!grid) return;
     grid.classList.toggle("shotgrid--empty", items.length === 0);
-    const tile = addTile(items.length === 0);
-    grid.innerHTML =
-      tile + items.map((item, index) => shotTile(item, index)).join("");
+    renderCaptureGrid(grid, items, null, false);
   }
 
   /** @returns {EvidenceItem[]} */
@@ -388,8 +418,11 @@ class ProblemReport extends HTMLElement {
           )
         : "";
     this._wireAnalysisCards();
-    for (const conditionId of this._answeringConditionIds) {
-      setQuestionAnswerBusy(this, conditionId, true);
+    for (const {
+      itemId,
+      conditionId,
+    } of this._answeringConditionIds.values()) {
+      setQuestionAnswerBusy(this, conditionId, true, { itemId });
     }
   }
 
@@ -401,6 +434,8 @@ class ProblemReport extends HTMLElement {
 
   /** @returns {void} */
   _render() {
+    // Keep the answered question present until its confirmation has been seen.
+    if (this._answeringConditionIds.size) return;
     if (isDeletingAnalysisCard(this) || isCompletingAnalysisCard(this)) return;
     this._renderTitle();
     this._renderShots();
@@ -424,7 +459,7 @@ class ProblemReport extends HTMLElement {
     container.innerHTML = footer({
       items,
       analyzingOpen: getAnalyzingOpen(),
-      complete: hasLiveEvidence(getCurrentCheck()),
+      complete: !this._captureFiles.busy && hasLiveEvidence(getCurrentCheck()),
       doneId: "submit-report",
       doneLabel: t("common.done"),
     });
@@ -433,7 +468,7 @@ class ProblemReport extends HTMLElement {
   /** @returns {Promise<void>} */
   async _done() {
     const check = getCurrentCheck();
-    if (!hasLiveEvidence(check)) {
+    if (this._captureFiles.busy || !hasLiveEvidence(check)) {
       this._syncControls();
       return;
     }
@@ -488,7 +523,19 @@ class ProblemReport extends HTMLElement {
         } else if (action === "answer") {
           this._answerProblemQuestion(problem, target);
         } else if (action === "retry") {
-          if (problem.itemId) retryEvidenceItem(problem.itemId);
+          if (problem.itemId && retryEvidenceItem(problem.itemId))
+            target.setAttribute("disabled", "");
+        } else if (action === "delete-failed-item") {
+          if (!problem.itemId || target.hasAttribute("disabled")) return;
+          target.setAttribute("disabled", "");
+          void removeEvidenceItem(problem.itemId).catch(() => {
+            target.removeAttribute("disabled");
+            showInlineError(t("card.failed.deleteError"), {
+              target: this,
+              key: "delete-failed-item",
+              duration: 5000,
+            });
+          });
         } else if (action === "remove-item") {
           const item = findItem(problem.itemId);
           if (item && item.upload?.status !== "uploaded")
@@ -511,6 +558,7 @@ class ProblemReport extends HTMLElement {
       title.textContent = t("analysis.deleteDialog.titleFor", {
         title: problem.title,
       });
+    void prepareCardDeletion(this, problem);
     openOverlayDialog(
       /** @type {HTMLDialogElement} */ (this._analysisDeleteDialog),
       "analysis-delete",
@@ -518,15 +566,9 @@ class ProblemReport extends HTMLElement {
   }
 
   _openEditProblem(problem) {
-    this._activeProblem = problem;
-    this._setDialogError("analysis-edit-error", "");
-    if (this._analysisEditDescription) {
-      this._analysisEditDescription.value = problem.description;
-    }
-    openOverlayDialog(
-      /** @type {HTMLDialogElement} */ (this._analysisEditDialog),
-      "analysis-edit",
-    );
+    openProblemDetails(problem, () => {
+      if (this.isConnected) return this._render();
+    });
   }
 
   async _confirmDeleteProblem() {
@@ -574,75 +616,6 @@ class ProblemReport extends HTMLElement {
     if (rejectConditionLocally(problem) && this.isConnected) this._render();
   }
 
-  async _saveProblemEdit() {
-    const problem = this._activeProblem;
-    if (!problem) return;
-    const description = this._analysisEditDescription?.value?.trim() || "";
-    if (description.length < 5) {
-      this._setDialogError(
-        "analysis-edit-error",
-        t("analysis.editDialog.tooShort"),
-      );
-      return;
-    }
-    if (description === problem.description.trim()) {
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      return;
-    }
-
-    const button = this.querySelector("#analysis-edit-save");
-    setBusy(button, true);
-    this._setDialogError("analysis-edit-error", "");
-    try {
-      if (!problem.conditionId) {
-        try {
-          await analyzeNoIssueDescriptionEdit(problem.itemId, description);
-        } catch (error) {
-          console.error("text-only no-issue reanalysis failed", error);
-          showReanalysisErrorToast();
-          return;
-        }
-      } else {
-        if (!problem.checkId || !problem.artifactId) {
-          this._setDialogError(
-            "analysis-edit-error",
-            missingConditionMessage(problem, "edited"),
-          );
-          return;
-        }
-        const result = await editAnalysisCondition(
-          problem.checkId,
-          problem.artifactId,
-          problem.conditionId,
-          {
-            description,
-            language: getLocale(),
-            caller: { request_id: this._requestId("edit", problem) },
-          },
-        );
-        try {
-          await refreshEvidenceAnalysis(problem.itemId, result);
-        } catch (error) {
-          console.error("refresh after saved edit failed", error);
-          this._analysisEditDialog?.close();
-          this._activeProblem = null;
-          showEditRefreshErrorToast();
-          return;
-        }
-      }
-      this._analysisEditDialog?.close();
-      this._activeProblem = null;
-      this._render();
-      showEditSavedToast();
-    } catch (err) {
-      console.error("edit analysis condition failed", err);
-      showEditErrorToast();
-    } finally {
-      setBusy(button, false);
-    }
-  }
-
   async _resolveProblem(problem) {
     if (!problem.taskId) {
       this._markProblemResolved(problem);
@@ -654,10 +627,7 @@ class ProblemReport extends HTMLElement {
     }
 
     if (problem.actionKind === "escalation") {
-      openOverlayDialog(
-        /** @type {HTMLDialogElement} */ (this._analysisProgressDialog),
-        "analysis-progress",
-      );
+      show311FilingToast(problem);
       try {
         const result = await completeCardAction(problem.taskId, {
           completionMethod: "311_filed",
@@ -668,7 +638,6 @@ class ProblemReport extends HTMLElement {
           return;
         }
         this._markProblemResolved(problem);
-        show311FilingToast(result.task);
       } catch (err) {
         console.error("escalation failed", err);
         this._analysisProgressDialog?.close();
@@ -691,32 +660,7 @@ class ProblemReport extends HTMLElement {
   }
 
   async _answerProblemQuestion(problem, button) {
-    if (!(button instanceof HTMLButtonElement)) return;
-    const answerKey = button.getAttribute("data-answer-key") || "";
-    const answerValue = button.getAttribute("data-answer-value") === "true";
-    if (!problem.itemId || !problem.conditionId || !answerKey) {
-      showAnswerSaveErrorToast();
-      return;
-    }
-    if (this._answeringConditionIds.has(problem.conditionId)) return;
-
-    this._answeringConditionIds.add(problem.conditionId);
-    setQuestionAnswerBusy(this, problem.conditionId, true);
-    try {
-      await answerAnalysisQuestion(
-        problem.itemId,
-        problem.conditionId,
-        answerKey,
-        answerValue,
-      );
-      this._render();
-    } catch (err) {
-      console.error("answer condition failed", err);
-      showAnswerSaveErrorToast();
-    } finally {
-      this._answeringConditionIds.delete(problem.conditionId);
-      setQuestionAnswerBusy(this, problem.conditionId, false);
-    }
+    return answerCaptureQuestion(this, problem, button);
   }
 
   _markProblemResolved(problem) {
@@ -738,12 +682,11 @@ class ProblemReport extends HTMLElement {
 
   /** @returns {void} */
   disconnectedCallback() {
+    this._captureReadVersion += 1;
+    this._captureFiles = new CaptureFileQueue();
     // Only an abnormal document death leaves the marker behind.
     clearCameraOpen();
     this._initGeneration += 1;
-    if (this._fileReader?.readyState === FileReader.LOADING) {
-      this._fileReader.abort();
-    }
     this._cleanupSubscription();
   }
 }

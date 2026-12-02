@@ -6,7 +6,13 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
-import { getDynamoTableName } from "../config.js";
+import { getConfig, getDynamoTableName } from "../config.js";
+import { createAnalyzerClient } from "../analysis/analyzer-client.js";
+import { getAnalyzerApiKey } from "../analysis/api-key.js";
+import {
+  normalizeTranslations,
+  TRANSLATION_TARGET_LOCALES,
+} from "../analysis/translations.js";
 import { jsonResponse } from "../http.js";
 import { adminPrincipal, supervisorOnly } from "../lib/admin-auth.js";
 import {
@@ -23,7 +29,11 @@ import {
 import { activeCatalog } from "../analysis/guidance/catalog-registry.js";
 import { diffCatalogs } from "../analysis/guidance/rulebase-diff.js";
 import { evaluateCondition } from "../analysis/guidance/evaluator.js";
-import { RUBRIC_ID, RUBRIC_VERSION } from "../analysis/contract.js";
+import {
+  RUBRIC_ID,
+  RUBRIC_VERSION,
+  TRANSLATE_LIMITS,
+} from "../analysis/contract.js";
 
 const pk = "POLICY_EDITOR";
 const MAX_BYTES = 280000; // Below DynamoDB's 400 KB item limit, with room for metadata.
@@ -272,6 +282,75 @@ export const importPolicyDraft = (event) =>
       return jsonResponse(200, { document, report: validatePolicy(document) });
     } catch {
       return jsonResponse(400, { error: "invalid_policy_import" });
+    }
+  });
+
+/** Generate preview-only translations for one bounded batch.
+ * @type {import('aws-lambda').APIGatewayProxyHandlerV2}
+ */
+export const suggestPolicyTranslations = (event) =>
+  policyOnly(event, async ({ locale, texts }) => {
+    if (
+      typeof locale !== "string" ||
+      !TRANSLATION_TARGET_LOCALES.includes(locale) ||
+      !Array.isArray(texts) ||
+      texts.length < 1 ||
+      texts.length > TRANSLATE_LIMITS.maxItems ||
+      !texts.every(
+        (value) =>
+          typeof value === "string" &&
+          value.trim() &&
+          [...value].length <= TRANSLATE_LIMITS.maxDescriptionLength,
+      )
+    )
+      return jsonResponse(400, { error: "invalid_policy_translation_request" });
+
+    const config = getConfig();
+    if (!config.analyzerBaseUrl)
+      return jsonResponse(503, { error: "policy_translation_unavailable" });
+
+    const items = texts.map((value, index) => {
+      const characters = [...value];
+      return {
+        id: String(index),
+        user_friendly_label: characters
+          .slice(0, TRANSLATE_LIMITS.maxLabelLength)
+          .join(""),
+        // The analyzer requires both fields to be nonempty.
+        description: value,
+      };
+    });
+    try {
+      const client = createAnalyzerClient({
+        baseUrl: config.analyzerBaseUrl,
+        apiKey: await getAnalyzerApiKey(config),
+        totalBudgetMs: 24000,
+        maxRetries: 0,
+      });
+      const result = await client.translate({
+        items,
+        languages: [locale],
+        appId: RUBRIC_ID,
+        requestId: randomUUID(),
+      });
+      const translated = new Map(
+        (result.items ?? []).map((item) => [
+          item.id,
+          normalizeTranslations(item.translations)?.[locale],
+        ]),
+      );
+      return jsonResponse(200, {
+        suggestions: items.map(({ id, user_friendly_label, description }) => {
+          const value = translated.get(id);
+          const suggestion =
+            user_friendly_label === description
+              ? (value?.user_friendly_label ?? value?.description)
+              : value?.description;
+          return suggestion && suggestion.length <= 8000 ? suggestion : null;
+        }),
+      });
+    } catch {
+      return jsonResponse(502, { error: "policy_translation_unavailable" });
     }
   });
 

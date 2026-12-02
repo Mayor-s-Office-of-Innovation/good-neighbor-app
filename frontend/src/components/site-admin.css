@@ -13,19 +13,29 @@
   line-height: var(--wa-line-height-normal);
 }
 
+/* The page header owns the safe area; avoid the shell adding it twice.
+   Inline padding goes too: the page is a full-bleed surface and carries
+   its own gutters, so the shell's 16px would leave bg slivers at the
+   screen edges. */
+.app--chromeless .app__main:has(.site-admin-page) {
+  padding-top: 0;
+  padding-inline: 0;
+}
+
 .site-admin-header {
   position: sticky;
-  /* Match the chromeless shell's safe-area inset so only page content scrolls. */
-  top: max(1rem, env(safe-area-inset-top));
+  top: 0;
   z-index: 4;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;
-  min-height: 72px;
-  padding: 0.25rem max(1rem, env(safe-area-inset-left));
+  box-sizing: border-box;
+  min-height: calc(72px + env(safe-area-inset-top, 0px));
+  padding: max(0.25rem, env(safe-area-inset-top))
+    max(1rem, env(safe-area-inset-right)) 0.25rem
+    max(1rem, env(safe-area-inset-left));
   border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--surface);
 }
 
 .site-admin-header h1 {
@@ -39,6 +49,10 @@
   outline: none;
 }
 
+/* The generic reset below would blank the Back circle; keep its fill. */
+.site-admin-header .btn-circle-close {
+  background: var(--surface-2);
+}
 .site-admin-header button,
 .site-admin-section-heading button {
   appearance: none;
@@ -117,7 +131,7 @@
 
 .site-admin-rows > div {
   display: grid;
-  grid-template-columns: minmax(7.5rem, 0.85fr) minmax(0, 1.35fr);
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
   box-sizing: border-box;
@@ -167,6 +181,10 @@
   width: 100%;
 }
 
+.site-admin-discard-dialog .places-modal__actions {
+  gap: 0.75rem;
+}
+
 .site-admin-discard-dialog .places-modal__actions > button {
   width: 100%;
 }
@@ -201,12 +219,31 @@
 }
 
 .site-access-ready wa-qr-code {
-  justify-self: center;
-  max-width: 100%;
+  box-sizing: border-box;
+  width: min(100%, 244px);
+  aspect-ratio: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 1rem auto 0;
   padding: 0.75rem;
   border-radius: 0.5rem;
   background: white;
-  color: var(--text);
+  /* QR modules and finder corners must remain black in both themes. */
+  color: #000;
+  --corner-color: #000;
+}
+
+.site-access-sessions summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+}
+.site-access-sessions ul {
+  padding-inline-start: 1.25rem;
+  margin-block: 0.5rem;
+}
+.site-access-sessions li + li {
+  margin-block-start: 0.75rem;
 }
 
 .site-access-list {
@@ -214,12 +251,18 @@
 }
 
 .site-access-device {
-  display: flex;
-  gap: 1rem;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
   padding-block: 1rem;
   border-bottom: 1px solid var(--border);
+}
+
+.site-access-device > button {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .site-access-device:last-child {
@@ -305,6 +348,10 @@
   font-weight: var(--wa-font-weight-semibold);
 }
 
+.site-access-form > .site-admin-form-error:empty {
+  display: none;
+}
+
 .site-admin-edit-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -340,7 +387,7 @@
   display: grid;
   gap: 1rem;
 }
-.site-access-grant:not(:empty) {
+.site-access-grant:has(> details) {
   margin-block-start: var(--wa-space-l, 24px);
 }
 .site-access-ready summary {
@@ -352,9 +399,13 @@
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
-.site-access-ready wa-qr-code {
-  display: block;
-  margin-block: 1rem;
+.site-access-ready wa-qr-code::part(qr-code) {
+  /* Override the component's inline minimum so narrow cards retain a quiet zone. */
+  min-width: 0 !important;
+  min-height: 0 !important;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
 }
 
 #invitation-manager-contact:not([hidden]) {
@@ -366,7 +417,108 @@
   --wa-form-control-required-content: "";
 }
 
+#staff-device-label[aria-invalid="true"]::part(input-wrapper) {
+  border-color: var(--c-hazard);
+}
+
+#staff-device-label[aria-invalid="true"] {
+  --wa-color-focus: var(--c-hazard);
+}
+
+#staff-device-label[aria-invalid="true"]::part(form-control-label) {
+  color: var(--c-hazard);
+}
+
+#staff-device-label[aria-invalid="true"]::part(form-control-label)::after {
+  content: " *";
+}
+
 .site-access-form wa-input::part(form-control-label),
 .site-access-form wa-radio-group::part(form-control-label) {
   font-size: var(--wa-font-size-m);
+}
+
+.site-admin-person {
+  margin-bottom: 0.75rem;
+}
+.site-admin-person-actions {
+  justify-content: flex-end;
+}
+.site-admin-person a {
+  color: var(--brand-blue);
+  text-decoration: underline;
+}
+.site-admin-card > .site-admin-empty {
+  margin: 0;
+  padding-block: 1.2rem;
+}
+
+.site-access-actions {
+  margin-block-start: 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.site-access-cancel {
+  color: var(--wa-color-danger-on-quiet, #b30532);
+  border-color: currentColor;
+}
+
+.site-access-actions > button {
+  min-width: 0;
+  white-space: normal;
+  padding-inline: 1rem;
+}
+
+/* Top-level screens: Reports-style header — back row, then a large
+   centered title. Overrides the sub-screen grid above. */
+.site-admin-header--close {
+  display: block;
+  position: static;
+  min-height: 0;
+  border-bottom: 0;
+  padding: max(1rem, env(safe-area-inset-top)) 16px 0.25rem;
+}
+.site-admin-header__top {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  width: min(100%, var(--app-content-max-width));
+  /* One rhythm after the back row on every settings destination: 2rem. */
+  margin: 0 auto 2rem;
+  padding-inline: 0.25rem;
+}
+.site-admin-header--close h1 {
+  /* Left-aligned on the shared content edge, like the other destinations. */
+  width: min(100%, var(--app-content-max-width));
+  margin: 0 auto;
+  padding-inline: 0.5rem;
+  box-sizing: border-box;
+  text-align: start;
+  font-size: clamp(1.5rem, 5vw, 1.9rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.site-admin-header--close > span {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.site-access-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.site-access-code-dialog .places-modal__card {
+  display: grid;
+  gap: 1rem;
+}
+.site-access-code-value {
+  font-size: clamp(1.5rem, 7vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: 0.25em;
+  text-align: center;
+  padding-block: 1rem;
+  overflow-wrap: anywhere;
 }

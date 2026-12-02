@@ -1,12 +1,15 @@
 # API Gateway v2 HTTP API fronting the api Lambda. One integration for the app
 # routes — every key in api_routes targets it, and the Lambda dispatches on
-# event.routeKey — plus a second integration for the admin analytics routes,
+# event.routeKey — plus a second integration for the admin Insights routes,
 # which a dedicated DuckDB-carrying Lambda serves (analytics.tf), and a third
 # for the anonymous best-effort intakes (intake_routes → the intake Lambda,
-# lambda.tf), isolated so PostHog latency never consumes api concurrency. No authorizer for
-# MVP — the site-code flow mints no Cognito JWT, so requests resolve to
-# DEMO_SITE_ID (tenant isolation lands with the deferred JWT authorizer). The
-# route set mirrors backend/scripts/local-api.mjs and backend/src/lambda/api.js.
+# lambda.tf), isolated so PostHog latency never consumes api concurrency, and
+# Lambda-free ones for client analytics events and error reports
+# (client-events.tf → SQS). Device routes attach the custom device-token
+# authorizer (ADR 0010), admin routes attach the Cognito JWT authorizer, and
+# only the explicit `route_is_open` bootstrap/health/intake routes are
+# anonymous. The route set mirrors backend/scripts/local-api.mjs and
+# backend/src/lambda/api.js.
 
 locals {
   api_routes = [
@@ -44,13 +47,16 @@ locals {
     "POST /v1/checks/{checkId}/artifacts:presign",
     "POST /v1/checks/{checkId}/artifacts",
     "DELETE /v1/checks/{checkId}/artifacts/{artifactId}",
+    "PATCH /v1/checks/{checkId}/artifacts/{artifactId}/location",
     "POST /v1/checks/{checkId}/complete",
     "GET /v1/checks/{checkId}/artifacts/{artifactId}/media",
     "GET /v1/checks/{checkId}/artifacts/{artifactId}/duplicates",
+    "POST /v1/checks:evidence",
     "GET /v1/checks/{checkId}",
     "GET /v1/care-work",
     "POST /v1/care-work",
     "GET /v1/care-work/{workId}",
+    "DELETE /v1/care-work/{workId}",
     "POST /v1/care-work/{workId}/photos:presign",
     "GET /v1/care-work/{workId}/photos/{photoId}/media",
     "GET /v1/complaints",
@@ -63,9 +69,11 @@ locals {
     "DELETE /v1/complaints/{complaintId}/artifacts/{artifactId}",
     "GET /v1/complaints/{complaintId}/artifacts/{artifactId}/media",
     "GET /v1/tasks",
+    "GET /v1/home",
     "POST /v1/duplicates:batch",
     "POST /v1/tasks/{taskId}/duplicate:separate",
     "GET /v1/tasks/{taskId}/details",
+    "GET /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}",
     "PATCH /v1/tasks/{taskId}/action",
     "POST /v1/tasks/{taskId}/custom-action",
     "POST /v1/311-requests:batch",
@@ -75,23 +83,27 @@ locals {
     "POST /v1/tasks/{taskId}/updates/{updateId}/document",
     "POST /v1/tasks/{taskId}/update-media",
     "GET /v1/tasks/{taskId}/311-requests/{srNum}",
+    "GET /v1/guidance/pending",
     "POST /v1/assessments:evaluate",
     "GET /v1/assessments/{assessmentId}/guidance",
     "POST /v1/assessments/{assessmentId}/conditions/{conditionId}/answers",
     "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}",
     "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}/reject",
-    "POST /submissions",
     "GET /admin/v1/providers",
     "GET /admin/v1/session",
+    "GET /admin/v1/system-controls",
+    "PUT /admin/v1/system-controls",
     "GET /admin/v1/system-status",
     "GET /admin/v1/system-status/{siteId}/{kind}",
     "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}",
     "GET /admin/v1/system-status/{siteId}/duplicates/{taskId}",
+    "GET /admin/v1/sites/{siteId}/record-photos",
     "GET /admin/v1/profile",
     "PUT /admin/v1/profile",
     "GET /admin/v1/policy/draft",
     "PUT /admin/v1/policy/draft",
     "POST /admin/v1/policy/validate",
+    "POST /admin/v1/policy/translations",
     "POST /admin/v1/policy/preview",
     "POST /admin/v1/policy/import",
     "POST /admin/v1/policy/releases",
@@ -99,6 +111,7 @@ locals {
     "GET /admin/v1/policy/releases/{releaseId}",
     "GET /admin/v1/admin-users",
     "POST /admin/v1/admin-users",
+    "POST /admin/v1/admin-users/lookup",
     "PUT /admin/v1/admin-users/{username}/role",
     "POST /admin/v1/admin-users/{username}/suspend",
     "POST /admin/v1/admin-users/{username}/reinstate",
@@ -141,6 +154,7 @@ locals {
     "POST /admin/v1/sites/{siteId}/letter:resend",
     "GET /admin/v1/sites/{siteId}/perimeter",
     "PUT /admin/v1/sites/{siteId}/perimeter",
+    "PUT /admin/v1/sites/{siteId}/deliberate-311",
     "GET /admin/v1/sites/{siteId}/manager-memberships",
     "POST /admin/v1/sites/{siteId}/manager-memberships",
     "PATCH /admin/v1/sites/{siteId}/manager-memberships/{membershipId}",
@@ -180,28 +194,36 @@ locals {
     "GET /v1/311-media",
   ]
 
-  # Admin analytics (ADR 0013): served by aws_lambda_function.analytics_query,
+  # Admin Insights (ADR 0013): served by aws_lambda_function.analytics_query,
   # never the app api function — DuckDB + a 2 GB footprint stay out of the
-  # operational path. Mirrors backend/src/lambda/analytics-query.js.
+  # operational path. analytics-query.test.js fails if this list and
+  # reportingRoutes in backend/src/handlers/admin-reporting.js differ.
   analytics_routes = [
-    "GET /admin/v1/analytics/queries",
-    "POST /admin/v1/analytics/queries/{queryId}",
-    "POST /admin/v1/analytics/query",
+    "GET /admin/v1/reporting/overview",
+    "GET /admin/v1/reporting/sites/{siteId}",
+    "GET /admin/v1/reporting/issues",
+    "GET /admin/v1/reporting/issues/{issueId}",
+    "GET /admin/v1/reporting/checks",
+    "GET /admin/v1/reporting/checks/{checkId}",
+    "GET /admin/v1/reporting/scope-options",
+    "POST /admin/v1/reporting/trends",
+    "POST /admin/v1/reporting/exports",
+    "POST /admin/v1/reports/insights",
+    "GET /admin/v1/reports/{jobId}",
+    "DELETE /admin/v1/reports/{jobId}",
   ]
 
   # Best-effort public intakes, served by the intake Lambda (lambda.tf) and
-  # always anonymous. Mirrors backend/src/lambda/intake.js.
+  # always anonymous. backend/src/lambda/intake.js serves this plus
+  # POST /v1/client-events and POST /v1/client-errors, which the gateway sends
+  # straight to SQS instead (client-events.tf) — the handlers there are the
+  # local-dev path and a fallback, not deployed routes.
   intake_routes = [
-    "POST /v1/client-errors",
-    "POST /v1/client-events",
     "POST /v1/feedback",
   ]
 
-  # api_routes an anonymous caller may reach: bootstrap + health + the legacy
-  # submissions loop. Everything else gets the device-token authorizer
-  # (Option 4). As a MAP keyed by route, so the route resource can do
-  # `route_is_open[x]`. (The intakes above are open too, on their own route
-  # resource.)
+  # Anonymous routes on the main API integration. Device and admin routes
+  # select their respective authorizers below.
   route_is_open = {
     "POST /site-code"                     = true
     "POST /v1/devices"                    = true
@@ -212,7 +234,6 @@ locals {
     "GET /v1/sites:search"                = true
     "GET /v1/311-media"                   = true
     "GET /health"                         = true
-    "POST /submissions"                   = true
   }
 
   # Route keys are "METHOD /path". Determine admin scope from the path rather
@@ -318,7 +339,7 @@ resource "aws_apigatewayv2_route" "routes" {
   }
 }
 
-# Admin analytics routes: always the admin JWT authorizer, always the
+# Admin Insights routes: always the admin JWT authorizer, always the
 # analytics-query integration. Kept as a separate resource so the app route
 # set above stays a plain list.
 resource "aws_apigatewayv2_route" "analytics" {
@@ -394,6 +415,25 @@ resource "aws_apigatewayv2_stage" "default" {
     route_key              = aws_apigatewayv2_route.support.route_key
     throttling_burst_limit = 5
     throttling_rate_limit  = 2
+  }
+
+  # The queue-backed intakes have no Lambda reservation bounding what reaches
+  # them, and the per-IP WAF rules only see CloudFront traffic, so the stage
+  # bounds ingress for every caller. Sized far above legitimate traffic (a
+  # perimeter check is 15 to 20 event beacons over several minutes; the client
+  # caps error reports at 5 per window) and below what five consumers drain
+  # (100 bodies per batch). A throttled beacon is dropped; the client never
+  # retries telemetry.
+  route_settings {
+    route_key              = aws_apigatewayv2_route.client_intake["client_events"].route_key
+    throttling_burst_limit = 200
+    throttling_rate_limit  = 100
+  }
+
+  route_settings {
+    route_key              = aws_apigatewayv2_route.client_intake["client_errors"].route_key
+    throttling_burst_limit = 40
+    throttling_rate_limit  = 20
   }
 
   default_route_settings {

@@ -2,6 +2,7 @@ import {
   getPolicyDraft,
   savePolicyDraft,
   validatePolicyDraft,
+  suggestPolicyTranslations,
   previewPolicyScenario,
   importPolicyDraft,
   createPolicyRelease,
@@ -9,11 +10,17 @@ import {
   getPolicyRelease,
 } from "../handlers/admin-policies.js";
 import {
+  getSystemControls,
+  putSystemControls,
+} from "../handlers/system-controls.js";
+import { listPendingGuidance } from "../handlers/pending-guidance.js";
+import {
   getSystemStatus,
   getStatusEntries,
   getStatusMedia,
   getStatusDuplicate,
 } from "../handlers/system-status.js";
+import { getRecordPhotos } from "../handlers/record-photos.js";
 import {
   listPeople,
   createPerson,
@@ -28,6 +35,7 @@ import { getDuplicateResult } from "../handlers/duplicate-results.js";
 import {
   listCareWork,
   createCareWork,
+  deleteCareWork,
   getCareWork,
   presignCarePhoto,
   getCarePhoto,
@@ -45,11 +53,13 @@ import {
   listChecks,
   getCaptureGuidance,
   getCheck,
+  getCheckEvidenceBatch,
 } from "../handlers/checks.js";
 import {
   presignUpload,
   registerArtifact,
   deleteArtifact,
+  updateArtifactLocation,
   presignMedia,
 } from "../handlers/artifacts.js";
 import {
@@ -68,6 +78,7 @@ import {
   get311RequestDetails,
   listTasks,
 } from "../handlers/tasks.js";
+import { getHome } from "../handlers/home.js";
 import {
   createTaskUpdate,
   documentTaskUpdate,
@@ -80,7 +91,6 @@ import {
   getGuidance,
   submitConditionAnswers,
 } from "../handlers/guidance.js";
-import { handler as submissionsHandler } from "../handlers/submissions.js";
 import { handler as healthHandler } from "../handlers/health.js";
 import { handler as siteCodeHandler } from "../handlers/site-code.js";
 import { registerDevice, refreshDeviceToken } from "../handlers/devices.js";
@@ -116,6 +126,7 @@ import {
 } from "../handlers/site.js";
 import {
   editAnalysisCondition,
+  getAnalysisConditionDetails,
   rejectAnalysisCondition,
 } from "../handlers/analysis-amendments.js";
 import {
@@ -142,6 +153,7 @@ import {
   getMyProfile,
   updateMyProfile,
   inviteAdminUser,
+  lookupAdminInvitation,
   listAdminUsers,
   reinviteAdminUser,
   reinstateAdminUser,
@@ -187,6 +199,7 @@ import {
   getSitePerimeter,
   listSiteTerms,
   putSitePerimeter,
+  putSiteDeliberate311,
   replaceSiteComplianceManagers,
   unassignSiteUser,
 } from "../handlers/admin-site-config.js";
@@ -269,14 +282,18 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /v1/checks/{checkId}/artifacts:presign": presignUpload,
   "POST /v1/checks/{checkId}/artifacts": registerArtifact,
   "DELETE /v1/checks/{checkId}/artifacts/{artifactId}": deleteArtifact,
+  "PATCH /v1/checks/{checkId}/artifacts/{artifactId}/location":
+    updateArtifactLocation,
   "POST /v1/checks/{checkId}/complete": completeCheck,
   "GET /v1/checks/{checkId}/artifacts/{artifactId}/media": presignMedia,
   "GET /v1/checks/{checkId}/artifacts/{artifactId}/duplicates":
     getDuplicateResult,
+  "POST /v1/checks:evidence": getCheckEvidenceBatch,
   "GET /v1/checks/{checkId}": getCheck,
   "GET /v1/care-work": listCareWork,
   "POST /v1/care-work": createCareWork,
   "GET /v1/care-work/{workId}": getCareWork,
+  "DELETE /v1/care-work/{workId}": deleteCareWork,
   "POST /v1/care-work/{workId}/photos:presign": presignCarePhoto,
   "GET /v1/care-work/{workId}/photos/{photoId}/media": getCarePhoto,
   "GET /v1/complaints": listComplaints,
@@ -293,6 +310,8 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
     presignComplaintMedia,
   // Staff worklist (AP10)
   "GET /v1/tasks": listTasks,
+  // Home in one request: checks + the four worklists, per-section results
+  "GET /v1/home": getHome,
   "POST /v1/duplicates:batch": getDuplicateLinks,
   "POST /v1/tasks/{taskId}/duplicate:separate": separateDuplicate,
   "GET /v1/tasks/{taskId}/details": getTaskDetails,
@@ -306,33 +325,38 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /v1/tasks/{taskId}/updates/{updateId}/document": documentTaskUpdate,
   "POST /v1/tasks/{taskId}/update-media": registerTaskUpdateMedia,
   // Assessment guidance workflow
+  "GET /v1/guidance/pending": listPendingGuidance,
   "POST /v1/assessments:evaluate": evaluateAssessment,
   "GET /v1/assessments/{assessmentId}/guidance": getGuidance,
   "POST /v1/assessments/{assessmentId}/conditions/{conditionId}/answers":
     submitConditionAnswers,
+  "GET /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}":
+    getAnalysisConditionDetails,
   "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}":
     editAnalysisCondition,
   "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}/reject":
     rejectAnalysisCondition,
-  // Legacy demo submission loop + health
-  "POST /submissions": submissionsHandler,
   "GET /health": healthHandler,
   // The best-effort intakes (client-errors, client-events, feedback) are
   // served by the separate intake Lambda (lambda/intake.js) so a slow PostHog
   // forward can never hold this function's reserved executions.
   "GET /admin/v1/providers": listProviders,
+  "GET /admin/v1/system-controls": getSystemControls,
+  "PUT /admin/v1/system-controls": putSystemControls,
   "GET /admin/v1/system-status": getSystemStatus,
   "GET /admin/v1/system-status/{siteId}/{kind}": getStatusEntries,
   "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}":
     getStatusMedia,
   "GET /admin/v1/system-status/{siteId}/duplicates/{taskId}":
     getStatusDuplicate,
+  "GET /admin/v1/sites/{siteId}/record-photos": getRecordPhotos,
   "GET /admin/v1/session": getAdminSession,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
   "GET /admin/v1/policy/draft": getPolicyDraft,
   "PUT /admin/v1/policy/draft": savePolicyDraft,
   "POST /admin/v1/policy/validate": validatePolicyDraft,
+  "POST /admin/v1/policy/translations": suggestPolicyTranslations,
   "POST /admin/v1/policy/preview": previewPolicyScenario,
   "POST /admin/v1/policy/import": importPolicyDraft,
   "POST /admin/v1/policy/releases": createPolicyRelease,
@@ -340,6 +364,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "GET /admin/v1/policy/releases/{releaseId}": getPolicyRelease,
   "GET /admin/v1/admin-users": listAdminUsers,
   "POST /admin/v1/admin-users": inviteAdminUser,
+  "POST /admin/v1/admin-users/lookup": lookupAdminInvitation,
   "PUT /admin/v1/admin-users/{username}/role": updateAdminUserRole,
   "POST /admin/v1/admin-users/{username}/suspend": suspendAdminUser,
   "POST /admin/v1/admin-users/{username}/reinstate": reinstateAdminUser,
@@ -386,6 +411,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/sites/{siteId}/letter:resend": resendSiteLetter,
   "GET /admin/v1/sites/{siteId}/perimeter": getSitePerimeter,
   "PUT /admin/v1/sites/{siteId}/perimeter": putSitePerimeter,
+  "PUT /admin/v1/sites/{siteId}/deliberate-311": putSiteDeliberate311,
   "GET /admin/v1/sites/{siteId}/manager-memberships": listManagerMemberships,
   "POST /admin/v1/sites/{siteId}/manager-memberships": createManagerMembership,
   "PATCH /admin/v1/sites/{siteId}/manager-memberships/{membershipId}":

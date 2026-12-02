@@ -1,28 +1,38 @@
 import { SendMessageCommand } from "@aws-sdk/client-sqs";
 import {
-  DeleteCommand,
-  PutCommand,
+  BatchGetCommand,
+  GetCommand,
+  QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Spies for the three side-effecting seams. vi.hoisted lets the mock factories
 // (hoisted above imports) reference them.
-const { ddbSend, sqsSend, presignPut, presignGet, headObject, setObjectTags } =
-  vi.hoisted(() => ({
-    ddbSend: vi.fn(),
-    sqsSend: vi.fn(),
-    presignPut: vi.fn(),
-    presignGet: vi.fn(),
-    headObject: vi.fn(),
-    setObjectTags: vi.fn(),
-  }));
+const {
+  ddbSend,
+  sqsSend,
+  presignPut,
+  presignGet,
+  headObject,
+  setObjectTags,
+  deleteObject,
+} = vi.hoisted(() => ({
+  ddbSend: vi.fn(),
+  sqsSend: vi.fn(),
+  presignPut: vi.fn(),
+  presignGet: vi.fn(),
+  headObject: vi.fn(),
+  setObjectTags: vi.fn(),
+  deleteObject: vi.fn(async () => ({})),
+}));
 vi.mock("../db.js", () => ({ ddb: { send: ddbSend } }));
 vi.mock("../s3.js", () => ({
   presignPut,
   presignGet,
   headObject,
   setObjectTags,
+  deleteObject,
 }));
 vi.mock("@aws-sdk/client-sqs", async (importOriginal) => {
   const actual = /** @type {any} */ (await importOriginal());
@@ -34,8 +44,13 @@ vi.mock("@aws-sdk/client-sqs", async (importOriginal) => {
   };
 });
 
-const { presignUpload, registerArtifact, deleteArtifact, presignMedia } =
-  await import("./artifacts.js");
+const {
+  presignUpload,
+  registerArtifact,
+  deleteArtifact,
+  presignMedia,
+  updateArtifactLocation,
+} = await import("./artifacts.js");
 
 /**
  * @param {object} opts
@@ -88,6 +103,32 @@ beforeEach(() => {
 });
 
 describe("presignUpload", () => {
+  it.each(["image/heic", "image/heif"])(
+    "presigns %s for documentation while analysis registration rejects it",
+    async (contentType) => {
+      presignPut.mockResolvedValue("https://example.test/upload");
+      const event = artifactEvent({
+        checkId: "check",
+        siteClaim: "site",
+        body: { contentType, contentLength: 1024 },
+      });
+      expect((await callPresign(event)).statusCode).toBe(200);
+      const result = await callRegister(
+        artifactEvent({
+          checkId: "check",
+          siteClaim: "site",
+          body: {
+            artifactId: "photo",
+            s3Key: "photo",
+            contentType,
+            contentLength: 1024,
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(400);
+      expect(sqsSend).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     [10 * 1024 * 1024 + 1, "photo_too_large"],
     [0, "non_positive_content_length"],
@@ -216,6 +257,88 @@ describe("presignUpload", () => {
     });
   });
 
+  it("reuses a request's original artifact without charging quota again", async () => {
+    const now = Date.now();
+    const existing = {
+      createdBy: "device-1",
+      artifactId: "original-artifact",
+      s3Key: "checks/site-1/chk_01/original-artifact",
+      contentType: "image/jpeg",
+      contentLength: 1024,
+      renewUntil: Math.floor(now / 1000) + 100,
+    };
+    const event = artifactEvent({
+      checkId: "chk_01",
+      siteClaim: "site-1",
+      body: {
+        contentType: "image/jpeg",
+        contentLength: 1024,
+        uploadRequestId: "retry-id",
+      },
+    });
+    // Use the real principal helper's test identity rather than guessing it.
+    const { deriveActorId } = await import("../lib/principal.js");
+    existing.createdBy = deriveActorId(event);
+    ddbSend.mockResolvedValueOnce({ Item: existing }).mockResolvedValueOnce({});
+    const response = await callPresign(event);
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({
+      artifactId: "original-artifact",
+      expiresIn: expect.any(Number),
+    });
+    expect(JSON.parse(response.body).expiresIn).toBeLessThanOrEqual(100);
+    expect(ddbSend.mock.calls[1][0].input.TransactItems).toHaveLength(1);
+    expect(ddbSend.mock.calls[1][0].input.TransactItems[0]).toHaveProperty(
+      "ConditionCheck",
+    );
+  });
+
+  it("raises the shared daily budget while retaining the check budget", async () => {
+    ddbSend.mockResolvedValue({});
+    const response = await callPresign(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: {
+          contentType: "image/jpeg",
+          contentLength: 1024,
+        },
+      }),
+    );
+    expect(response.statusCode).toBe(200);
+    const writes = ddbSend.mock.calls[0][0].input.TransactItems;
+    expect(writes[1].Update.ExpressionAttributeValues).toMatchObject({
+      ":maxCount": 20,
+      ":remaining": 50 * 1024 * 1024 - 1024,
+    });
+    expect(writes[2].Update.ExpressionAttributeValues).toMatchObject({
+      ":maxCount": 200,
+      ":remaining": 512 * 1024 * 1024 - 1024,
+    });
+  });
+
+  it("reports transaction contention as retryable conflict rather than exhausted quota", async () => {
+    ddbSend.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [{ Code: "TransactionConflict" }],
+      }),
+    );
+    const response = await callPresign(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: {
+          contentType: "image/jpeg",
+          contentLength: 1024,
+        },
+      }),
+    );
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).error).toBe("upload_reservation_conflict");
+    expect(presignPut).not.toHaveBeenCalled();
+  });
+
   it("rejects an unsupported content-type without presigning", async () => {
     const res = await callPresign(
       artifactEvent({
@@ -232,6 +355,10 @@ describe("presignUpload", () => {
     ddbSend.mockRejectedValueOnce(
       Object.assign(new Error("quota"), {
         name: "TransactionCanceledException",
+        CancellationReasons: [
+          { Code: "None" },
+          { Code: "ConditionalCheckFailed" },
+        ],
       }),
     );
     const res = await callPresign(
@@ -351,6 +478,37 @@ describe("registerArtifact", () => {
     text: "north gate clear",
   };
 
+  it("rejects registration after evidence deletion without queueing analysis", async () => {
+    ddbSend.mockRejectedValueOnce(
+      Object.assign(new Error("deleted"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [
+          { Code: "ConditionalCheckFailed" },
+          { Code: "None" },
+        ],
+      }),
+    );
+    ddbSend.mockResolvedValueOnce({
+      Item: { deletedAt: "2026-11-01T12:00:00Z" },
+    });
+    const res = await callRegister(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: validBody,
+      }),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toBe("evidence_deleted");
+    expect(sqsSend).not.toHaveBeenCalled();
+    expect(
+      ddbSend.mock.calls[0][0].input.TransactItems[0].ConditionCheck,
+    ).toMatchObject({
+      Key: { pk: "SITE#site-1", sk: 'EVIDENCE_DELETION#["chk_01","art_1"]' },
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
+  });
+
   it("routes foreground evidence to the dedicated analysis queue", async () => {
     process.env.ANALYSIS_QUEUE_URL = "analysis-queue";
     ddbSend.mockResolvedValueOnce({});
@@ -381,24 +539,27 @@ describe("registerArtifact", () => {
     expect(res.statusCode).toBe(202);
 
     const put = ddbSend.mock.calls[0][0];
-    expect(put).toBeInstanceOf(PutCommand);
+    expect(put).toBeInstanceOf(TransactWriteCommand);
     // Conditional write touches only this artifact's own item (no shared header
     // ConditionCheck), so a submit's parallel registrations never contend.
-    expect(put.input.ConditionExpression).toBe("attribute_not_exists(sk)");
-    expect(put.input.Item).toMatchObject({
+    expect(put.input.TransactItems[1].Put.ConditionExpression).toBe(
+      "attribute_not_exists(sk)",
+    );
+    expect(put.input.TransactItems[1].Put.Item).toMatchObject({
       pk: "SITE#site-1",
       sk: "CHECK#chk_01#ART#art_1",
       artifactId: "art_1",
       s3Key: "checks/site-1/chk_01/art_1",
     });
-    expect(put.input.Item).not.toHaveProperty("placeId");
-    expect(put.input.Item).not.toHaveProperty("placeName");
+    expect(put.input.TransactItems[1].Put.Item).not.toHaveProperty("placeId");
+    expect(put.input.TransactItems[1].Put.Item).not.toHaveProperty("placeName");
 
     const msg = sqsSend.mock.calls[0][0];
     expect(msg).toBeInstanceOf(SendMessageCommand);
     expect(msg.input.QueueUrl).toBe("queue");
     const body = JSON.parse(msg.input.MessageBody);
     expect(body).toEqual({
+      analysisGeneration: "art_1",
       siteId: "site-1",
       checkId: "chk_01",
       artifactId: "art_1",
@@ -423,7 +584,9 @@ describe("registerArtifact", () => {
     );
 
     expect(res.statusCode).toBe(202);
-    expect(ddbSend.mock.calls[0][0].input.Item).toMatchObject({
+    expect(
+      ddbSend.mock.calls[0][0].input.TransactItems[1].Put.Item,
+    ).toMatchObject({
       latitude: 37.7793,
       longitude: -122.4192,
     });
@@ -433,6 +596,35 @@ describe("registerArtifact", () => {
       latitude: 37.7793,
       longitude: -122.4192,
     });
+  });
+
+  it("stores GPS accuracy with coordinates and drops an invalid one", async () => {
+    ddbSend.mockResolvedValue({});
+    sqsSend.mockResolvedValue({});
+    const register = (/** @type {unknown} */ accuracyMeters) =>
+      callRegister(
+        artifactEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: {
+            ...validBody,
+            latitude: 37.7793,
+            longitude: -122.4192,
+            accuracyMeters,
+          },
+        }),
+      );
+
+    expect((await register(18)).statusCode).toBe(202);
+    expect((await register(-1)).statusCode).toBe(202);
+    expect(
+      ddbSend.mock.calls[0][0].input.TransactItems[1].Put.Item,
+    ).toMatchObject({
+      accuracyMeters: 18,
+    });
+    expect(
+      ddbSend.mock.calls[1][0].input.TransactItems[1].Put.Item,
+    ).not.toHaveProperty("accuracyMeters");
   });
 
   it("rejects partial or out-of-range coordinates", async () => {
@@ -498,6 +690,14 @@ describe("registerArtifact", () => {
         name: "ConditionalCheckFailedException",
       }),
     );
+    ddbSend.mockResolvedValueOnce({
+      Item: {
+        ...validBody,
+        capturedAt: validBody.capturedAt,
+        analysisGeneration: "art_1",
+        analysisStatus: "queued",
+      },
+    });
     sqsSend.mockResolvedValueOnce({});
 
     const res = await callRegister(
@@ -520,6 +720,91 @@ describe("registerArtifact", () => {
       checkId: "chk_01",
       s3Key: "checks/site-1/chk_01/art_1",
     });
+  });
+
+  it("does not re-enqueue registration replays while analysis is running", async () => {
+    ddbSend.mockRejectedValueOnce(
+      Object.assign(new Error("exists"), {
+        name: "ConditionalCheckFailedException",
+      }),
+    );
+    ddbSend.mockResolvedValueOnce({
+      Item: {
+        ...validBody,
+        analysisGeneration: "art_1",
+        analysisStatus: "running",
+      },
+    });
+    const res = await callRegister(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: validBody,
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(sqsSend).not.toHaveBeenCalled();
+  });
+
+  it("queues a new generation for an explicit exhausted restart and acknowledges success", async () => {
+    ddbSend.mockRejectedValueOnce(
+      Object.assign(new Error("exists"), {
+        name: "ConditionalCheckFailedException",
+      }),
+    );
+    ddbSend.mockResolvedValueOnce({
+      Item: {
+        ...validBody,
+        analysisGeneration: "art_1",
+        analysisStatus: "exhausted",
+      },
+    });
+    ddbSend.mockResolvedValueOnce({});
+    const res = await callRegister(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: {
+          ...validBody,
+          retryRequestId: "restart-1",
+          expectedGeneration: "art_1",
+        },
+      }),
+    );
+    expect(res.statusCode).toBe(202);
+    expect(
+      JSON.parse(sqsSend.mock.calls[0][0].input.MessageBody).analysisGeneration,
+    ).toBe("restart-1");
+  });
+
+  it("rejects a competing restart without queueing another generation", async () => {
+    const conflict = Object.assign(new Error("exists"), {
+      name: "ConditionalCheckFailedException",
+    });
+    ddbSend
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({
+        Item: {
+          ...validBody,
+          analysisGeneration: "restart-2",
+          analysisStatus: "running",
+        },
+      })
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({ Item: { analysisGeneration: "restart-2" } });
+    const res = await callRegister(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: {
+          ...validBody,
+          retryRequestId: "restart-1",
+          expectedGeneration: "art_1",
+        },
+      }),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(sqsSend).not.toHaveBeenCalled();
   });
 
   it("requires artifactId", async () => {
@@ -573,14 +858,15 @@ describe("registerArtifact", () => {
 
     expect(res.statusCode).toBe(202);
     const put = ddbSend.mock.calls[0][0];
-    expect(put.input.Item).toMatchObject({
+    expect(put.input.TransactItems[1].Put.Item).toMatchObject({
       sk: "CHECK#chk_01#ART#art_text_1",
       text: "Graffiti is on the west wall by the entrance.",
     });
-    expect(put.input.Item).not.toHaveProperty("s3Key");
+    expect(put.input.TransactItems[1].Put.Item).not.toHaveProperty("s3Key");
 
     const msg = JSON.parse(sqsSend.mock.calls[0][0].input.MessageBody);
     expect(msg).toEqual({
+      analysisGeneration: "art_text_1",
       siteId: "site-1",
       checkId: "chk_01",
       artifactId: "art_text_1",
@@ -682,6 +968,7 @@ const callDelete = (event) =>
   /** @type {any} */ (deleteArtifact(event, ctx, () => {}));
 
 describe("deleteArtifact", () => {
+  beforeEach(() => ddbSend.mockResolvedValue({ Items: [] }));
   /** A header + one artifact, as deleteArtifact's two queries read them. */
   function mockCheckWithArtifact() {
     ddbSend.mockResolvedValueOnce({
@@ -697,6 +984,72 @@ describe("deleteArtifact", () => {
       ],
     });
   }
+
+  it("removes the original and thumbnail objects along with the row", async () => {
+    deleteObject.mockClear();
+    mockCheckWithArtifact();
+    ddbSend.mockResolvedValueOnce({});
+    const res = await callDelete(
+      deleteEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(
+      deleteObject.mock.calls
+        .map((call) => /** @type {any} */ (call)[0].key)
+        .sort(),
+    ).toEqual([
+      "checks/site-1/chk_01/place-north/art_1",
+      "checks/site-1/chk_01/place-north/art_1.thumb.webp",
+    ]);
+  });
+
+  it("leaves objects outside the caller's tenant prefix alone and survives a failed delete", async () => {
+    deleteObject.mockClear();
+    ddbSend.mockResolvedValueOnce({
+      Items: [{ sk: "CHECK#chk_01", status: "in_progress" }],
+    });
+    ddbSend.mockResolvedValueOnce({
+      Items: [
+        {
+          sk: "CHECK#chk_01#ART#art_1",
+          artifactId: "art_1",
+          s3Key: "checks/site-2/chk_01/art_1",
+        },
+      ],
+    });
+    ddbSend.mockResolvedValueOnce({});
+    expect(
+      (
+        await callDelete(
+          deleteEvent({
+            checkId: "chk_01",
+            artifactId: "art_1",
+            siteClaim: "site-1",
+          }),
+        )
+      ).statusCode,
+    ).toBe(200);
+    expect(deleteObject).not.toHaveBeenCalled();
+
+    deleteObject.mockRejectedValueOnce(new Error("synthetic S3 failure"));
+    mockCheckWithArtifact();
+    ddbSend.mockResolvedValueOnce({});
+    expect(
+      (
+        await callDelete(
+          deleteEvent({
+            checkId: "chk_01",
+            artifactId: "art_1",
+            siteClaim: "site-1",
+          }),
+        )
+      ).statusCode,
+    ).toBe(200);
+  });
 
   it("deletes the ART# item after resolving it by artifactId", async () => {
     mockCheckWithArtifact();
@@ -730,11 +1083,45 @@ describe("deleteArtifact", () => {
     );
     // The delete touches exactly the resolved ART# item.
     const del = ddbSend.mock.calls[2][0];
-    expect(del).toBeInstanceOf(DeleteCommand);
-    expect(del.input.Key).toEqual({
+    expect(del).toBeInstanceOf(TransactWriteCommand);
+    expect(del.input.TransactItems[2].Delete.Key).toEqual({
       pk: "SITE#site-1",
       sk: "CHECK#chk_01#ART#place-north#art_1",
     });
+  });
+
+  it("retains the deletion marker but reports pending while filing owns the task", async () => {
+    mockCheckWithArtifact();
+    ddbSend.mockResolvedValueOnce({}); // durable marker and artifact removal
+    ddbSend.mockResolvedValueOnce({
+      Items: [
+        {
+          pk: "SITE#site-1",
+          sk: "TASK#task",
+          taskId: "task",
+          status: "open",
+          checkId: "chk_01",
+          sourceArtifactIds: ["art_1"],
+        },
+      ],
+    });
+    ddbSend.mockResolvedValueOnce({ Item: { sf311Lease: "worker" } });
+    const res = await callDelete(
+      deleteEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).code).toBe("EvidenceDeletionPending");
+    const writes = ddbSend.mock.calls
+      .map(([c]) => c)
+      .filter((c) => c instanceof TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].input.TransactItems?.[1].Put?.Item?.sk).toBe(
+      'EVIDENCE_DELETION#["chk_01","art_1"]',
+    );
   });
 
   it("404s when the check header does not exist for this site", async () => {
@@ -757,6 +1144,11 @@ describe("deleteArtifact", () => {
       Items: [{ sk: "CHECK#chk_01", status: "completed" }],
     });
 
+    ddbSend.mockResolvedValueOnce({
+      Items: [{ sk: "CHECK#chk_01#ART#art_1", artifactId: "art_1" }],
+    });
+    ddbSend.mockResolvedValueOnce({ Item: { status: "analyzed" } });
+
     const res = await callDelete(
       deleteEvent({
         checkId: "chk_01",
@@ -766,10 +1158,31 @@ describe("deleteArtifact", () => {
     );
 
     expect(res.statusCode).toBe(409);
-    expect(ddbSend).toHaveBeenCalledTimes(1);
+    expect(ddbSend).toHaveBeenCalledTimes(3);
   });
 
-  it("404s when no ART# item matches the artifactId (idempotent replay)", async () => {
+  it("allows deleting permanently failed evidence from a completed check", async () => {
+    ddbSend.mockResolvedValueOnce({ Items: [{ status: "completed" }] });
+    ddbSend.mockResolvedValueOnce({
+      Items: [{ sk: "CHECK#chk_01#ART#art_1", artifactId: "art_1" }],
+    });
+    ddbSend.mockResolvedValueOnce({
+      Item: { status: "failed", retryable: false },
+    });
+    const response = await callDelete(
+      deleteEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(response.statusCode).toBe(200);
+    expect(ddbSend.mock.calls[2][0]).toBeInstanceOf(GetCommand);
+    expect(ddbSend.mock.calls[2][0].input.ConsistentRead).toBe(true);
+    expect(ddbSend.mock.calls[3][0]).toBeInstanceOf(TransactWriteCommand);
+  });
+
+  it("tombstones missing evidence so registration cannot recreate it", async () => {
     ddbSend.mockResolvedValueOnce({
       Items: [{ sk: "CHECK#chk_01", status: "in_progress" }],
     });
@@ -783,8 +1196,8 @@ describe("deleteArtifact", () => {
       }),
     );
 
-    expect(res.statusCode).toBe(404);
-    expect(ddbSend).toHaveBeenCalledTimes(2);
+    expect(res.statusCode).toBe(200);
+    expect(ddbSend).toHaveBeenCalledTimes(4);
   });
 
   it("requires checkId and artifactId", async () => {
@@ -1036,5 +1449,593 @@ describe("presignMedia", () => {
     );
     expect(res.statusCode).toBe(400);
     expect(ddbSend).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  "checks/site-1/chk_01/art_1.display.jpg",
+  "checks/other/chk_01/art_1.display.jpg",
+])(
+  "serves only the task photo's own display rendition: %s",
+  async (displayS3Key) => {
+    ddbSend.mockResolvedValueOnce({
+      Items: [
+        {
+          entityType: "task_update_media",
+          artifactId: "art_1",
+          s3Key: "checks/site-1/chk_01/art_1",
+          displayS3Key,
+        },
+      ],
+    });
+    presignGet.mockResolvedValue("https://signed.example/display");
+    const response = await callMedia(
+      mediaEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(response.statusCode).toBe(200);
+    expect(presignGet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: displayS3Key.startsWith("checks/site-1/")
+          ? displayS3Key
+          : "checks/site-1/chk_01/art_1",
+      }),
+    );
+  },
+);
+
+describe("updateArtifactLocation", () => {
+  const location = { latitude: 37.7793, longitude: -122.4192 };
+
+  /**
+   * @param {{ body?: unknown, siteClaim?: string, artifactId?: string }} opts
+   * @returns {Promise<any>}
+   */
+  const callLocation = ({ body, siteClaim = "site-1", artifactId = "art_1" }) =>
+    /** @type {any} */ (
+      updateArtifactLocation(
+        /** @type {any} */ ({
+          pathParameters: { checkId: "chk_01", artifactId },
+          requestContext: {
+            authorizer: { jwt: { claims: { "custom:siteId": siteClaim } } },
+          },
+          body: JSON.stringify(body),
+        }),
+        ctx,
+        () => {},
+      )
+    );
+
+  /**
+   * Answers each read the way the table would, and records every write.
+   * @param {{ artifact?: Record<string, unknown>, tasks?: Record<string, unknown>[], failUpdates?: string[], failOnce?: string[], stored?: Record<string, unknown> }} state
+   */
+  function table({ artifact, tasks, failUpdates = [], failOnce = [], stored }) {
+    /** @type {any[]} */
+    const updates = [];
+    const pendingFailures = new Set(failOnce);
+    ddbSend.mockImplementation(async (/** @type {any} */ command) => {
+      const input = command.input;
+      if (command instanceof QueryCommand) {
+        if (input.ExpressionAttributeValues[":prefix"] === "CHECK#chk_01#ART#")
+          return { Items: artifact ? [artifact] : [] };
+        return {
+          Items: tasks
+            ? [{ conditionId: "c1", taskIds: tasks.map((t) => t.taskId) }]
+            : [],
+        };
+      }
+      if (command instanceof GetCommand) {
+        if (input.Key.sk.startsWith("GUIDANCE_CURRENT#"))
+          return tasks ? { Item: { assessmentId: "asmt_1" } } : {};
+        if (input.Key.sk === artifact?.sk) return { Item: stored };
+        return { Item: { assessmentId: "asmt_1" } };
+      }
+      if (command instanceof BatchGetCommand) {
+        return { Responses: { "gnp-test-app": tasks } };
+      }
+      if (command instanceof TransactWriteCommand) {
+        const items = input.TransactItems.map(
+          (/** @type {any} */ item) => item.Update,
+        );
+        const reasons = items.map((/** @type {any} */ u) => ({
+          Code:
+            failUpdates.includes(u.Key.sk) || pendingFailures.delete(u.Key.sk)
+              ? "ConditionalCheckFailed"
+              : "None",
+        }));
+        if (
+          reasons.some((/** @type {{ Code: string }} */ r) => r.Code !== "None")
+        ) {
+          throw Object.assign(new Error("cancelled"), {
+            name: "TransactionCanceledException",
+            CancellationReasons: reasons,
+          });
+        }
+        updates.push(...items);
+        return {};
+      }
+      throw new Error(`unexpected ${command.constructor.name}`);
+    });
+    return updates;
+  }
+
+  const artifact = {
+    pk: "SITE#site-1",
+    sk: "CHECK#chk_01#ART#art_1",
+    artifactId: "art_1",
+  };
+
+  it("stores the location on the caller's own artifact", async () => {
+    const updates = table({ artifact });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+      siteClaim: "site-1",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({
+      artifactId: "art_1",
+      artifactUpdated: true,
+      tasksUpdated: 0,
+    });
+    const query = ddbSend.mock.calls[0][0];
+    expect(query.input.ExpressionAttributeValues[":pk"]).toBe("SITE#site-1");
+    expect(updates[0]).toMatchObject({
+      Key: { pk: "SITE#site-1", sk: "CHECK#chk_01#ART#art_1" },
+      UpdateExpression:
+        "SET latitude = :lat, longitude = :lng, accuracyMeters = :acc",
+      ExpressionAttributeValues: {
+        ":lat": 37.7793,
+        ":lng": -122.4192,
+        ":acc": 9,
+      },
+    });
+  });
+
+  it("404s for an artifact outside the caller's site or check", async () => {
+    table({});
+    const res = await callLocation({ body: location, siteClaim: "site-2" });
+    expect(res.statusCode).toBe(404);
+    expect(
+      ddbSend.mock.calls[0][0].input.ExpressionAttributeValues[":pk"],
+    ).toBe("SITE#site-2");
+    expect(
+      ddbSend.mock.calls.some(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a request without a site claim", async () => {
+    table({ artifact });
+    await expect(
+      updateArtifactLocation(
+        /** @type {any} */ ({
+          pathParameters: { checkId: "chk_01", artifactId: "art_1" },
+          requestContext: { authorizer: { jwt: { claims: {} } } },
+          body: JSON.stringify(location),
+        }),
+        ctx,
+        () => {},
+      ),
+    ).rejects.toThrow(/custom:siteId/);
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{}],
+    [{ latitude: 37.7 }],
+    [{ latitude: "37.7", longitude: -122.4 }],
+    [{ latitude: 91, longitude: -122.4 }],
+    [{ latitude: 37.7, longitude: -181 }],
+    [{ latitude: 0, longitude: 0 }],
+    [{ ...location, accuracyMeters: -1 }],
+    [{ ...location, accuracyMeters: "9" }],
+  ])(
+    "rejects an invalid location %j without reading or writing",
+    async (body) => {
+      table({ artifact });
+      const res = await callLocation({ body });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toEqual({ error: "invalid_location" });
+      expect(ddbSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it("only replaces a stored location with a more accurate one", async () => {
+    table({ artifact, failUpdates: [artifact.sk] });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 40 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).artifactUpdated).toBe(false);
+    const write = ddbSend.mock.calls.find(
+      ([command]) => command instanceof TransactWriteCommand,
+    )?.[0];
+    expect(write.input.TransactItems[0].Update.ConditionExpression).toBe(
+      "attribute_exists(sk) AND (attribute_not_exists(latitude) OR attribute_not_exists(accuracyMeters) OR accuracyMeters > :acc)",
+    );
+
+    ddbSend.mockReset();
+    const updates = table({ artifact });
+    await callLocation({ body: location });
+    // Without an accuracy, it can only fill a missing location.
+    expect(updates[0].ConditionExpression).toBe(
+      "attribute_exists(sk) AND attribute_not_exists(latitude)",
+    );
+    expect(updates[0].UpdateExpression).toBe(
+      "SET latitude = :lat, longitude = :lng",
+    );
+  });
+
+  it("updates tasks already written, but never one filed to 311", async () => {
+    const open = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+      updatedAt: "2026-10-28T10:00:00Z",
+    };
+    const queued = {
+      taskId: "t_queued",
+      sourceArtifactIds: ["art_1"],
+      status: "in_progress",
+      inProgressActionKind: "311_filed",
+      appActionStatus: "queued",
+      source: {},
+    };
+    const submitted = {
+      taskId: "t_submitted",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+      appActionResults: [{ code: "create_311_ticket", status: "submitted" }],
+    };
+    const done = {
+      taskId: "t_done",
+      sourceArtifactIds: ["art_1"],
+      status: "completed",
+      source: {},
+    };
+    const updates = table({
+      artifact,
+      tasks: [open, queued, submitted, done],
+    });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toEqual({
+      artifactId: "art_1",
+      artifactUpdated: true,
+      tasksUpdated: 1,
+    });
+    const pointer = ddbSend.mock.calls.find(
+      ([command]) =>
+        command instanceof GetCommand &&
+        String(command.input.Key?.sk).startsWith("GUIDANCE_CURRENT#"),
+    )?.[0];
+    expect(pointer.input.Key).toEqual({
+      pk: "SITE#site-1",
+      sk: 'GUIDANCE_CURRENT#["chk_01","art_1"]',
+    });
+    const taskUpdates = updates.filter((u) => u.Key.sk.startsWith("TASK#"));
+    expect(taskUpdates.map((u) => u.Key.sk)).toEqual(["TASK#t_open"]);
+    expect(taskUpdates[0]).toMatchObject({
+      UpdateExpression:
+        "SET #source.#lat = :lat, #source.#lng = :lng, #source.#acc = :acc, updatedAt = :now",
+      ExpressionAttributeValues: expect.objectContaining({
+        ":lat": 37.7793,
+        ":lng": -122.4192,
+        ":acc": 9,
+        ":updatedAt": "2026-10-28T10:00:00Z",
+      }),
+    });
+    // A filing that starts between the read and this write still wins.
+    expect(taskUpdates[0].ConditionExpression).toContain(
+      "inProgressActionKind <> :filed",
+    );
+    expect(taskUpdates[0].ConditionExpression).toContain(
+      "(attribute_not_exists(#source.#lat) OR attribute_not_exists(#source.#acc) OR #source.#acc > :acc)",
+    );
+  });
+
+  it("keeps a task's more accurate location", async () => {
+    const task = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+    };
+    table({ artifact, tasks: [task], failUpdates: ["TASK#t_open"] });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({
+      artifactUpdated: true,
+      tasksUpdated: 0,
+    });
+  });
+
+  it("saves the photo and its other tasks when one task was filed meanwhile", async () => {
+    const filed = {
+      taskId: "t_filed",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+    };
+    const open = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+    };
+    const updates = table({
+      artifact,
+      tasks: [filed, open],
+      failUpdates: ["TASK#t_filed"],
+    });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toEqual({
+      artifactId: "art_1",
+      artifactUpdated: true,
+      tasksUpdated: 1,
+    });
+    // Tasks read again once, then the row that still fails is dropped.
+    expect(
+      ddbSend.mock.calls.filter(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toHaveLength(3);
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk, "TASK#t_open"]);
+  });
+
+  it("reads a task again when another writer changed it meanwhile", async () => {
+    const open = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+    };
+    const updates = table({
+      artifact,
+      tasks: [open],
+      failOnce: ["TASK#t_open"],
+    });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toEqual({
+      artifactId: "art_1",
+      artifactUpdated: true,
+      tasksUpdated: 1,
+    });
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk, "TASK#t_open"]);
+  });
+
+  it("gives the fix to a task that names no source photos", async () => {
+    const updates = table({
+      artifact,
+      tasks: [{ taskId: "t_open", status: "open", source: {} }],
+    });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toMatchObject({ tasksUpdated: 1 });
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk, "TASK#t_open"]);
+  });
+
+  it("counts each task that was sent to 311 before the late location", async () => {
+    const queued = {
+      taskId: "t_queued",
+      sourceArtifactIds: ["art_1"],
+      status: "in_progress",
+      inProgressActionKind: "311_filed",
+      source: {},
+    };
+    const submitted = {
+      taskId: "t_submitted",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+      appActionResults: [{ code: "create_311_ticket", status: "submitted" }],
+    };
+    const open = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+    };
+    table({ artifact, tasks: [queued, submitted, open] });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await callLocation({ body: { ...location, accuracyMeters: 9 } });
+      const counted = log.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.includes("LateLocationAfterFiling"))
+        .map((line) => JSON.parse(line));
+      expect(
+        counted.map((line) => `${line.taskId}:${line.filing}`).sort(),
+      ).toEqual(["t_queued:queued", "t_submitted:submitted"]);
+      expect(counted[0]).toMatchObject({
+        siteId: "site-1",
+        checkId: "chk_01",
+        artifactId: "art_1",
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("doesn't count a filed task when the photo already had a better fix", async () => {
+    table({
+      artifact,
+      tasks: [
+        {
+          taskId: "t_queued",
+          sourceArtifactIds: ["art_1"],
+          status: "in_progress",
+          inProgressActionKind: "311_filed",
+          source: {},
+        },
+      ],
+      failUpdates: [artifact.sk],
+      stored: {
+        ...artifact,
+        latitude: 37.78,
+        longitude: -122.41,
+        accuracyMeters: 5,
+      },
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await callLocation({ body: { ...location, accuracyMeters: 9 } });
+      expect(
+        log.mock.calls.some(([line]) =>
+          String(line).includes("LateLocationAfterFiling"),
+        ),
+      ).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("doesn't copy a stored 0,0 placeholder onto the tasks", async () => {
+    const updates = table({
+      artifact,
+      tasks: [
+        {
+          taskId: "t_open",
+          sourceArtifactIds: ["art_1"],
+          status: "open",
+          source: {},
+        },
+      ],
+      failUpdates: [artifact.sk],
+      stored: { ...artifact, latitude: 0, longitude: 0 },
+    });
+    const res = await callLocation({ body: location });
+    expect(JSON.parse(res.body)).toMatchObject({ tasksUpdated: 0 });
+    expect(updates).toEqual([]);
+  });
+
+  it("fails on a transaction error that is not a condition check", async () => {
+    table({ artifact });
+    ddbSend.mockImplementationOnce(async () => ({ Items: [artifact] }));
+    ddbSend.mockImplementationOnce(async () => ({}));
+    ddbSend.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("cancelled"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [{ Code: "TransactionConflict" }],
+      });
+    });
+    await expect(callLocation({ body: location })).rejects.toThrow("cancelled");
+  });
+
+  it("finds a photo registered moments ago with a consistent read", async () => {
+    table({ artifact });
+    await callLocation({ body: location });
+    expect(ddbSend.mock.calls[0][0].input.ConsistentRead).toBe(true);
+  });
+
+  it("gives the tasks the photo's better stored location instead", async () => {
+    const task = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: { latitude: 37.7, longitude: -122.4, accuracyMeters: 400 },
+    };
+    const better = {
+      latitude: 37.7801,
+      longitude: -122.4188,
+      accuracyMeters: 8,
+    };
+    const updates = table({
+      artifact,
+      tasks: [task],
+      failUpdates: [artifact.sk],
+      stored: { ...artifact, ...better },
+    });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 50 },
+    });
+    expect(JSON.parse(res.body)).toMatchObject({
+      artifactUpdated: false,
+      tasksUpdated: 1,
+    });
+    expect(updates.map((u) => u.Key.sk)).toEqual(["TASK#t_open"]);
+    expect(updates[0].ExpressionAttributeValues).toMatchObject({
+      ":lat": better.latitude,
+      ":lng": better.longitude,
+      ":acc": better.accuracyMeters,
+    });
+  });
+
+  it("leaves a task sourced from another photo alone", async () => {
+    const other = {
+      taskId: "t_other",
+      sourceArtifactIds: ["art_2"],
+      status: "open",
+      source: {},
+    };
+    const updates = table({ artifact, tasks: [other] });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toMatchObject({ tasksUpdated: 0 });
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk]);
+  });
+
+  it("finds the photo on a later page of the check's artifacts", async () => {
+    const updates = table({ artifact });
+    const pageOne = {
+      Items: [],
+      LastEvaluatedKey: { sk: "CHECK#chk_01#ART#art_0" },
+    };
+    ddbSend.mockImplementationOnce(async () => pageOne);
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk]);
+  });
+
+  it("bumps a task's updatedAt so a writer holding an older copy can't overwrite the location", async () => {
+    const task = {
+      taskId: "t_open",
+      sourceArtifactIds: ["art_1"],
+      status: "open",
+      source: {},
+      updatedAt: "2026-10-28T10:00:00Z",
+    };
+    const updates = table({ artifact, tasks: [task] });
+    await callLocation({ body: { ...location, accuracyMeters: 9 } });
+    const taskUpdate = updates.find((u) => u.Key.sk === "TASK#t_open");
+    expect(taskUpdate.UpdateExpression).toContain("updatedAt = :now");
+    expect(taskUpdate.ExpressionAttributeValues[":now"]).toEqual(
+      expect.any(String),
+    );
+    expect(taskUpdate.ExpressionAttributeValues[":now"]).not.toBe(
+      "2026-10-28T10:00:00Z",
+    );
+  });
+
+  it("stores a location sent before the photo's tasks exist", async () => {
+    const updates = table({ artifact });
+    const res = await callLocation({
+      body: { ...location, accuracyMeters: 9 },
+    });
+    expect(JSON.parse(res.body)).toMatchObject({
+      artifactUpdated: true,
+      tasksUpdated: 0,
+    });
+    // 311 filing reads this ART# row for tasks written without a location
+    // (app-actions.test.js "files 311 at a location sent after the task").
+    expect(updates.map((u) => u.Key.sk)).toEqual([artifact.sk]);
   });
 });

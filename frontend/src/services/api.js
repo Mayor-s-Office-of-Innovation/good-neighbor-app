@@ -1,3 +1,12 @@
+import {
+  connectionFetch,
+  connectionFailed,
+  connectionSucceeded,
+  connectionTarget,
+} from "./backend-health.js";
+import { parseRetryAfter } from "../lib/retry-after.js";
+import { observePhotoStage, photoAttemptId } from "./photo-telemetry.js";
+import { clearTaskStatusOverrides } from "../state/task-status-overrides.js";
 import { invalidateDuplicateIssues } from "./duplicate-invalidation.js";
 /*
   api.js — the field app's thin online client for the GNP backend.
@@ -15,9 +24,11 @@ import { invalidateDuplicateIssues } from "./duplicate-invalidation.js";
     - media bytes go straight to S3 via a presigned PUT — they never transit this API.
 */
 
+import { reserveMediaUpload } from "./upload-reservation.js";
+import { contentTypeFor } from "../domain/attachment-files.js";
 import { pollCheck } from "./check-polling.js";
 import { mark, span } from "./instrument.js";
-import { getSite, updateSiteSession } from "../db.js";
+import { getSite, updateSiteSession, prepareRefreshAttempt } from "../db.js";
 import { refreshDeviceToken } from "./devices.js";
 import { ApiError, ReauthRequiredError } from "./api-error.js";
 import { reportClientEvent } from "./error-report.js";
@@ -82,40 +93,77 @@ async function assertActiveSite(expectedSiteId) {
  *   already resolved with the older rotation. Re-reading here (inside the
  *   shared promise) means every waiter observes the latest persisted session.
  * @param {string} siteId the site that started the request
+ * @param {string} expectedToken access token that prompted this refresh
+ * @param {{deviceId?: string, localSessionId?: string} | null | undefined} expectedBinding
  * @returns {Promise<{ token: string }>}
  */
-async function refreshSession(siteId) {
-  const existing = refreshInFlight.get(siteId);
+async function refreshSession(siteId, expectedToken, expectedBinding) {
+  const key = `${siteId}:${expectedBinding?.localSessionId ?? expectedBinding?.deviceId ?? ""}`;
+  const existing = refreshInFlight.get(key);
   if (existing) return existing;
-  const pending = (async () => {
+  const rotate = async () => {
     // Re-read inside the shared promise — never trust the caller's snapshot.
     const site = await assertActiveSite(siteId);
+    if (
+      site.deviceId !== expectedBinding?.deviceId ||
+      site.localSessionId !== expectedBinding?.localSessionId
+    )
+      throw new SiteBindingChangedError();
+    // A different tab may have rotated while we waited for the origin-wide
+    // lock. Use its persisted token instead of spending another refresh token.
+    if (site?.token && site.token !== expectedToken)
+      return { token: site.token };
     const refreshToken = site?.refreshToken;
     if (!refreshToken) throw new ReauthRequiredError();
     try {
-      const session = await refreshDeviceToken(refreshToken);
+      const attemptId = await prepareRefreshAttempt(siteId, refreshToken);
+      if (!attemptId) throw new SiteBindingChangedError();
+      const session = await refreshDeviceToken(refreshToken, attemptId);
       if (session.site?.siteId && session.site.siteId !== siteId) {
         throw new SiteBindingChangedError();
       }
-      const stored = await updateSiteSession(session, siteId);
-      if (!stored) throw new SiteBindingChangedError();
+      const stored = await updateSiteSession(session, siteId, refreshToken);
+      if (!stored) {
+        const current = await assertActiveSite(siteId);
+        if (
+          current.token === session.token &&
+          current.refreshToken === session.refreshToken
+        )
+          return { token: current.token };
+        throw new SiteBindingChangedError();
+      }
       mark("auth:refreshed", { generation: session.tokenGeneration });
       return { token: session.token };
     } catch (err) {
       if (err instanceof SiteBindingChangedError) throw err;
-      await assertActiveSite(siteId);
+      const current = await assertActiveSite(siteId);
+      if (
+        current.deviceId !== site.deviceId ||
+        current.localSessionId !== site.localSessionId
+      )
+        throw new SiteBindingChangedError();
+      // Also recover from a rotation by an older tab without Web Locks.
+      if (current?.token && current.refreshToken !== refreshToken) {
+        return { token: current.token };
+      }
       // A 401 from the refresh endpoint is fatal: the stored session cannot
       // renew. 5xx/transport stays retryable — the session may be fine.
       if (is401(err)) throw new ReauthRequiredError();
       throw err;
     }
-  })();
-  refreshInFlight.set(siteId, pending);
+  };
+  // Web Locks serialize rotations across tabs sharing this origin's IndexedDB.
+  // Older browsers retain the in-tab guard and the rejection recovery above.
+  const locks = globalThis.navigator?.locks;
+  const pending = locks
+    ? locks.request(`gnp:refresh:${siteId}`, rotate)
+    : rotate();
+  refreshInFlight.set(key, pending);
   try {
     return await pending;
   } finally {
-    if (refreshInFlight.get(siteId) === pending) {
-      refreshInFlight.delete(siteId);
+    if (refreshInFlight.get(key) === pending) {
+      refreshInFlight.delete(key);
     }
   }
 }
@@ -205,6 +253,50 @@ function untilAborted(promise, signal) {
   });
 }
 
+// A request that has not finished after this long counts as a lost connection
+// (status 0), so a weak signal fails over to the offline paths instead of
+// hanging. Generous: a slow but working connection should still get through.
+export const REQUEST_TIMEOUT_MS = 30_000;
+// Condition edit and reject wait on the analyzer inside the api function,
+// which gives up after 8 s. The client allows that budget plus what sits
+// around it: a cold start (about 1.5 s), a token refresh round trip, the
+// DynamoDB reads, and the network, then stops waiting rather than holding for
+// the general 30 s on an answer that is not coming. Giving up here says only
+// that no answer arrived in time, not that the change was rejected: the
+// server may still have saved it, and the next read of the check shows which.
+export const AMENDMENT_TIMEOUT_MS = 15_000;
+// Photo uploads: abort when no bytes have moved for this long (XHR), or when
+// the whole PUT is slower than UPLOAD_MIN_BYTES_PER_SECOND (fetch).
+export const UPLOAD_STALL_MS = 30_000;
+const UPLOAD_MIN_BYTES_PER_SECOND = 20_000;
+
+/**
+ * An abort signal that fires when `signal` does or after `ms`. `timedOut()`
+ * tells the two apart; `clear()` stops the timer once the work is done.
+ * (AbortSignal.any / .timeout are missing on older devices.)
+ * @param {AbortSignal | undefined} signal
+ * @param {number} ms
+ */
+function withTimeout(signal, ms) {
+  const controller = new AbortController();
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    controller.abort();
+  }, ms);
+  const forward = () => controller.abort();
+  if (signal?.aborted) forward();
+  else signal?.addEventListener("abort", forward, { once: true });
+  return {
+    signal: controller.signal,
+    timedOut: () => expired,
+    clear: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", forward);
+    },
+  };
+}
+
 /**
  * One JSON request against the backend. Serializes an object body, parses a
  * JSON response, and throws `ApiError` on a non-2xx status or a transport
@@ -218,12 +310,40 @@ function untilAborted(promise, signal) {
  * @param {Record<string,string>} [opts.headers]
  * @param {unknown} [opts.body]  JSON-serializable body (omitted for GET)
  * @param {AbortSignal} [opts.signal]
+ * @param {number} [opts.timeoutMs] give up after this long instead of
+ *   `REQUEST_TIMEOUT_MS`; for calls whose server side has a shorter budget
  * @param {boolean} [opts.allowAuthRetry] internal: set false on the retry leg
  *   to stop a 401 loop
  * @param {string} [opts.originSiteId] internal: keep retries bound to the original site
  * @returns {Promise<any>} the parsed JSON body (null for an empty 2xx)
  */
-async function request(
+async function request(method, path, opts = {}) {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, ...rest } = opts;
+  const timeout = withTimeout(opts.signal, timeoutMs);
+  try {
+    return await requestOnce(method, path, { ...rest, signal: timeout.signal });
+  } catch (err) {
+    if (!timeout.timedOut() || opts.signal?.aborted) throw err;
+    const timedOut = new ApiError(
+      `Timed out after ${timeoutMs}ms calling ${method} ${path}`,
+      { status: 0 },
+    );
+    classifyApiFailure(timedOut);
+    throw timedOut;
+  } finally {
+    timeout.clear();
+  }
+}
+
+/**
+ * `request` without the time limit; the signal covers the refresh, the
+ * fetch, and reading the body.
+ * @param {string} method
+ * @param {string} path
+ * @param {Parameters<typeof request>[2]} [opts]
+ * @returns {Promise<any>}
+ */
+async function requestOnce(
   method,
   path,
   { headers = {}, body, signal, allowAuthRetry = true, originSiteId } = {},
@@ -252,7 +372,9 @@ async function request(
     isAccessTokenExpiring(site.tokenExpiresAt)
   ) {
     try {
-      token = (await untilAborted(refreshSession(requestSiteId), signal)).token;
+      token = (
+        await untilAborted(refreshSession(requestSiteId, token, site), signal)
+      ).token;
     } catch (err) {
       if (
         signal?.aborted ||
@@ -270,7 +392,7 @@ async function request(
   /** @type {Response} */
   let res;
   try {
-    res = await fetch(`${BASE}${path}`, {
+    res = await connectionFetch(`${BASE}${path}`, {
       method,
       headers: {
         ...(hasBody ? { "content-type": "application/json" } : {}),
@@ -300,21 +422,27 @@ async function request(
     try {
       parsed = JSON.parse(text);
     } catch {
-      // Non-JSON from a JSON API means an intermediary rewrote the response
-      // (e.g. a CDN error page served as 200) — a transport-grade failure,
-      // never a usable body. Empty body stays legal (204s exist).
-      const nonJson = new ApiError(
-        `Non-JSON response from ${method} ${path} (status ${res.status})`,
-        { status: res.status, body: { code: "non_json_response" } },
-      );
-      mark("api:non-json", { method, path, status: res.status });
-      reportClientEvent(
-        "non_json_response",
-        `Non-JSON ${res.status} from ${method} ${path}`,
-        { status: res.status },
-      );
-      classifyApiFailure(nonJson);
-      throw nonJson;
+      if (res.status === 429) {
+        // A throttling status remains throttling when an intermediary supplies
+        // HTML. Other non-JSON responses retain the outage integrity checks.
+        parsed = { error: "rate_limited" };
+      } else {
+        // Non-JSON from a JSON API means an intermediary rewrote the response
+        // (e.g. a CDN error page served as 200) — a transport-grade failure,
+        // never a usable body. Empty body stays legal (204s exist).
+        const nonJson = new ApiError(
+          `Non-JSON response from ${method} ${path} (status ${res.status})`,
+          { status: res.status, body: { code: "non_json_response" } },
+        );
+        mark("api:non-json", { method, path, status: res.status });
+        reportClientEvent(
+          "non_json_response",
+          `Non-JSON ${res.status} from ${method} ${path}`,
+          { status: res.status },
+        );
+        classifyApiFailure(nonJson);
+        throw nonJson;
+      }
     }
   }
 
@@ -331,11 +459,13 @@ async function request(
         throw preflightRefreshError;
       }
       // Refresh from the CURRENT stored session — `site` here may be stale
-      // (read before this request's fetch); refreshSession re-reads it.
+      // (read before this request's fetch); refreshSession re-reads it. The
+      // caller's signal is honored while waiting, as on the preflight leg:
+      // the shared refresh carries on for other callers, this request stops.
       try {
-        await refreshSession(requestSiteId);
+        await untilAborted(refreshSession(requestSiteId, token, site), signal);
       } catch (err) {
-        classifyApiFailure(err);
+        if (!signal?.aborted) classifyApiFailure(err);
         if (err instanceof ReauthRequiredError) throw err;
         // Retryable refresh failure (5xx/transport): surface as-is — the
         // stored session may be perfectly valid.
@@ -382,6 +512,7 @@ async function request(
       {
         status: res.status,
         body: parsed,
+        retryAfterMs: parseRetryAfter(res.headers?.get?.("retry-after")),
       },
     );
     // Feed the health state machine (backend-health.js): 403 → AUTH, 0 →
@@ -390,6 +521,39 @@ async function request(
     classifyApiFailure(apiError);
     throw apiError;
   }
+  // These successful writes can change evidence, guidance or the original task
+  // embedded in a duplicate result. Invalidate the whole site because a cached
+  // original may be reached through an intermediate link. Reads never invalidate.
+  // Separation notifies after clearing local status overrides in its wrapper.
+  if (
+    method === "POST" &&
+    path.endsWith("/reject") &&
+    Array.isArray(parsed?.deleted)
+  ) {
+    invalidateDuplicateIssues(
+      requestSiteId,
+      undefined,
+      parsed.deleted
+        .flatMap((target) => [target.taskId, target.originalTaskId])
+        .filter(Boolean),
+    );
+  } else if (
+    method !== "GET" &&
+    ((/^\/v1\/checks\/[^/]+\/artifacts(?:$|\/)/.test(path) &&
+      !path.endsWith("/presign")) ||
+      /^\/v1\/assessments(?::evaluate$|\/[^/]+\/conditions\/[^/]+\/answers$)/.test(
+        path,
+      ) ||
+      /^\/v1\/tasks\/[^/]+\/(?:complete|custom-action|action|updates)$/.test(
+        path,
+      ))
+  )
+    invalidateDuplicateIssues(
+      requestSiteId,
+      /^\/v1\/tasks\/[^/]+\/complete$/.test(path) && parsed?.task
+        ? [parsed.task]
+        : undefined,
+    );
   return parsed;
 }
 
@@ -421,7 +585,7 @@ export function getSiteAdmin() {
 
 /**
  * Update one editable site-information section.
- * @param {"siteDetails"|"contactPerson"} section
+ * @param {"siteDetails"|"publicContact"|"perimeter"|"siteManagerPhone"} section
  * @param {Record<string, unknown>} values
  */
 export function updateSiteAdmin(section, values) {
@@ -459,18 +623,27 @@ export function selectDeviceBinding(bindingId) {
 /**
  * Mint a Home Screen handoff grant for the authenticated device
  * (services/session-handoff.js). The secret comes back once, in this body.
+ * @param {{ grantId: string, token: string } | null} [cached] reinstall a pending grant's cookie
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ grantId: string, token: string, expiresAt: string, startUrl: string }>}
  */
-export function issueSessionHandoff() {
-  return request("POST", "/app/v1/session-handoff");
+export function issueSessionHandoff(cached = null, signal) {
+  return request("POST", "/app/v1/session-handoff", {
+    body: cached ?? {},
+    signal,
+  });
 }
 
 /**
  * Retire the authenticated device's pending handoff grant (sign-out).
+ * @param {{signal?: AbortSignal, endSession?: boolean}} [options]
  * @returns {Promise<{ retired: boolean }>}
  */
-export function retireSessionHandoff() {
-  return request("DELETE", "/app/v1/session-handoff");
+export function retireSessionHandoff({ signal, endSession = false } = {}) {
+  return request("DELETE", "/app/v1/session-handoff", {
+    signal,
+    body: { endSession },
+  });
 }
 
 /** @param {string} label @param {{accessLevel?: string, firstName?: string, lastName?: string, email?: string}} [invitation] */
@@ -514,9 +687,14 @@ export function revokeManagerDeviceBinding(bindingId) {
  * @param {{ flowType?: "perimeter" | "single-problem" }} [body]
  * @returns {Promise<{ checkId: string, status: string, startedAt?: string }>}
  */
-export function createCheck(checkId, body = {}) {
+export function createCheck(
+  checkId,
+  body = {},
+  { originSiteId = undefined } = {},
+) {
   return request("POST", "/v1/checks", {
     headers: { "idempotency-key": checkId },
+    originSiteId,
     body,
   });
 }
@@ -528,8 +706,10 @@ export function createCheck(checkId, body = {}) {
  * @param {string} checkId
  * @returns {Promise<{ checkId: string, status: string, grade: (string|null), issueCount: number, maxSeverity: number }>}
  */
-export function completeCheck(checkId) {
-  return request("POST", `/v1/checks/${encodeURIComponent(checkId)}/complete`);
+export function completeCheck(checkId, { originSiteId = undefined } = {}) {
+  return request("POST", `/v1/checks/${encodeURIComponent(checkId)}/complete`, {
+    originSiteId,
+  });
 }
 
 /**
@@ -538,9 +718,13 @@ export function completeCheck(checkId) {
  * @param {any} assessment
  * @returns {Promise<{ assessment: any, conditions: any[], tasks: any[] }>}
  */
-export function evaluateAssessment(assessment) {
+export function evaluateAssessment(
+  assessment,
+  { originSiteId = undefined } = {},
+) {
   return request("POST", "/v1/assessments:evaluate", {
     body: { ...assessment },
+    originSiteId,
   });
 }
 
@@ -575,20 +759,22 @@ export function submitConditionAnswers(assessmentId, conditionId, body) {
 /**
  * POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}
  *
- * Addressed by the artifact's own coordinates (the client holds checkId +
- * artifactId on every evidence item); the backend reads the analyzer's
- * analysisId off the stored ANALYSIS# item, so the client never supplies it.
+ * Correct generated-card text in the app's stored condition and tasks.
+ * This does not invoke the analyzer or re-evaluate guidance.
  * @param {string} checkId
  * @param {string} artifactId
  * @param {string} conditionId
- * @param {{ description: string, language?: string, caller?: { request_id?: string } }} body
- * @returns {Promise<{ analysis_id: string, condition: any, assessment: any }>}
+ * @param {{ description: string, title?:string, category?:string, ruleId?:string, revision?:number, requestId?:string, assessmentId?:string, customAction?:{text:string,resolved:boolean}, language?: string, caller?: { request_id?: string } }} body
+ * @returns {Promise<{ description: string, condition: any, task?: any, assessment?:any }>}
  */
 export function editAnalysisCondition(checkId, artifactId, conditionId, body) {
+  const query = body.assessmentId
+    ? `?assessmentId=${encodeURIComponent(body.assessmentId)}`
+    : "";
   return request(
     "POST",
-    `/v1/checks/${encodeURIComponent(checkId)}/artifacts/${encodeURIComponent(artifactId)}/conditions/${encodeURIComponent(conditionId)}`,
-    { body },
+    `/v1/checks/${encodeURIComponent(checkId)}/artifacts/${encodeURIComponent(artifactId)}/conditions/${encodeURIComponent(conditionId)}${query}`,
+    { body, timeoutMs: AMENDMENT_TIMEOUT_MS },
   );
 }
 
@@ -597,8 +783,8 @@ export function editAnalysisCondition(checkId, artifactId, conditionId, body) {
  * @param {string} checkId
  * @param {string} artifactId
  * @param {string} conditionId
- * @param {{ reason?: { key: "not_a_problem" | "other", note?: string }, taskId?: string, caller?: { request_id?: string } }} [body]
- * @returns {Promise<{ analysis_id: string, rejected_condition_id: string, rejection: any, assessment: any }>}
+ * @param {{ reason?: { key: "not_a_problem" | "other", note?: string }, taskId?: string, deletionMode?: "selected", deletionTaskIds?: (string | undefined)[], caller?: { request_id?: string } }} [body]
+ * @returns {Promise<{ analysis_id: string, rejected_condition_id: string, rejection: any, assessment: any, deleted?: any[] }>}
  */
 export function rejectAnalysisCondition(
   checkId,
@@ -609,7 +795,7 @@ export function rejectAnalysisCondition(
   return request(
     "POST",
     `/v1/checks/${encodeURIComponent(checkId)}/artifacts/${encodeURIComponent(artifactId)}/conditions/${encodeURIComponent(conditionId)}/reject`,
-    { body },
+    { body, timeoutMs: AMENDMENT_TIMEOUT_MS },
   );
 }
 
@@ -644,6 +830,13 @@ export function getCaptureGuidance({ startedAt, checkId, signal, siteId }) {
  */
 export function getCheck(checkId, options = {}) {
   return request("GET", `/v1/checks/${encodeURIComponent(checkId)}`, options);
+}
+
+/** @param {string[]} checkIds
+ * @returns {Promise<{results: Array<{checkId: string, status: number, artifacts?: any[], analyses?: any[]}>}>}
+ */
+export function getCheckEvidenceBatch(checkIds) {
+  return request("POST", "/v1/checks:evidence", { body: { checkIds } });
 }
 
 // ── Public complaints ──────────────────────────────────────────────────────
@@ -773,30 +966,52 @@ export function putMediaWithProgress(
       reject(new DOMException("Upload cancelled", "AbortError"));
       return;
     }
+    const transport = connectionTarget(uploadUrl);
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", toDevUploadUrl(uploadUrl));
     Object.entries(uploadHeaders).forEach(([name, value]) =>
       xhr.setRequestHeader(name, value),
     );
+    // No bytes moving for UPLOAD_STALL_MS counts as a lost connection.
+    let stalled = false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let stallTimer;
+    const watchStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        xhr.abort();
+      }, UPLOAD_STALL_MS);
+    };
     xhr.upload.addEventListener("progress", (event) => {
+      watchStall();
       if (event.lengthComputable)
         onProgress(Math.round((event.loaded / event.total) * 100));
     });
-    xhr.addEventListener("load", () =>
-      xhr.status >= 200 && xhr.status < 300
+    xhr.addEventListener("loadend", () => clearTimeout(stallTimer));
+    xhr.addEventListener("load", () => {
+      connectionSucceeded(transport.service);
+      return xhr.status >= 200 && xhr.status < 300
         ? resolve()
         : reject(
             new ApiError(`Media upload → ${xhr.status}`, {
               status: xhr.status,
             }),
-          ),
-    );
-    xhr.addEventListener("error", () =>
-      reject(new ApiError("Network error uploading media", { status: 0 })),
-    );
-    xhr.addEventListener("abort", () =>
-      reject(new DOMException("Upload cancelled", "AbortError")),
-    );
+          );
+    });
+    xhr.addEventListener("error", () => {
+      connectionFailed(transport.service, transport.probeUrl);
+      reject(new ApiError("Network error uploading media", { status: 0 }));
+    });
+    xhr.addEventListener("abort", () => {
+      if (stalled) connectionFailed(transport.service, transport.probeUrl);
+      return reject(
+        stalled
+          ? new ApiError("Media upload stalled", { status: 0 })
+          : new DOMException("Upload cancelled", "AbortError"),
+      );
+    });
+    watchStall();
     signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(file);
   });
@@ -808,14 +1023,18 @@ export function putMediaWithProgress(
  * POST /v1/checks/{checkId}/artifacts:presign — mint an artifactId + S3 key and
  * a presigned PUT URL. content-type is pinned into the signature.
  * @param {string} checkId
- * @param {{ contentType: string, contentLength: number }} body
+ * @param {{ contentType: string, contentLength: number, uploadRequestId?: string }} body
  * @returns {Promise<{ artifactId: string, s3Key: string, contentType: string, contentLength: number, uploadHeaders: Record<string, string>, uploadUrl: string, expiresIn: number }>}
  */
-export function presignArtifact(checkId, body) {
+export function presignArtifact(
+  checkId,
+  body,
+  { signal = undefined, originSiteId = undefined } = {},
+) {
   return request(
     "POST",
     `/v1/checks/${encodeURIComponent(checkId)}/artifacts:presign`,
-    { body },
+    { body, signal, originSiteId },
   );
 }
 
@@ -825,15 +1044,43 @@ export function presignArtifact(checkId, body) {
  * Stamps the active UI locale so the analyzer writes translated
  * labels/descriptions the device can show.
  * @param {string} checkId
- * @param {{ artifactId: string, s3Key?: string, contentType?: string, contentLength?: number, capturedAt?: string, latitude?: number, longitude?: number, text?: string, language?: string }} body
+ * @param {{ artifactId: string, s3Key?: string, contentType?: string, contentLength?: number, capturedAt?: string, latitude?: number, longitude?: number, accuracyMeters?: number, text?: string, language?: string, retryRequestId?: string, expectedGeneration?: string }} body
  * @returns {Promise<{ artifactId: string, status: string }>}
  */
-export function registerArtifact(checkId, body) {
+export function registerArtifact(
+  checkId,
+  body,
+  { originSiteId = undefined } = {},
+) {
   return request(
     "POST",
     `/v1/checks/${encodeURIComponent(checkId)}/artifacts`,
     {
       body: { language: getLocale(), ...body },
+      originSiteId,
+    },
+  );
+}
+
+/**
+ * PATCH /v1/checks/{checkId}/artifacts/{artifactId}/location
+ * @param {string} checkId
+ * @param {string} artifactId
+ * @param {{ latitude: number, longitude: number, accuracyMeters?: number }} location
+ * @returns {Promise<{ artifactId: string, artifactUpdated: boolean, tasksUpdated: number }>}
+ */
+export function updateArtifactLocation(checkId, artifactId, location) {
+  return request(
+    "PATCH",
+    `/v1/checks/${encodeURIComponent(checkId)}/artifacts/${encodeURIComponent(artifactId)}/location`,
+    {
+      body: {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        ...(Number.isFinite(location.accuracyMeters)
+          ? { accuracyMeters: location.accuracyMeters }
+          : {}),
+      },
     },
   );
 }
@@ -847,10 +1094,15 @@ export function registerArtifact(checkId, body) {
  * @param {string} artifactId
  * @returns {Promise<{ artifactId: string, status: string }>}
  */
-export function deleteArtifact(checkId, artifactId) {
+export function deleteArtifact(
+  checkId,
+  artifactId,
+  { originSiteId = undefined } = {},
+) {
   return request(
     "DELETE",
     `/v1/checks/${encodeURIComponent(checkId)}/artifacts/${encodeURIComponent(artifactId)}`,
+    { originSiteId },
   );
 }
 
@@ -863,6 +1115,7 @@ export function deleteArtifact(checkId, artifactId) {
  * @param {Blob} blob
  * @param {string} contentType
  * @param {Record<string, string>} [uploadHeaders]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
 export async function putMedia(
@@ -870,17 +1123,30 @@ export async function putMedia(
   blob,
   contentType,
   uploadHeaders = {},
+  signal = undefined,
 ) {
+  // fetch reports no upload progress, so allow time for the size instead.
+  const limitMs =
+    UPLOAD_STALL_MS + (blob.size / UPLOAD_MIN_BYTES_PER_SECOND) * 1000;
+  const timeout = withTimeout(signal, limitMs);
   /** @type {Response} */
   let res;
   try {
-    res = await fetch(toDevUploadUrl(uploadUrl), {
+    res = await connectionFetch(toDevUploadUrl(uploadUrl), {
       method: "PUT",
       headers: { "content-type": contentType, ...uploadHeaders },
       body: blob,
+      signal: timeout.signal,
     });
   } catch (err) {
-    throw new ApiError(`Network error uploading media: ${err}`, { status: 0 });
+    throw new ApiError(
+      timeout.timedOut()
+        ? `Media upload timed out after ${Math.round(limitMs)}ms`
+        : `Network error uploading media: ${err}`,
+      { status: 0 },
+    );
+  } finally {
+    timeout.clear();
   }
   if (!res.ok) {
     throw new ApiError(`Media upload → ${res.status} ${res.statusText}`, {
@@ -961,6 +1227,28 @@ export function listTasks({ status, limit } = {}) {
   return request("GET", `/v1/tasks${qs({ status, limit })}`);
 }
 
+/**
+ * @typedef {{ ok: true, items: any[], nextToken?: string } | { ok: false, error: string }} HomeSection
+ * @typedef {{ checks: HomeSection, tasks: Record<"open" | "in_progress" | "completing" | "completed", HomeSection>, loadedAt: string }} HomeResponse
+ */
+
+/**
+ * GET /v1/home — the check list and the four task worklists in one request,
+ * read side by side on the server and answered per section (`ok` on each).
+ * `sections` narrows the read: Home's cold open asks for `checks` and `open`
+ * first so the first paint never waits on the completed list, then the other
+ * three; refreshes take everything. Only requested keys come back. The
+ * per-list routes stay for the targeted refreshes after an action.
+ * @param {{ checksLimit?: number, tasksLimit?: number, sections?: readonly string[] }} [options]
+ * @returns {Promise<HomeResponse>}
+ */
+export function fetchHome({ checksLimit, tasksLimit, sections } = {}) {
+  return request(
+    "GET",
+    `/v1/home${qs({ checksLimit, tasksLimit, sections: sections?.join(",") })}`,
+  );
+}
+
 /** @param {string} taskId @param {string} [nextToken] @param {{signal?: AbortSignal}} [options] */
 export function getTaskUpdates(taskId, nextToken, { signal } = {}) {
   return request(
@@ -974,26 +1262,37 @@ export function createTaskUpdate(
   taskId,
   body,
   requestId = crypto.randomUUID(),
+  { signal = AbortSignal.timeout(30_000) } = {},
 ) {
   return request("POST", `/v1/tasks/${encodeURIComponent(taskId)}/updates`, {
     body,
     headers: { "idempotency-key": requestId },
+    signal,
   });
 }
 
-export function documentTaskUpdate(taskId, updateId, body = {}) {
+export function documentTaskUpdate(
+  taskId,
+  updateId,
+  body = {},
+  { signal = AbortSignal.timeout(30_000) } = {},
+) {
   return request(
     "POST",
     `/v1/tasks/${encodeURIComponent(taskId)}/updates/${encodeURIComponent(updateId)}/document`,
-    { body },
+    { body, signal },
   );
 }
 
-export function registerTaskUpdateMedia(taskId, body) {
+export function registerTaskUpdateMedia(
+  taskId,
+  body,
+  { signal = AbortSignal.timeout(30_000) } = {},
+) {
   return request(
     "POST",
     `/v1/tasks/${encodeURIComponent(taskId)}/update-media`,
-    { body },
+    { body, signal },
   );
 }
 
@@ -1101,20 +1400,52 @@ export async function completeTask(taskId, body = {}, options = {}) {
 const UPLOADABLE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /**
- * Parse the MIME type out of a `data:` URL (`data:image/jpeg;base64,...`).
- * Falls back to image/jpeg — the capture pipeline only produces JPEGs.
+ * Detect supported image signatures before trusting the data URL label.
+ * Reads at most 12 bytes; does not decode pixels or re-encode the image.
  * @param {string} dataUrl
  * @returns {string}
  */
 export function contentTypeFromDataUrl(dataUrl) {
+  const comma = (dataUrl || "").indexOf(",");
+  if (comma >= 0 && /;base64/i.test(dataUrl.slice(0, comma))) {
+    try {
+      const signature = atob(dataUrl.slice(comma + 1, comma + 1 + 16));
+      const detected = imageSignatureType(signature);
+      if (detected) return detected;
+    } catch {
+      // Full data URL decoding retains responsibility for malformed input.
+    }
+  }
   const m = /^data:([^;,]+)[;,]/.exec(dataUrl || "");
   const type = m ? m[1] : "image/jpeg";
   return UPLOADABLE_TYPES.has(type) ? type : "image/jpeg";
 }
 
+/** @param {string} signature */
+function imageSignatureType(signature) {
+  if (signature.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (signature.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (signature.startsWith("RIFF") && signature.slice(8, 12) === "WEBP")
+    return "image/webp";
+  return "";
+}
+
+/** Read only the signature; retain the original bytes without re-encoding.
+ * @param {Blob} blob
+ */
+export async function contentTypeFromBlob(blob) {
+  const signature = String.fromCharCode(
+    ...new Uint8Array(await blob.slice(0, 12).arrayBuffer()),
+  );
+  return (
+    imageSignatureType(signature) ||
+    (UPLOADABLE_TYPES.has(blob.type) ? blob.type : "image/jpeg")
+  );
+}
+
 /**
  * Turn a `data:` URL back into a Blob for the presigned PUT. The whole app stores
- * photos inline as JPEG data-URLs (`item.dataUrl`); this reconstitutes the bytes.
+ * photos inline as data-URLs (`item.dataUrl`); this reconstitutes the bytes.
  *
  * Decoded in-process rather than via `fetch(dataUrl)`: browsers subject `data:`
  * fetches to the `connect-src` CSP directive, which is deliberately locked to the
@@ -1127,7 +1458,10 @@ export async function dataUrlToBlob(dataUrl) {
   if (comma === -1) throw new ApiError("Malformed data URL", { status: 0 });
   const header = dataUrl.slice(0, comma);
   const data = dataUrl.slice(comma + 1);
-  const contentType = /^data:([^;,]+)/.exec(header)?.[1] || "image/jpeg";
+  const declaredType = /^data:([^;,]+)/.exec(header)?.[1] || "image/jpeg";
+  const contentType = declaredType.startsWith("image/")
+    ? contentTypeFromDataUrl(dataUrl)
+    : declaredType;
 
   if (!/;base64/i.test(header)) {
     // Non-base64 (URL-encoded) data URL — decode as UTF-8 text.
@@ -1146,7 +1480,9 @@ export async function dataUrlToBlob(dataUrl) {
  * pinned S3 key, and validated media metadata so callers can persist enough state to re-drive the analysis
  * later (a retry re-registers the SAME artifact rather than re-uploading).
  * @param {string} checkId
- * @param {{ dataUrl: string, capturedAt?: string, latitude?: number, longitude?: number, text?: string, tag?: string, onLeg?: (leg: "presign" | "put" | "register") => void }} item
+ * @param {{ dataUrl?: string, blob?: Blob, capturedAt?: string, location?: () => ({ latitude: number, longitude: number, accuracyMeters?: number } | null), text?: string, tag?: string, originSiteId?: string, checkpoint?: any, onCheckpoint?: (checkpoint: any) => Promise<void>, onLeg?: (leg: "presign" | "put" | "register") => void }} item
+ *   `location` is read just before register, so a reading that lands during
+ *   the upload still goes with the photo.
  *   `tag` is a caller-supplied label used only for perf traces (e.g. the item id).
  *   `onLeg` fires after each upload leg completes (see `LEG` below) so callers can
  *   show live progress and, on failure, know which leg broke.
@@ -1154,41 +1490,179 @@ export async function dataUrlToBlob(dataUrl) {
  */
 export async function uploadArtifact(
   checkId,
-  { dataUrl, capturedAt, latitude, longitude, text, tag, onLeg },
+  {
+    dataUrl,
+    blob: original,
+    capturedAt,
+    location,
+    text,
+    tag,
+    onLeg,
+    checkpoint,
+    onCheckpoint,
+    originSiteId,
+  },
 ) {
   const art = tag ?? "photo";
+  const telemetry = { check_id: checkId, attempt_id: photoAttemptId() };
   const done = span("upload", { art });
 
-  const contentType = contentTypeFromDataUrl(dataUrl);
-  const blob = await dataUrlToBlob(dataUrl);
+  const contentType = original
+    ? await contentTypeFromBlob(original)
+    : contentTypeFromDataUrl(dataUrl);
+  const blob = original || (await dataUrlToBlob(dataUrl));
+  telemetry.photo_bytes = blob.size;
   const endPresign = span("upload.presign", { art });
-  const { artifactId, s3Key, uploadUrl, uploadHeaders } = await presignArtifact(
-    checkId,
-    {
-      contentType,
-      contentLength: blob.size,
-    },
-  );
-  endPresign({ artifactId });
-  onLeg?.("presign");
-
-  const endPut = span("upload.put", { art, bytes: blob.size });
-  await putMedia(uploadUrl, blob, contentType, uploadHeaders);
-  endPut();
-  onLeg?.("put");
-
-  const endRegister = span("upload.register", { art, artifactId });
-  await registerArtifact(checkId, {
+  const reservation =
+    checkpoint?.artifactId &&
+    (checkpoint?.bytesUploaded || checkpoint?.putUncertain)
+      ? checkpoint
+      : await observePhotoStage("presign", telemetry, () =>
+          reserveMediaUpload(
+            `check:${checkId}:${tag ?? "photo"}`,
+            blob,
+            (uploadRequestId) =>
+              presignArtifact(
+                checkId,
+                { contentType, contentLength: blob.size, uploadRequestId },
+                { originSiteId },
+              ),
+          ),
+        );
+  const { artifactId, s3Key, uploadUrl, uploadHeaders } = reservation;
+  await onCheckpoint?.({
     artifactId,
     s3Key,
     contentType,
     contentLength: blob.size,
-    ...(capturedAt ? { capturedAt } : {}),
-    ...(Number.isFinite(latitude) && Number.isFinite(longitude)
-      ? { latitude, longitude }
-      : {}),
-    ...(text ? { text } : {}),
+    bytesUploaded: Boolean(checkpoint?.bytesUploaded),
+    putUncertain: Boolean(checkpoint?.putUncertain),
   });
+  telemetry.artifact_id = artifactId;
+  endPresign({ artifactId });
+  onLeg?.("presign");
+
+  let bytesConfirmed =
+    Boolean(checkpoint?.bytesUploaded) && !checkpoint?.putUncertain;
+  const endPut = span("upload.put", { art, bytes: blob.size });
+  if (!checkpoint?.bytesUploaded && !checkpoint?.putUncertain) {
+    // Persist before sending: losing the response or closing the app leaves the
+    // outcome uncertain, rather than permission to immediately send bytes again.
+    await onCheckpoint?.({
+      artifactId,
+      s3Key,
+      contentType,
+      contentLength: blob.size,
+      bytesUploaded: false,
+      putUncertain: true,
+    });
+    await observePhotoStage("put", telemetry, async () => {
+      try {
+        await putMedia(uploadUrl, blob, contentType, uploadHeaders);
+        bytesConfirmed = true;
+      } catch (error) {
+        if (error?.status !== 412) throw error;
+        // A lost successful PUT is verified by registration below.
+      }
+    });
+  }
+  endPut();
+  if (bytesConfirmed) onLeg?.("put");
+  await onCheckpoint?.({
+    artifactId,
+    s3Key,
+    contentType,
+    contentLength: blob.size,
+    bytesUploaded: bytesConfirmed,
+    putUncertain: !bytesConfirmed,
+  });
+
+  const endRegister = span("upload.register", { art, artifactId });
+  const { latitude, longitude, accuracyMeters } = location?.() ?? {};
+  try {
+    await observePhotoStage("register", telemetry, async () => {
+      try {
+        for (let verification = 0; ; verification++) {
+          try {
+            await registerArtifact(
+              checkId,
+              {
+                artifactId,
+                s3Key,
+                contentType,
+                contentLength: blob.size,
+                ...(capturedAt ? { capturedAt } : {}),
+                ...(Number.isFinite(latitude) && Number.isFinite(longitude)
+                  ? {
+                      latitude,
+                      longitude,
+                      ...(Number.isFinite(accuracyMeters)
+                        ? { accuracyMeters }
+                        : {}),
+                    }
+                  : {}),
+                ...(text ? { text } : {}),
+              },
+              { originSiteId },
+            );
+            break;
+          } catch (error) {
+            if (
+              !checkpoint?.putUncertain ||
+              verification >= 2 ||
+              error?.status !== 409 ||
+              error?.body?.error !== "media_upload_missing"
+            )
+              throw error;
+            // A disconnected PUT can still be finishing at storage. Bound the
+            // settling window; all other failures retain the uncertain checkpoint.
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+        }
+      } catch (error) {
+        if (
+          error?.status !== 409 ||
+          error?.body?.error !== "artifact already registered"
+        )
+          throw error;
+        // This exact replay response confirms registration; server lifecycle owns analysis.
+      }
+    });
+  } catch (error) {
+    if (
+      error?.status !== 409 ||
+      error?.body?.error !== "media_upload_missing" ||
+      !(checkpoint?.bytesUploaded || checkpoint?.putUncertain)
+    )
+      throw error;
+    // A long offline pause can outlive the stored object. Re-upload the retained
+    // bytes; presigning rotates expired reservations. This repair runs once.
+    await onCheckpoint?.({
+      ...checkpoint,
+      bytesUploaded: false,
+      putUncertain: false,
+    });
+    return uploadArtifact(checkId, {
+      dataUrl,
+      blob: original,
+      capturedAt,
+      location,
+      text,
+      tag,
+      onLeg,
+      onCheckpoint,
+      originSiteId,
+    });
+  }
+  await onCheckpoint?.({
+    artifactId,
+    s3Key,
+    contentType,
+    contentLength: blob.size,
+    bytesUploaded: true,
+    putUncertain: false,
+  });
+  if (!bytesConfirmed) onLeg?.("put");
   endRegister();
   onLeg?.("register");
 
@@ -1196,53 +1670,116 @@ export async function uploadArtifact(
   return { artifactId, s3Key, contentType, contentLength: blob.size };
 }
 
+// Task-update attachment identity is local to each selected File object.
+/** @type {WeakMap<File, string>} */
+const taskUploadAttachmentIds = new WeakMap();
+
 /**
  * Upload documentation for a task update without registering it for analysis.
  * @param {string} taskId
  * @param {string} checkId
  * @param {{ file: File, capturedAt?: string }} item
+ * @param {{ signal?: AbortSignal, onProgress?: (progress: number) => void }} [options]
  */
-export async function uploadTaskUpdatePhoto(taskId, checkId, item) {
+export async function uploadTaskUpdatePhoto(
+  taskId,
+  checkId,
+  item,
+  { signal = AbortSignal.timeout(120_000), onProgress } = {},
+) {
   const blob = item.file;
-  const contentType = blob.type || "application/octet-stream";
-  const { artifactId, s3Key, uploadUrl, uploadHeaders } = await presignArtifact(
-    checkId,
+  let attachmentId = taskUploadAttachmentIds.get(blob);
+  if (!attachmentId) {
+    attachmentId = crypto.randomUUID();
+    taskUploadAttachmentIds.set(blob, attachmentId);
+  }
+  const contentType = contentTypeFor(blob);
+  const { artifactId, s3Key, uploadUrl, uploadHeaders } =
+    await reserveMediaUpload(
+      `task:${taskId}:check:${checkId}:attachment:${attachmentId}`,
+      blob,
+      (uploadRequestId) =>
+        presignArtifact(
+          checkId,
+          {
+            contentType,
+            contentLength: blob.size,
+            uploadRequestId,
+          },
+          { signal },
+        ),
+      { contentType },
+    );
+  try {
+    if (onProgress)
+      await putMediaWithProgress(
+        uploadUrl,
+        blob,
+        { "content-type": contentType, ...uploadHeaders },
+        onProgress,
+        signal,
+      );
+    else await putMedia(uploadUrl, blob, contentType, uploadHeaders, signal);
+  } catch (error) {
+    if (error?.status !== 412) throw error;
+  }
+  await registerTaskUpdateMedia(
+    taskId,
     {
+      checkId,
+      artifactId,
+      s3Key,
       contentType,
       contentLength: blob.size,
+      ...(item.capturedAt ? { capturedAt: item.capturedAt } : {}),
     },
+    { signal },
   );
-  await putMedia(uploadUrl, blob, contentType, uploadHeaders);
-  await registerTaskUpdateMedia(taskId, {
-    checkId,
-    artifactId,
-    s3Key,
-    contentType,
-    contentLength: blob.size,
-    ...(item.capturedAt ? { capturedAt: item.capturedAt } : {}),
-  });
   return { artifactId, s3Key };
 }
 
 /**
  * Register validated text evidence without uploading media bytes.
  * @param {string} checkId
- * @param {{ text: string, capturedAt?: string, latitude?: number, longitude?: number }} item
+ * @param {{ text: string, capturedAt?: string, latitude?: number, longitude?: number, accuracyMeters?: number, artifactId?: string, originSiteId?: string }} item
  * @returns {Promise<string>}
  */
 export async function registerTextArtifact(
   checkId,
-  { text, capturedAt, latitude, longitude },
-) {
-  const artifactId = crypto.randomUUID();
-  await registerArtifact(checkId, {
-    artifactId,
-    ...(capturedAt ? { capturedAt } : {}),
-    ...(Number.isFinite(latitude) && Number.isFinite(longitude)
-      ? { latitude, longitude }
-      : {}),
+  {
     text,
-  });
+    capturedAt,
+    latitude,
+    longitude,
+    accuracyMeters,
+    artifactId = crypto.randomUUID(),
+    originSiteId,
+  },
+) {
+  try {
+    await registerArtifact(
+      checkId,
+      {
+        artifactId,
+        ...(capturedAt ? { capturedAt } : {}),
+        ...(Number.isFinite(latitude) && Number.isFinite(longitude)
+          ? {
+              latitude,
+              longitude,
+              ...(Number.isFinite(accuracyMeters) ? { accuracyMeters } : {}),
+            }
+          : {}),
+        text,
+      },
+      { originSiteId },
+    );
+  } catch (error) {
+    if (
+      error?.status !== 409 ||
+      error?.body?.error !== "artifact already registered"
+    )
+      throw error;
+  }
   return artifactId;
 }
 
@@ -1275,12 +1812,17 @@ export const LEG = { PRESIGN: "presign", PUT: "put", REGISTER: "register" };
  * @param {string} checkId
  * When `expected` is omitted, the first read is a best-effort fallback for older
  * pending sessions that do not have a persisted upload count.
- * @param {{ expected?: number, timeoutMs?: number, intervalMs?: number }} opts
+ * @param {{ expected?: number, timeoutMs?: number, intervalMs?: number, originSiteId?: string }} opts
  * @returns {Promise<{ check: any, artifacts: any[], analyses: any[] }>}
  */
 export async function waitForAnalyses(
   checkId,
-  { expected, timeoutMs = 180000, intervalMs = 2000 } = {},
+  {
+    expected,
+    timeoutMs = 180000,
+    intervalMs = 2000,
+    originSiteId = undefined,
+  } = {},
 ) {
   const deadline = Date.now() + timeoutMs;
   mark("wait:start", {
@@ -1329,7 +1871,7 @@ export async function waitForAnalyses(
       }
       return undefined;
     },
-    { intervalMs },
+    { intervalMs, originSiteId },
   );
 }
 
@@ -1350,6 +1892,10 @@ export async function separateDuplicate(taskId, expected) {
     `/v1/tasks/${encodeURIComponent(taskId)}/duplicate:separate`,
     { body: expected },
   );
+  clearTaskStatusOverrides(
+    taskId,
+    result.task?.taskId || result.taskId || taskId,
+  );
   invalidateDuplicateIssues();
   return result;
 }
@@ -1364,14 +1910,36 @@ export function getTaskDetails(taskId, { signal } = {}) {
   });
 }
 
-/** @param {string} taskId @param {string} ruleId */
-export function updateTaskAction(taskId, ruleId) {
+/** Read deletion scope without resolving action-editing catalogs.
+ * @param {string} taskId
+ * @param {boolean} [selected]
+ */
+export function getTaskDeletionScope(taskId, selected = false) {
+  return request(
+    "GET",
+    `/v1/tasks/${encodeURIComponent(taskId)}/details?view=${selected ? "selected" : "deletion"}`,
+  );
+}
+
+/** @param {string} taskId
+ * @param {string} [ruleId] Omit for a description-only correction.
+ * @param {string} [description]
+ * @param {string} [requestId] Stable across a retry of the same draft.
+ * @param {{title?:string, category?:string}} [fields]
+ */
+export function updateTaskAction(
+  taskId,
+  ruleId,
+  description,
+  requestId,
+  fields = {},
+) {
   return request("PATCH", `/v1/tasks/${encodeURIComponent(taskId)}/action`, {
-    body: { ruleId },
+    body: { ...fields, ruleId, description, requestId },
   });
 }
 
-/** @param {string} taskId @param {{text:string,resolved:boolean}} body */
+/** @param {string} taskId @param {{text:string,resolved:boolean,description?:string,requestId?:string,title?:string,category?:string}} body */
 export function recordCustomTaskAction(taskId, body) {
   return request(
     "POST",
@@ -1389,6 +1957,9 @@ export function listCareWork(nextToken = "") {
 }
 export function getCareWork(workId) {
   return request("GET", `/v1/care-work/${encodeURIComponent(workId)}`);
+}
+export function deleteCareWork(workId) {
+  return request("DELETE", `/v1/care-work/${encodeURIComponent(workId)}`);
 }
 export function createCareWork(body, options = {}) {
   return request("POST", "/v1/care-work", {
@@ -1416,4 +1987,21 @@ export function getCarePhoto(workId, photoId) {
  */
 export function askSupport({ question, locale, signal }) {
   return request("POST", "/v1/support", { body: { question, locale }, signal });
+}
+
+/** @param {string | null} [nextToken] */
+export function listPendingGuidance(nextToken = null) {
+  const query = nextToken ? `?nextToken=${encodeURIComponent(nextToken)}` : "";
+  return request("GET", `/v1/guidance/pending${query}`);
+}
+
+/** @param {Record<string,any>} problem */
+export function getConditionDetails(problem) {
+  const query = problem.assessmentId
+    ? `?assessmentId=${encodeURIComponent(problem.assessmentId)}`
+    : "";
+  return request(
+    "GET",
+    `/v1/checks/${encodeURIComponent(problem.checkId)}/artifacts/${encodeURIComponent(problem.artifactId)}/conditions/${encodeURIComponent(problem.conditionId)}${query}`,
+  );
 }

@@ -159,10 +159,20 @@ data "aws_iam_policy_document" "api" {
       "cognito-idp:AdminResetUserPassword",
       "cognito-idp:AdminUpdateUserAttributes",
       "cognito-idp:AdminDeleteUserAttributes",
+      "cognito-idp:AdminUserGlobalSignOut",
       "cognito-idp:ListUsersInGroup",
       "cognito-idp:ListUsers",
     ]
     resources = [aws_cognito_user_pool.users.arn]
+  }
+
+  # HeadObject returns 404 for missing uploads only with ListBucket permission.
+  # Scope to the upload bucket; no access to other buckets is granted.
+  statement {
+    sid       = "IdentifyMissingUploads"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.uploads.arn]
   }
 
   statement {
@@ -223,6 +233,13 @@ data "aws_iam_policy_document" "api" {
   }
 
   statement {
+    sid       = "ReadMediaSigningSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.media_signing_key.arn]
+  }
+
+  statement {
     sid       = "ReadAnalyzerSecret"
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
@@ -234,6 +251,20 @@ data "aws_iam_policy_document" "api" {
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.sf311_basic_auth.arn]
+  }
+
+  statement {
+    sid       = "ReadSupportOriginSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.support_origin.arn]
+  }
+
+  statement {
+    sid       = "DecryptSupportOriginSecret"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.support_origin.arn]
   }
 
   statement {
@@ -319,8 +350,9 @@ resource "aws_iam_role_policy" "intake" {
 }
 
 # ---- authorizer Lambda role ---------------------------------------------------
-# Read-only by design: verify token + one DEVICE# GetItem + read the signing
-# key. No write, no S3, no SQS.
+# Read-only by design: verify token + device/site/membership reads + read the
+# signing key. Legacy provider memberships also need a provider-scoped Query.
+# No write, no S3, no SQS.
 
 resource "aws_iam_role" "authorizer" {
   name               = "${local.name_prefix}-authorizer"
@@ -334,6 +366,25 @@ data "aws_iam_policy_document" "authorizer" {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem"]
     resources = [aws_dynamodb_table.app.arn]
+  }
+
+  statement {
+    sid       = "QueryLegacyProviderMemberships"
+    effect    = "Allow"
+    actions   = ["dynamodb:Query"]
+    resources = [aws_dynamodb_table.app.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["PROVIDER#*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
   }
 
   statement {
@@ -381,12 +432,6 @@ resource "aws_iam_role" "worker" {
 }
 
 data "aws_iam_policy_document" "worker" {
-  statement {
-    sid       = "FindExpiredComplianceTerms"
-    effect    = "Allow"
-    actions   = ["dynamodb:Scan"]
-    resources = [aws_dynamodb_table.app.arn]
-  }
   dynamic "statement" {
     for_each = var.enable_city_smtp_relay ? [] : [1]
     content {
@@ -487,7 +532,7 @@ data "aws_iam_policy_document" "worker" {
       "sqs:DeleteMessage",
       "sqs:GetQueueAttributes",
     ]
-    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.analysis.arn]
+    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.analysis.arn, aws_sqs_queue.analysis_dlq.arn]
   }
 
   statement {
@@ -501,7 +546,7 @@ data "aws_iam_policy_document" "worker" {
     sid       = "EnqueueRevocationReconciliation"
     effect    = "Allow"
     actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.submissions.arn]
+    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.sf311.arn]
   }
 
   statement {

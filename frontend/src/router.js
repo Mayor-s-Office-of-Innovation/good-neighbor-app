@@ -337,6 +337,8 @@ if (typeof document !== "undefined") {
     if (!href || !href.startsWith("/") || href.startsWith("//")) return;
     if (a.target && a.target !== "_self") return;
     if (a.hasAttribute("download")) return;
+    // Recovery links must restart bootstrap and read the saved session.
+    if (a.hasAttribute("data-reload")) return;
     e.preventDefault();
     navigate(href);
   });
@@ -348,6 +350,34 @@ if (typeof document !== "undefined") {
  * is a level below its parent path and carries a back arrow to it.
  */
 const ROOT_LEVEL_ROUTES = new Set(["/today", "/check", "/problem"]);
+const SHEET_ROUTES = new Set([
+  "/care-work",
+  "/complaints",
+  "/site-admin",
+  "/reports",
+  "/help",
+]);
+/* Sheets that present as a fixed bottom-sheet frame (the frame is painted by
+   #view and stays stationary; the screen inside carries
+   view-transition-name: sheet-content). Navigation WITHIN one of these
+   returns "sheet-push"/"sheet-pop" so base.css animates only the content
+   layer. The other sheets keep whole-root push/pop. */
+/** The sheet root a route belongs to, or "" when it is not inside one.
+ * @param {string} path */
+function framedSheetOf(path) {
+  return /^\/(care-work|complaints)(?:\/|$)/.exec(path)?.[1] ?? "";
+}
+
+/* One-shot override for the next swap's transition, for UI that knows more
+   than the route shapes do: the settings menu pushes its destinations in
+   from the right, and their Back buttons pop back out, regardless of the
+   sheet rise/dismiss the routes alone would produce. Consumed by the next
+   routeTransitionDirection call. */
+let forcedDirection = "";
+/** @param {"push" | "pop" | "fade" | "rise" | "dismiss"} direction */
+export function forceNextRouteTransition(direction) {
+  forcedDirection = direction;
+}
 
 /** @param {string} route */
 function routeLevel(route) {
@@ -357,18 +387,30 @@ function routeLevel(route) {
 }
 
 /**
- * Which way a route swap moves: a screen with a back arrow slides in from
- * the right over its parent ("push") and slides back out on the way up
- * ("pop"); screens at the same level, and the X-closed capture flows, cross-
- * fade. The level is the path depth, with the home hub and the capture
- * flows pinned to the root level so /today → /reports pushes.
+ * Top-level sheets rise and dismiss vertically. Their descendants push/pop
+ * horizontally; sibling routes and capture roots cross-fade.
  * @param {string | null} from the route on screen, null on first paint
  * @param {string} to
- * @returns {"push" | "pop" | "fade"}
+ * @returns {"push" | "pop" | "fade" | "rise" | "dismiss" | "sheet-push" | "sheet-pop"}
  */
 export function routeTransitionDirection(from, to) {
+  if (forcedDirection) {
+    const direction = forcedDirection;
+    forcedDirection = "";
+    return direction;
+  }
   if (from == null) return "fade";
+  const source = from.split("?")[0].replace(/\/+$/, "");
+  const target = to.split("?")[0].replace(/\/+$/, "");
+  if (source === target) return "fade";
+  if (SHEET_ROUTES.has(target) && !source.startsWith(`${target}/`))
+    return "rise";
+  if (SHEET_ROUTES.has(source) && !target.startsWith(`${source}/`))
+    return "dismiss";
   const delta = routeLevel(to) - routeLevel(from);
+  const framedSheet = framedSheetOf(source);
+  if (framedSheet && framedSheet === framedSheetOf(target))
+    return delta > 0 ? "sheet-push" : delta < 0 ? "sheet-pop" : "fade";
   return delta > 0 ? "push" : delta < 0 ? "pop" : "fade";
 }
 

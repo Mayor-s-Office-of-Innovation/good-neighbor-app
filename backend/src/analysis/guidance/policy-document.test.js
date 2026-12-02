@@ -285,7 +285,7 @@ describe("policy migration", () => {
     expect(POLICY_CATEGORY_SOURCE).toEqual(
       readPolicyCsv(
         readFileSync(
-          new URL("./sources/GNP-categories-v2.csv", import.meta.url),
+          new URL("./sources/GNP-categories-v3.csv", import.meta.url),
           "utf8",
         ),
       ).slice(1),

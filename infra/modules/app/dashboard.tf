@@ -36,6 +36,10 @@ locals {
       aws_cloudwatch_metric_alarm.dynamodb_throttles.arn,
       aws_cloudwatch_metric_alarm.server_error_rate.arn,
       aws_cloudwatch_metric_alarm.sf311_action_failed.arn,
+      aws_cloudwatch_metric_alarm.sf311_connection_failed.arn,
+      aws_cloudwatch_metric_alarm.sf311_reconciliation_blocked.arn,
+      aws_cloudwatch_metric_alarm.sf311_dlq_not_empty.arn,
+      aws_cloudwatch_metric_alarm.sf311_queue_backlog.arn,
       aws_cloudwatch_metric_alarm.media_rejected.arn,
       aws_cloudwatch_metric_alarm.media_quota_exceeded.arn,
       aws_cloudwatch_metric_alarm.client_error_forward_failed.arn,
@@ -49,6 +53,9 @@ locals {
       aws_cloudwatch_metric_alarm.manager_security_notification_failed.arn,
       aws_cloudwatch_metric_alarm.revocation_operation_partial.arn,
       aws_cloudwatch_metric_alarm.analytics_export_stalled.arn,
+      aws_cloudwatch_metric_alarm.insights_projection_stalled.arn,
+      aws_cloudwatch_metric_alarm.insights_jobs_dlq_not_empty.arn,
+      aws_cloudwatch_metric_alarm.insights_jobs_queue_backlog.arn,
     ],
     [for a in aws_cloudwatch_metric_alarm.lambda_errors : a.arn],
     [for a in aws_cloudwatch_metric_alarm.lambda_throttles : a.arn],
@@ -257,6 +264,8 @@ locals {
           ["AWS/Lambda", "Throttles", "FunctionName", aws_lambda_function.authorizer.function_name, { label = "authorizer throttles", color = "#c5b0d5" }],
           ["AWS/Lambda", "Errors", "FunctionName", aws_lambda_function.intake.function_name, { label = "intake errors", color = "#8c564b" }],
           ["AWS/Lambda", "Throttles", "FunctionName", aws_lambda_function.intake.function_name, { label = "intake throttles", color = "#c49c94" }],
+          ["AWS/Lambda", "Errors", "FunctionName", aws_lambda_function.client_events_consumer.function_name, { label = "client-events consumer errors", color = "#e377c2" }],
+          ["AWS/Lambda", "Throttles", "FunctionName", aws_lambda_function.client_events_consumer.function_name, { label = "client-events consumer throttles", color = "#f7b6d2" }],
         ]
         yAxis = { left = { min = 0, showUnits = false } }
       })
@@ -281,12 +290,15 @@ locals {
     {
       type = "metric", x = 8, y = 30, width = 8, height = 6
       properties = merge(local.five_min, {
-        title   = "Code-reported faults (metric filters)"
+        title   = "Code-reported fault events (not unique jobs)"
         stacked = false
         metrics = [
           [local.error_namespace, "ServerError", { label = "server errors", color = "#d62728" }],
-          [local.error_namespace, "Sf311ActionFailed", { label = "311 action failed" }],
+          [local.metrics_namespace, "Sf311ActionFailed", { label = "311 terminal action failure events" }],
+          [local.metrics_namespace, "Sf311ReconciliationBlocked", { label = "311 blocked reconciliation events" }],
+          [local.metrics_namespace, "Sf311ConnectionFailed", { label = "311 connection failure attempts" }],
           [local.security_namespace, "MediaRejected", { label = "media rejected" }],
+          [local.security_namespace, "ImageRejected", { label = "images rejected (all upload paths)" }],
           [local.security_namespace, "MediaQuotaExceeded", { label = "media quota exceeded" }],
           [local.error_namespace, "ClientErrorForwardFailed", { label = "client-error forward failed" }],
           [local.error_namespace, "ClientEventForwardFailed", { label = "client-event forward failed" }],

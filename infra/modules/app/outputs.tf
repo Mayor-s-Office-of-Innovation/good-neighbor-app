@@ -28,6 +28,16 @@ output "submission_queue_url" {
   value       = aws_sqs_queue.submissions.url
 }
 
+output "sf311_queue_url" {
+  description = "Dedicated queue for 311 filing and closure jobs."
+  value       = aws_sqs_queue.sf311.url
+}
+
+output "sf311_dlq_url" {
+  description = "311 jobs that exhausted queue retries."
+  value       = aws_sqs_queue.sf311_dlq.url
+}
+
 output "dynamodb_table_name" {
   description = "Single-table DynamoDB store name (DYNAMO_TABLE)."
   value       = aws_dynamodb_table.app.name
@@ -41,11 +51,6 @@ output "dynamodb_table_stream_arn" {
 output "cognito_user_pool_id" {
   description = "Cognito user pool id."
   value       = aws_cognito_user_pool.users.id
-}
-
-output "cognito_client_id" {
-  description = "Cognito app client id."
-  value       = aws_cognito_user_pool_client.web.id
 }
 
 output "admin_cognito_client_id" {
@@ -111,4 +116,19 @@ output "mail_manager_ingress_username" {
 output "duplicate_analyzer_key_secret_arn" {
   description = "Container for the separate comparison key, provisioned out-of-band."
   value       = aws_secretsmanager_secret.duplicate_analyzer_key.arn
+}
+
+output "cloudwatch_omni_sign_in_url" {
+  description = "CloudWatch Omni domain sign-in URL; null until enable_cloudwatch_omni is set."
+  value       = var.enable_cloudwatch_omni ? aws_cloudformation_stack.omni[0].outputs["DomainEndpointUrl"] : null
+}
+
+output "cloudwatch_omni_space_id" {
+  description = "CloudWatch Omni space id for this environment; null until enable_cloudwatch_omni is set."
+  value       = var.enable_cloudwatch_omni ? aws_cloudformation_stack.omni[0].outputs["SpaceId"] : null
+}
+
+output "terraform_plan_role_arn" {
+  description = "Read-only role for the plan-only workflow; null where it isn't enabled. Goes in the dev-plan GitHub Environment as AWS_PLAN_ROLE_ARN."
+  value       = local.plan_role_enabled ? aws_iam_role.plan[0].arn : null
 }

@@ -29,7 +29,6 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
  * @property {{ code: string, payload: Record<string, unknown> }[]} appActions
  * @property {string | null} category311
  * @property {string} guidance
- * @property {string[]} cannotDoReasons
  * @property {string} source
  */
 
@@ -151,11 +150,20 @@ export function questionKeyForPrompt(prompt) {
 
 /**
  * @param {string} prompt
+ * @param {{ all: RulePredicateClause[] }} [predicate]
  * @returns {RuleQuestion[]}
  */
-export function questionsForPrompt(prompt) {
+export function questionsForPrompt(prompt, predicate = { all: [] }) {
   const cleaned = cleanCell(prompt);
-  const key = questionKeyForPrompt(cleaned);
+  let key = questionKeyForPrompt(cleaned);
+  // The corrected rubric names the positive answer explicitly. Older catalogs
+  // must retain refusal_leave so saved assessments keep their original answers.
+  if (
+    key === "refusal_leave" &&
+    predicate.all.some((clause) => clause.fact === "likely_to_leave")
+  ) {
+    key = "likely_to_leave";
+  }
   return key
     ? [{ key, prompt: cleaned, type: "boolean", options: BOOLEAN_OPTIONS }]
     : [];
@@ -370,13 +378,6 @@ export function buildCatalog({ policyVersion, metadata, rows, aliases }) {
             : isResponsibleAgencyRulebaseShape
               ? row[13]
               : row[12];
-      const cannotDoReasons = isAgencyAwareRulebaseShape
-        ? row[18]
-        : isTimeValidityRulebaseShape
-          ? row[17]
-          : isResponsibleAgencyRulebaseShape
-            ? row[isResponseTimeRulebaseShape ? 15 : 14]
-            : row[13];
       const source = isAgencyAwareRulebaseShape
         ? row[19]
         : isTimeValidityRulebaseShape
@@ -391,6 +392,7 @@ export function buildCatalog({ policyVersion, metadata, rows, aliases }) {
         responseHours === undefined
           ? undefined
           : Number(cleanCell(responseHours));
+      const predicate = parsePredicate(userResponse);
 
       return {
         policyVersion,
@@ -405,8 +407,8 @@ export function buildCatalog({ policyVersion, metadata, rows, aliases }) {
         validTimeRange,
         canBeInProgress,
         primaryInProgressAgency,
-        requiredQuestions: questionsForPrompt(askUser),
-        predicate: parsePredicate(userResponse),
+        requiredQuestions: questionsForPrompt(askUser, predicate),
+        predicate,
         outcome: {
           kind: normalizeOutcomeKind(thenKind),
           ...(phoneNumber ? { phoneNumber } : {}),
@@ -418,7 +420,6 @@ export function buildCatalog({ policyVersion, metadata, rows, aliases }) {
           }),
           category311: cleanCell(serviceCodeOrAction) || null,
           guidance: cleanCell(guidance),
-          cannotDoReasons: splitLines(cannotDoReasons),
           source: cleanCell(source),
         },
       };

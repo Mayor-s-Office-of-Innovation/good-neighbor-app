@@ -95,21 +95,13 @@ describe("reportsShell", () => {
     expect(markup).toContain("<site-switcher></site-switcher>");
     expect(markup).toContain("data-screen-focus");
     expect(markup).toContain("<p>x</p>");
-    // A way back to the rest of the app, and the same gear menu as home.
-    expect(markup).toContain('href="/today"');
-    expect(markup).toContain(escapeHtml(t("reports.backHome")));
-    expect(markup).toContain('id="home-settings"');
-    expect(markup).toContain('id="language-dialog"');
-    expect(markup).toContain('id="logout-dialog"');
-    expect(markup).not.toContain('role="menu"');
-    expect(
-      reportsShell({
-        heading: "Reports",
-        body: "",
-        tab: "checks",
-        settingsMenuOpen: true,
-      }),
-    ).toContain('id="settings-logout"');
+    expect(markup).toContain('id="reports-back"');
+    expect(markup).toContain(escapeHtml(t("common.back")));
+    expect(markup).not.toContain('name="xmark"');
+    expect(markup).toContain('name="chevron-left"');
+    expect(markup).not.toContain('id="home-settings"');
+    expect(markup).not.toContain('id="language-dialog"');
+    expect(markup).not.toContain('id="logout-dialog"');
   });
 
   it("renders the Checks and Issues tabs, and no row for a single tab", () => {
@@ -696,12 +688,12 @@ describe("a site without a configured cadence", () => {
   it("still shows its checks instead of an empty report", () => {
     const markup = checksTab({ report, filters: "", shown: 10 });
     expect(markup).toContain(
-      escapeHtml(t("reports.checks.recorded", { count: 4 })),
+      escapeHtml(t("reports.checks.recorded", { count: 3 })),
     );
     expect(markup).not.toContain(escapeHtml(t("reports.checks.noRequirement")));
     expect(markup).toContain('data-day="2026-09-29"');
     expect(markup).toContain('data-day="2026-09-27"');
-    expect(markup).toContain('data-day="2026-09-26"');
+    expect(markup).not.toContain('data-day="2026-09-26"');
     expect(markup).not.toContain('data-day="2026-09-28"');
     expect(markup).not.toContain("reports-pill");
     const quarter = checksTab({
@@ -716,7 +708,8 @@ describe("a site without a configured cadence", () => {
       filters: "",
       shown: 10,
     });
-    expect(quarter).toContain("reports-chart__bar--complete");
+    expect(quarter).not.toContain("reports-chart__bar--complete");
+    expect(quarter).toContain("reports-chart__bar--current");
     expect(quarter).toContain('class="reports-legend"');
     expect(quarter).toContain(t("reports.checks.legend.recorded"));
     expect(quarter).toContain(t("reports.checks.legend.current"));
@@ -957,7 +950,7 @@ describe("overview issue cards and count scales", () => {
       "2026-10-04",
     );
     expect(markup).toContain(t("reports.axis.checks"));
-    expect(markup).toContain('height="30.00"');
+    expect(markup).toContain('height="18.00"');
     expect(markup).toContain('height="60.00"');
     expect(markup).toContain("reports-chart__bar--current");
     expect(markup.match(/<rect/g)).toHaveLength(2);

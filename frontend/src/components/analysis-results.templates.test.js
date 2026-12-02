@@ -1,5 +1,5 @@
 import { setDuplicateUiSite } from "../services/feature-flags.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { t, setLocale } from "../i18n/i18n.js";
 import { formatNumericDate, formatTime, formatWeekday } from "../i18n/dates.js";
@@ -293,7 +293,9 @@ describe("analysis result summaries", () => {
     expect(cards[0]).toContain(
       t("card.meta.newWithReference", { reference: "GUB-STJ-001" }),
     );
-    expect(cards[0]).not.toContain("long-assessment-id");
+    expect(cards[0].replace(/data-assessment-id="[^"]*"/g, "")).not.toContain(
+      "long-assessment-id",
+    );
   });
 
   it("falls back to assessment ids for legacy task cards without display ids", () => {
@@ -363,9 +365,11 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain(t("card.title.moreDetails"));
+    expect(cards[0]).toContain("Blocking access");
     expect(cards[0]).toContain(`>${t("card.meta.new")}</span>`);
-    expect(cards[0]).not.toContain("long-assessment-id");
+    expect(cards[0].replace(/data-assessment-id="[^"]*"/g, "")).not.toContain(
+      "long-assessment-id",
+    );
   });
 
   it("renders task cards alongside unpaired condition questions", () => {
@@ -414,7 +418,7 @@ describe("analysis result summaries", () => {
 
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain("Litter");
-    expect(cards[1]).toContain(t("card.title.moreDetails"));
+    expect(cards[1]).toContain("Dangerous animals");
     expect(cards[1]).toContain(
       "Is this animal owned by a site client or resident?",
     );
@@ -467,7 +471,7 @@ describe("analysis result summaries", () => {
     );
   });
 
-  it("renders a clarifying question instead of a generic condition title", () => {
+  it("renders a clarifying question with its issue-specific condition title", () => {
     const cards = analysisCards(
       {
         id: "item_1",
@@ -498,12 +502,11 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain(t("card.title.moreDetails"));
+    expect(cards[0]).toContain("Dangerous animals");
     expect(cards[0]).toContain("Dogs are off-leash near traffic.");
     expect(cards[0]).toContain(
       "Is this animal owned by a site client or resident?",
     );
-    expect(cards[0]).not.toContain("Dangerous animals");
     expect(cards[0]).toContain('data-analysis-action="answer"');
     expect(cards[0]).toContain('data-answer-key="affiliated"');
     expect(cards[0]).not.toContain(t("card.title.fallback"));
@@ -639,7 +642,7 @@ describe("pending progress cards", () => {
       "check_1",
     )[0];
 
-    expect(card).toContain(escapeHtml(t("card.pending.title")));
+    expect(card).toContain(escapeHtml(t("card.recovery.uploading")));
     expect(card).toContain("15th St");
     expect(card).toContain("analysis-card__skeleton--route");
     expect(card).toContain("analysis-card__skeleton--button");
@@ -695,6 +698,7 @@ describe("failed cards", () => {
         upload: { status: "uploaded", artifactId: "artifact_1" },
         analysis: {
           status: "failed",
+          recovery: { state: "manual", attempts: 3 },
           artifactId: "artifact_1",
           error: "Analysis is taking longer than expected.",
           failure: {
@@ -730,6 +734,7 @@ describe("failed cards", () => {
         upload: { status: "failed" },
         analysis: {
           status: "failed",
+          recovery: { state: "manual", attempts: 3 },
           error: "Could not analyze this item.",
           failure: {
             leg: "upload",
@@ -744,7 +749,7 @@ describe("failed cards", () => {
 
     expect(card).toContain(escapeHtml(t("card.failed.uploadTitle")));
     expect(card).toContain(escapeHtml(t("card.failed.reason.upload")));
-    expect(card).toContain('data-analysis-action="remove-item"');
+    expect(card).toContain('data-analysis-action="delete-failed-item"');
     // The "Waited …" sentence minus its duration: must be absent under a second.
     const [waitedPrefix] = t("card.failed.waited", { duration: "\0" }).split(
       "\0",
@@ -752,7 +757,7 @@ describe("failed cards", () => {
     expect(card).not.toContain(escapeHtml(waitedPrefix.trim()));
   });
 
-  it("keeps an analyzer-side failure retryable without the remove affordance", () => {
+  it("keeps an analyzer-side failure retryable with the same delete affordance", () => {
     const card = analysisCards(
       item({
         id: "item_1",
@@ -760,6 +765,7 @@ describe("failed cards", () => {
         placeName: "15th St",
         analysis: {
           status: "failed",
+          recovery: { state: "manual", attempts: 3 },
           artifactId: "artifact_1",
           failure: {
             leg: "analyze",
@@ -782,7 +788,7 @@ describe("failed cards", () => {
       ),
     );
     expect(card).toContain('data-analysis-action="retry"');
-    expect(card).not.toContain('data-analysis-action="remove-item"');
+    expect(card).toContain('data-analysis-action="delete-failed-item"');
   });
 });
 
@@ -1195,7 +1201,7 @@ describe("card redesign", () => {
   };
   it("shows the new rubric label on an existing to-do card with one edit target and an X", () => {
     const card = taskAnalysisCard({
-      task,
+      task: { ...task, status: "open", completedAt: undefined },
       action: { kind: "done", label: "We picked this up" },
       statusLabel: "",
     });
@@ -1362,3 +1368,316 @@ it.each(["in_progress", "open", "completed"])(
       );
   },
 );
+
+describe("waiting for connection", () => {
+  it("shows a saved-offline card instead of a failure or progress", () => {
+    const [markup] = analysisCards(
+      {
+        id: "item_offline",
+        kind: "text",
+        text: "Litter by the gate",
+        placeName: "15th St",
+        analysis: { status: "waiting" },
+      },
+      "check_1",
+    );
+    expect(markup).toContain("analysis-card--waiting");
+    expect(markup).toContain(escapeHtml(t("card.waiting.title")));
+    expect(markup).toContain(escapeHtml(t("notice.keepOpen")));
+    expect(markup).not.toContain("analysis-card--failed");
+    expect(markup).not.toContain("analysis-card--pending");
+  });
+
+  it("shows the photo saved on the device, not a placeholder", () => {
+    const [markup] = analysisCards(
+      {
+        id: "item_offline_photo",
+        kind: "photo",
+        dataUrl: "data:image/jpeg;base64,AAAA",
+        analysis: { status: "waiting" },
+      },
+      "check_1",
+    );
+    expect(markup).toContain("analysis-card--waiting");
+    expect(markup).toContain("data:image/jpeg;base64,AAAA");
+    expect(markup).not.toContain("analysis-card__media--placeholder");
+  });
+});
+
+it("only claims saved on phone after a confirmed local write, including repeated online failures", () => {
+  const photo = {
+    id: "local",
+    kind: "photo",
+    dataUrl: "data:image/jpeg;base64,AAAA",
+  };
+  const [unconfirmed] = analysisCards(
+    item({ ...photo, analysis: { status: "waiting" } }),
+    "check",
+  );
+  expect(unconfirmed).not.toContain(escapeHtml(t("notice.savedOnPhone")));
+  const [saved] = analysisCards(
+    item({
+      ...photo,
+      analysis: {
+        status: "failed",
+        localSaveConfirmed: true,
+        retryCount: 3,
+        recovery: { state: "manual", attempts: 3 },
+        failure: { leg: "analyze" },
+      },
+    }),
+    "check",
+  );
+  expect(saved).not.toContain(escapeHtml(t("notice.savedOnPhone")));
+  expect(saved).toContain(escapeHtml(t("card.failed.analysisTitle")));
+  expect(saved).not.toContain(escapeHtml(t("notice.savedHelp")));
+  expect(saved).toContain('data-analysis-action="retry"');
+});
+it.each([false, true])(
+  "shows Add proof for either completion path and removes it after saving (%s)",
+  (canBeInProgress) => {
+    const task = {
+      taskId: "proof",
+      status: "completed",
+      canBeInProgress,
+      completionMethod: canBeInProgress ? "site_team_resolved" : "manual",
+    };
+    const render = (task) =>
+      taskAnalysisCard({ task, action: null, statusLabel: "", history: true });
+    expect(render(task)).toContain('data-action="add-proof"');
+    expect(render(task)).toContain(t("taskUpdate.addProof"));
+    expect(render({ ...task, proofAddedAt: "2026-10-28" })).not.toContain(
+      'data-action="add-proof"',
+    );
+    expect(
+      render({ ...task, status: "open", createdAt: "2020-01-01" }),
+    ).not.toContain('data-action="add-proof"');
+  },
+);
+
+it("identifies an unreadable photo, shows its evidence and allows deletion", () => {
+  const markup = analysisCards(
+    item({
+      id: "failed-photo",
+      kind: "photo",
+      dataUrl: "data:image/png;base64,AA",
+      analysis: {
+        status: "failed",
+        failure: { leg: "analyze", uploaded: true, code: "undecodable_input" },
+        recovery: { state: "blocked" },
+      },
+    }),
+    "check",
+  ).join("");
+  expect(markup).toContain(escapeHtml(t("card.failed.unreadableTitle")));
+  expect(markup).toContain(escapeHtml(t("card.failed.unreadableBody")));
+  expect(markup).toContain("artifact-photo");
+  expect(markup).toContain('data-analysis-action="delete-failed-item"');
+  expect(markup).not.toContain('data-analysis-action="retry"');
+});
+
+it("uses the existing saved design for persisted recovery while offline", () => {
+  vi.stubGlobal("navigator", { onLine: false });
+  const [markup] = analysisCards(
+    item({
+      id: "saved",
+      kind: "photo",
+      dataUrl: "data:image/png;base64,AA",
+      analysis: {
+        status: "waiting",
+        localSaveConfirmed: true,
+        recovery: { state: "waiting", stage: "upload" },
+      },
+    }),
+    "check",
+  );
+  expect(markup).toContain("data:image/svg+xml,");
+  expect(markup).not.toContain("/images/error-states/saved-photo.svg");
+  expect(markup).toContain(escapeHtml(t("notice.savedOnPhone")));
+  expect(markup).not.toContain('data-analysis-action="retry"');
+  vi.unstubAllGlobals();
+});
+
+it("shows a clarification warning and the friendly issue title on question cards", () => {
+  const [markup] = analysisCards(
+    item({
+      id: "photo",
+      kind: "photo",
+      analysis: {
+        status: "analyzed",
+        conditions: [
+          {
+            conditionId: "litter",
+            category: "Technical category",
+            userFriendlyLabel: "Trash on the sidewalk",
+            needsAnswer: {
+              key: "affiliated",
+              prompt: "From this site?",
+              options: [],
+            },
+          },
+        ],
+        tasks: [],
+      },
+    }),
+    "check",
+  );
+  expect(markup).toContain("Trash on the sidewalk");
+  expect(markup).not.toContain(t("card.title.moreDetails"));
+  expect(markup).toContain(escapeHtml(t("card.ticker.needsClarification")));
+  expect(markup).toContain("status-ticker--warning");
+  expect(markup).toContain('name="circle-exclamation"');
+});
+
+it("offers one delete action despite contradictory upload flags and explains offline cleanup", () => {
+  vi.stubGlobal("navigator", { onLine: false });
+  try {
+    const [markup] = analysisCards(
+      item({
+        id: "failed",
+        kind: "photo",
+        upload: { status: "uploaded", artifactId: "artifact" },
+        analysis: {
+          status: "failed",
+          failure: { leg: "upload", uploaded: false },
+          recovery: { state: "manual" },
+        },
+      }),
+      "check",
+    );
+    expect(
+      markup.match(/data-analysis-action="delete-failed-item"/g),
+    ).toHaveLength(1);
+    expect(markup).toContain(escapeHtml(t("card.failed.deleteOffline")));
+    expect(markup).toMatch(
+      /data-analysis-action="delete-failed-item"[^>]*disabled/,
+    );
+    expect(markup).not.toContain('data-analysis-action="remove-item"');
+    expect(markup).not.toContain('data-analysis-action="retry"');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reuses the existing uploading card for automatic upload retries", () => {
+  const [markup] = analysisCards(
+    item({
+      kind: "photo",
+      upload: { status: "uploading" },
+      analysis: {
+        status: "queued",
+        recovery: { state: "working", stage: "upload", attempts: 1 },
+      },
+    }),
+    "check",
+  );
+  expect(markup).toContain(escapeHtml(t("card.recovery.uploading")));
+  expect(markup).toContain('class="ellipsis-dots" aria-hidden="true"');
+});
+
+it.each([false, true])(
+  "keeps known photo evidence recoverable without a URL (readOnly=%s)",
+  (readOnly) => {
+    const card = taskAnalysisCard({
+      task: {
+        taskId: "task",
+        checkId: "check",
+        sourceArtifactIds: ["photo"],
+        evidence: { kind: "photo", artifactId: "photo" },
+        mediaState: "retry",
+      },
+      action: null,
+      statusLabel: "",
+      readOnly,
+    });
+    expect(card).toContain("<artifact-photo");
+    expect(card).toContain('data-artifact-id="photo"');
+    expect(card).not.toContain('name="file-lines"');
+  },
+);
+it("keeps true text evidence as a document", () => {
+  const card = taskAnalysisCard({
+    task: {
+      taskId: "task",
+      checkId: "check",
+      evidence: { kind: "text", text: "Synthetic description" },
+    },
+    action: null,
+    statusLabel: "",
+  });
+  expect(card).toContain('name="file-lines"');
+  expect(card).not.toContain("<artifact-photo");
+});
+
+it("uses a neutral placeholder until source evidence type is known", () => {
+  const card = taskAnalysisCard({
+    task: { taskId: "task", checkId: "check", sourceArtifactIds: ["unknown"] },
+    action: null,
+    statusLabel: "",
+  });
+  expect(card).toContain('name="image"');
+  expect(card).not.toContain('name="file-lines"');
+});
+
+it("keeps existing results visible and inert while registration is repaired", () => {
+  const cards = analysisCards(
+    {
+      id: "restored",
+      kind: "photo",
+      analysis: {
+        status: "queued",
+        repairingRegistration: true,
+        recovery: { state: "working" },
+        tasks: [
+          {
+            taskId: "task",
+            category: "Litter",
+            label: "Pick up litter",
+            userFriendlyLabel: "Litter near gate",
+            guidance: "Pick up the litter",
+            kind: "self",
+          },
+        ],
+        conditions: [],
+      },
+    },
+    "check",
+  );
+  expect(cards.join("")).toContain("Litter near gate");
+  expect(cards.join("")).toContain('aria-busy="true" inert');
+  expect(cards.join("")).not.toContain("analysis-card--pending");
+});
+
+it("renders single-issue clear results without the perimeter offer", () => {
+  const evidence = item({
+    id: "text",
+    kind: "text",
+    analysis: { status: "analyzed", tasks: [], conditions: [] },
+  });
+  const markup = analysisResultsTray([evidence], "report", {
+    flowType: "single-problem",
+  });
+  expect(markup).toContain(escapeHtml(t("card.clearReport.title")));
+  expect(markup).toContain(escapeHtml(t("card.clearReport.copy")));
+  expect(markup).not.toContain('href="/problem"');
+  expect(markup).not.toContain(escapeHtml(t("card.clear.title")));
+  expect(analysisResultsTray([evidence], "check")).toContain(
+    escapeHtml(t("card.clear.title")),
+  );
+});
+
+it("distinguishes text, photo and unknown evidence in history", () => {
+  const render = (evidence) =>
+    taskAnalysisCard({
+      task: { taskId: "history-task", status: "completed", evidence },
+      history: true,
+      action: null,
+      statusLabel: "",
+    });
+  expect(render({ kind: "text" })).toContain('name="file-lines"');
+  expect(render({ kind: "text" })).not.toContain('name="image"');
+  expect(render(undefined)).toContain("history-card__unknown");
+  expect(render({ kind: "photo", artifactId: "photo" })).not.toContain(
+    "history-card__unknown",
+  );
+});

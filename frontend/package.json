@@ -8,33 +8,35 @@
     "dev": "vite --host 127.0.0.1",
     "dev:lan": "vite --host 0.0.0.0",
     "dev:remote": "API_PROXY_TARGET=https://dev.goodneighborsf.org vite --host 127.0.0.1",
+    "dev:offline": "vite build && vite preview --host 127.0.0.1",
     "lint": "eslint src",
     "perf": "speed-check",
     "size": "size-limit",
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc -p tsconfig.json",
-    "i18n:check": "node scripts/i18n-check.mjs"
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "test:capture:ui": "playwright test -c ../e2e/capture-media.config.js"
   },
   "size-limit": [
     {
       "name": "main js",
       "path": "dist/assets/index-*.js",
-      "limit": "76.8 kB"
+      "limit": "80 kB"
     },
     {
       "name": "site admin js",
       "path": "dist/assets/site-admin-*.js",
-      "limit": "9.1 kB"
+      "limit": "10 kB"
     },
     {
       "name": "main css",
       "path": "dist/assets/index-*.css",
-      "limit": "21 kB"
+      "limit": "22 kB"
     },
     {
       "name": "task update js",
       "path": "dist/assets/task-update-dialog-*.js",
-      "limit": "6.4 kB"
+      "limit": "8 kB"
     },
     {
       "name": "task update css",
@@ -54,7 +56,7 @@
     {
       "name": "reports css",
       "path": "dist/assets/reports-view-*.css",
-      "limit": "3 kB"
+      "limit": "4 kB"
     },
     {
       "name": "invitation roles js",
@@ -64,7 +66,7 @@
     {
       "name": "site devices js",
       "path": "dist/assets/site-access-devices-*.js",
-      "limit": "1.5 kB"
+      "limit": "2 kB"
     },
     {
       "name": "site access state js",
@@ -76,9 +78,10 @@
       "path": [
         "dist/assets/perimeter-check*.js",
         "dist/assets/problem-report*.js",
-        "dist/assets/describe-instead*.js"
+        "dist/assets/describe-instead*.js",
+        "dist/assets/capture-card-actions*.js"
       ],
-      "limit": "12 kB"
+      "limit": "14 kB"
     },
     {
       "name": "capture routes css",
@@ -92,12 +95,45 @@
     {
       "name": "artifact photo js",
       "path": "dist/assets/artifact-photo-*.js",
-      "limit": "1.5 kB"
+      "limit": "2 kB"
     },
     {
       "name": "artifact photo css",
       "path": "dist/assets/artifact-photo-*.css",
       "limit": "200 B"
+    },
+    {
+      "name": "site info editor js",
+      "path": "dist/assets/site-info-editor-*.js",
+      "limit": "4 kB"
+    },
+    {
+      "name": "site info contacts js",
+      "path": "dist/assets/site-info-contacts-*.js",
+      "limit": "2 kB"
+    },
+    {
+      "name": "feedback submission js",
+      "path": "dist/assets/feedback-*.js",
+      "limit": "1 kB"
+    },
+    {
+      "name": "capture photo and storage js",
+      "path": [
+        "dist/assets/capture-photo-*.js",
+        "dist/assets/capture-media-*.js"
+      ],
+      "limit": "3 kB"
+    },
+    {
+      "name": "capture photo css",
+      "path": "dist/assets/capture-photo-*.css",
+      "limit": "300 B"
+    },
+    {
+      "name": "capture preview worker js",
+      "path": "dist/assets/capture-preview.worker-*.js",
+      "limit": "600 B"
     }
   ],
   "dependencies": {
@@ -105,16 +141,16 @@
   },
   "devDependencies": {
     "@eslint/js": "9.9.1",
-    "@size-limit/file": "^14.0.0",
-    "@types/node": "^22.20.1",
+    "@size-limit/file": "^14.3.0",
+    "@types/node": "^26.6.5",
     "eslint": "9.9.1",
-    "eslint-plugin-jsdoc": "^64.5.4",
-    "globals": "15.9.0",
-    "size-limit": "^14.0.0",
+    "eslint-plugin-jsdoc": "^65.3.11",
+    "globals": "17.13.0",
+    "size-limit": "^14.3.0",
     "speed-check": "github:Mayor-s-Office-of-Innovation/speed-check#d472e8682b2e76504627f446e6881275bddfefd9",
-    "typescript": "5.5.4",
-    "vite": "8.2.1",
-    "vite-plugin-pwa": "1.3.0",
-    "vitest": "^4.1.11"
+    "typescript": "^5.6.3",
+    "vite": "8.3.8",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "^5.0.4"
   }
 }

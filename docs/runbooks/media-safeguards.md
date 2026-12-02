@@ -9,12 +9,36 @@ strips metadata and applies orientation while enforcing byte, pixel, edge, and s
 
 - one object: 10 MiB
 - one check: 20 artifacts and 50 MiB
-- one device per UTC day: 50 artifacts and 100 MiB
+- one site/actor pair per UTC day: 200 reservations and 512 MiB
 
 Reservations are deliberately conservative: issuing a PUT URL consumes quota even if the client
-abandons the upload. Reservation records and check/device daily counters expire after
-24 hours, so an abandoned URL cannot permanently block its Check. Do not manually lower counters during an active incident—doing so weakens the cost
-control and can race in-flight uploads.
+abandons the upload. Rejection, deletion, and expiry do not refund that charge. Check/device
+counters retain their existing 24-hour TTL; application quota keys use the UTC day.
+
+Checks and complaints accept an optional `uploadRequestId`. Its mapping is committed atomically
+with the quota charge and binds the actor, parent submission, server-generated artifact/key,
+content type, and byte count. Identical retries reuse that reservation; different metadata or
+actors cannot reuse it. Renewed URLs keep the same key and no-overwrite constraint, and expire
+within five minutes or at the original 24-hour renewal deadline, whichever is earlier. Mappings retain an
+extra day of TTL for explicit expired-request rejection. DynamoDB TTL deletion is not an expiry
+check. Expired recovery uses a new request ID and object key and consumes today's quota.
+Older clients omitting the ID retain their previous behavior.
+
+The client saves request IDs in IndexedDB before presigning, scoped to the current site/device,
+submission, attachment identity, and a SHA-256 fingerprint of the file bytes and effective
+content type. Lost responses keep the same identity; an explicit server `upload_expired`
+response rotates it. Metadata older than two days is pruned during subsequent reservation lookups and sign-out clears it. Signed URLs and media
+are not stored in these records. Check queues retain their existing recovery behavior; complaint
+and task-update selections do not gain an offline submission queue. Retrying the same
+attachment reuses its request ID; selecting another attachment creates a
+separate identity even when its bytes match. Check photos use their durable evidence-item ID.
+Complaint entries and task-update File objects retain attachment identity for the lifetime of
+their in-memory draft; these drafts do not survive reload. Care-work keeps its existing
+per-photo reservation reuse.
+
+A PUT retry may return 412 because the original object exists. Clients then continue to
+registration, whose metadata validation remains mandatory. Never manually lower counters
+during an incident: outstanding write-capable URLs can race such a change.
 
 There is no Site-wide or global daily upload quota. Upload reservations do not
 update shared Site or global counters: these counters made independent checks
@@ -26,15 +50,38 @@ ceiling across devices at a Site.
 
 ## Alarms
 
-`MediaRejected` alarms after five worker validation failures in five minutes. Inspect the safe
-structured fields (`siteId`, `checkId`, `artifactId`, and reason); never fetch or copy private media
-into tickets or chat. A single rejection is normally bad camera/upload data. A concentrated burst
-from one Site or device may indicate abuse or a broken client release.
+The `media-rejected` alarm fires after five rejections in five minutes, on any upload path:
+care work, complaints, perimeter checks, thumbnails, duplicate detection, and 311. It adds two
+counts: `ImageRejected` (each time the shared downscale step refuses an image) and `MediaTooLarge`
+(perimeter-check uploads over the byte limit, which are rejected before downscale). It counts
+rejections, not files: a file downscaled more than once, such as a complaint photo tried for both
+its thumbnail and analysis, counts each time. A single rejection is normally bad camera/upload data. A concentrated burst from one Site
+or device may indicate abuse or a broken client release. Never fetch or copy private media into
+tickets or chat.
+
+To find the source, check the two log markers:
+
+- `MediaRejected` (perimeter-check worker only) carries the safe IDs: `siteId`, `checkId`,
+  `artifactId`, and `reason`. Use it when the burst is on perimeter checks.
+- `ImageRejected` (every Lambda that runs downscale) carries `reason`, `stage` (`signature`: the
+  leading bytes are not an accepted JPEG/PNG/WebP, or the file is HEIC/HEIF, so sharp never parsed
+  it; `decode`:
+  sharp rejected it), `declaredType`, `signature`, `brand` (the container brand for HEIC-family
+  files), and the byte size. It has no Site or upload IDs, so narrow it down by the Lambda log group
+  and the time window. Find entries with CloudWatch Logs Insights:
+  `filter marker = "ImageRejected" | stats count() by stage, reason, declaredType, brand`.
+
+HEIC/HEIF photos are always rejected by downscale at the `signature` stage. The libvips bundled
+with sharp has no HEVC decoder, so it cannot decode a real HEIC photo, and the only HEIF it can
+decode is AVIF, which an uploader can disguise as HEIC. A steady stream of `declaredType:
+"image/heic"` rejections therefore means users are uploading HEIC photos on a path that needs them
+converted first, not an attack.
 
 `MediaQuotaExceeded` alarms after five rejected reservations in five minutes. Determine which
 check or device counter is near its conditional limit from the Site's
-`MEDIA_QUOTA#` rows. Inspect cancellation reasons as well: this marker also covers
-transaction conflicts and does not by itself prove quota exhaustion.
+`MEDIA_QUOTA#` rows. Check upload transaction conflicts use `MediaReservationConflict` and HTTP 409 rather than
+being reported as exhausted quota. Inspect cancellation reasons; failures without explicit quota
+conditions also return a conflict rather than inventing an exhaustion diagnosis.
 Confirm whether traffic is expected before changing a limit in code. The public response
 intentionally does not reveal which budget was exhausted.
 
@@ -52,9 +99,16 @@ The analyze worker stores a card thumbnail beside every check photo it analyzes
 (`<key>.thumb.webp`, ≤480 px WebP, tagged active; `backend/src/media/thumbnail.js`). It
 sits under the same `checks/<site>/<check>/` prefix, so the 30-day expiry and the media
 route's tenant check cover it without separate rules. A missing thumbnail is never an
-error: `presignMedia` returns only the original and cards use that. Task-update photos
-are never analyzed, so they have no thumbnail and always serve the original. Photos
-analyzed before thumbnails existed can be filled in with
+error: `presignMedia` returns only the original and cards use that.
+
+Task-update photo registrations emit durable DynamoDB stream inserts. The
+existing stream dispatcher queues `update_media_thumbnail` jobs on the background queue;
+the worker reads the current media row, creates the thumbnail and records its key.
+Duplicate deliveries skip rows that already have thumbnails. Transient failures
+retry through SQS and its existing dead-letter queue; expired originals and
+undecodable images are acknowledged. Registration does not wait for image work.
+Until a thumbnail exists, the timeline serves the original. Photos missing
+thumbnails can be filled in with
 `npm run backfill:thumbnails -w backend` (dry run by default, `--apply` to write,
 `--site <id>` to scope; needs `DYNAMO_TABLE` and `S3_UPLOAD_BUCKET`). A backfilled
 thumbnail gets its own 30-day clock, so the script skips photos older than 25 days
@@ -78,13 +132,118 @@ not yet run. Their underlying work logs retain text and photo-expiry metadata fo
 year. Care-work processing never enqueues analyzer jobs or retags check/task images.
 Complaint evidence remains in its separate one-year bucket.
 
-
 Database PITR does not restore S3 media. Upload/complaint bucket versioning is
 intentionally suspended to avoid retaining sensitive media beyond its approved
 expiry. A recovered database may reference expired or deleted images; keep the
 existing unavailable-media behavior and never extend retention as a recovery
 shortcut. See [recovery.md](recovery.md) for the database restore procedure.
 
+## Media access cookies
+
+Check photos are read through the app distribution as plain `/checks/<site>/<check>/<key>`
+paths (the object key; the SPA's own route is the singular `/check`) behind a CloudFront signed cookie (`infra/modules/app/media.tf`;
+`notes/media-signed-cookies-plan.md`). The api Lambda mints the cookie for the caller's site
+prefix with a one-hour lifetime and renews it on every token refresh. The S3 presigned media
+route remains for the admin app, care-work and complaint media, 311 attachments and the local
+harness.
+
+The whole feature is gated on the `media_signing_public_key_pem` variable of each environment
+root. While it is empty (the default) Terraform creates only the private-key secret container
+and nothing else changes; the api Lambda sees no `MEDIA_KEY_PAIR_ID` and does not advertise
+media cookies.
+
+### Enabling an environment
+
+1. Deploy once with the variable empty so `aws_secretsmanager_secret.media_signing_key`
+   exists (`<prefix>-media-signing-key`, for example `gnp-dev-media-signing-key`).
+2. Generate the key pair on a workstation, never in CI and never in the repo:
+
+   ```sh
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out media-signing-private.pem
+   openssl pkey -in media-signing-private.pem -pubout -out media-signing-public.pem
+   ```
+
+3. Store the private half out-of-band, then delete the local file:
+
+   ```sh
+   aws secretsmanager put-secret-value \
+     --secret-id <prefix>-media-signing-key \
+     --secret-string file://media-signing-private.pem
+   rm media-signing-private.pem
+   ```
+
+4. Commit the public half in the environment's `terraform.tfvars` (a public key is not a
+   secret):
+
+   ```hcl
+   media_signing_public_key_pem = <<-PEM
+     -----BEGIN PUBLIC KEY-----
+     ...
+     -----END PUBLIC KEY-----
+   PEM
+   ```
+
+5. The next deploy creates the CloudFront public key and key group, the uploads-bucket origin
+   access control and bucket policy statement (read limited to `checks/*`), the `/checks/*`
+   behaviour with its one-hour cache policy, and sets `MEDIA_KEY_PAIR_ID` and
+   `MEDIA_SIGNING_KEY_SECRET_ARN` on the api Lambda.
+
+### Verifying
+
+Without cookies every `/checks/*` request is a 403 from the edge:
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' https://<app host>/checks/<site>/<check>/<artifact>.thumb.webp
+```
+
+With cookies signed by the private key for the matching site prefix the same request is a 200
+(sign with `@aws-sdk/cloudfront-signer` `getSignedCookies` and a custom policy whose
+`Resource` is `https://<app host>/checks/<site>/*`). A path outside `/checks/`, a trailing
+slash, or `..` is a 404 from the viewer function before any origin call; the function never
+rewrites the URI, so the URL the signature is checked against is the one S3 receives. Also
+confirm that the cache policy's `cookies: none` leaves signed-cookie validation intact (AWS
+documents the validation but not its interaction with cache policies). The `/checks/*` 4xx rate
+is visible in the distribution's CloudFront metrics.
+
+### Rotation
+
+Rotation is a cutover, not an overlap: the variable holds one public key, so an apply with a
+new PEM creates the new CloudFront key, points the key group at it, updates the Lambda's
+`MEDIA_KEY_PAIR_ID` (which also makes new execution environments read the new private key)
+and removes the old key. Put the new private key in Secrets Manager first, then change the
+tfvars and deploy. Cookies signed with the old key fail with 403 for the few minutes the edge
+and the Lambda disagree; the client treats a media 403 as "cookie stale", re-mints through the
+token refresh and retries the image once, so users see at most one placeholder flash. If a
+graceful overlap is ever needed, widen the variable to a list and add both keys to the group.
+
+Revocation of a device or site follows the cookie lifetime: at most one hour, the same window
+a presigned URL has today.
+
+Successful online sign-out expires all three media cookies on the current host, including
+when media signing has since been disabled. Offline sign-out or a failed server retirement
+cannot clear HttpOnly cookies; those expire naturally. Cookie removal does not erase
+already downloaded photos or unexpired browser HTTP cache entries.
+
+Reports registers the check's media paths before loading its photo strip. If a cookie path
+fails, the client retains it while using presigned URLs for a 15-minute cooldown. The photo
+owner retries the retained path when the cooldown expires (when visible and online), without
+requiring the Reports view to reload; another failure starts another bounded cooldown.
+
+### What the cookie does not change
+
+Deleting a check photo removes it from the check and its generated tasks. The API also
+attempts to delete its original and thumbnail from S3, but this is best effort, not a
+guarantee of immediate erasure. Failed cleanup logs `MediaObjectDeleteFailed`; there is no
+durable cleanup retry, and retrying the request after row removal cannot recover the keys.
+
+If cleanup fails or is interrupted, someone with the object URL and a valid cookie for
+that site can still read it until lifecycle deletion. The 30-day expiry is measured from
+each object's creation, not removal from the check, and lifecycle deletion is asynchronous.
+An authorized user can renew their one-hour cookie, so cookie expiry does not shorten this
+retention window. Successful S3 cleanup stops origin reads, but existing edge and browser
+cache entries can remain for their one-hour cache lifetime; downloaded copies cannot be
+recalled. This is an accepted limit of check-photo removal, not a sensitive-media erasure
+workflow. Care-work deletion has its own object cleanup.
 
 ## 311 attachment leases
 
@@ -184,7 +343,6 @@ billing data arrives; zero reported cost alone does not prove the filter works.
 No console configuration changes are required. Existing Site and global quota rows can expire
 normally; the cost warning uses billing data, not those counters.
 
-
 ## Diagnosing photo upload validation failures
 
 The API Lambda logs `UploadValidationRejected` when the check-artifact presign
@@ -225,10 +383,18 @@ log the assessment text. `sizeRejected: false` means only that the size check pa
 not that evaluation succeeded.
 
 In Terraform (`infra/modules/app/main.tf`), only the Common Rule Set's
-`SizeRestrictions_BODY` action is changed to Count. A subsequent label rule restores
-its block except for the exact POST evaluation route. Other managed rules and rate
-limits remain active. CloudFront's WAF inspection window is 64 KiB to cover accepted
-payloads; inspection above the default 16 KiB incurs additional WAF charges.
+`SizeRestrictions_BODY` and `SizeRestrictions_QUERYSTRING` actions are changed to Count.
+A label rule restores the body block except for exact `POST /v1/assessments:evaluate`,
+`POST /admin/v1/site-imports/preview` and Insights report and trends POSTs. Another
+restores the 2 KB query-string block except for Insights `GET /admin/v1/reporting/*`
+reads. The CSV handler enforces a decoded 1 MiB file limit and 500 rows; JSON encoding adds transport bytes. Other managed
+rules and rate limits remain active. CloudFront's WAF inspection window is 64 KiB:
+it covers the evaluation body and only the first 64 KiB of larger CSV import
+requests. Inspection above the default 16 KiB incurs additional WAF charges.
+Size-rule blocks on other routes return JSON `413 {"error":"request_too_large"}`
+with `Cache-Control: no-store`. Admin HTTP rejections stay in the operation's error
+UI rather than raising a connectivity banner; network errors and HTML server
+failures still trigger outage detection.
 
 `infra/modules/app/waf-logging.tf` enables BLOCK-only logs in **us-east-1** under
 `aws-waf-logs-good-neighbor-app-dev` (or the corresponding production prefix),
@@ -255,8 +421,9 @@ fields @timestamp, httpRequest.httpMethod, httpRequest.uri,
 ```
 
 For managed-rule blocks, expand `ruleGroupList` to find the inner terminating rule.
-For size blocks outside evaluation, the top-level rule is
-`BodySizeRestrictionsOutsideAssessmentEvaluation`. WAF's CloudFront request ID is
+For size blocks outside the exempt routes, the top-level rule is
+`BodySizeRestrictionsOutsideAssessmentEvaluation` for bodies and
+`QueryStringSizeRestrictionsOutsideInsightsReads` for query strings. WAF's CloudFront request ID is
 not the API Gateway request ID; correlate with time, route, and available identifiers.
 
 In the API Lambda log group (app region), measure assessment sizes:
@@ -273,3 +440,10 @@ above 8 KiB succeeds, one above 64 KiB returns the JSON 413, and another route s
 blocks above 8 KiB with a WAF log entry. Terraform validation and handler tests do
 not prove deployed WAF behavior. Logging begins at deployment and cannot recover
 historical blocked requests.
+
+## Local reservation verification
+
+Run the focused upload handler suites and `frontend/src/services/upload-reservation.test.js`.
+`node --test e2e/upload-reservation-storage.test.mjs` checks real browser IndexedDB persistence,
+cross-tab serialization, expiry rotation, and site isolation using synthetic data and a loopback
+server, without AWS or app startup. Chromium must already be installed for Playwright.

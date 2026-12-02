@@ -28,7 +28,7 @@ const { getSite, getSiteAdmin, listProviderSites, updateSiteAdmin } =
   await import("./site.js");
 
 beforeEach(() => {
-  send.mockReset();
+  send.mockReset().mockResolvedValue({});
   geocodeAddress.mockReset();
   presignGet.mockReset();
   geocodeAddress.mockResolvedValue({
@@ -191,7 +191,7 @@ describe("listProviderSites", () => {
     expect(cursor).toBe(Buffer.from("SITE#site-25").toString("base64url"));
     expect(send).toHaveBeenCalledTimes(3);
 
-    send.mockReset();
+    send.mockReset().mockResolvedValue({});
     send
       .mockResolvedValueOnce({
         Item: { siteId: "site-1", providerId: "provider-1" },
@@ -271,7 +271,7 @@ describe("site admin", () => {
     expect(body(response).site).toEqual({
       siteId: "site-1",
       name: "Mission",
-      featureFlags: { duplicateDetection: false },
+      featureFlags: { duplicateDetection: true, mediaCookies: false },
     });
   });
 
@@ -352,6 +352,7 @@ describe("site admin", () => {
     );
     expect(body(response).site.compliance).toEqual({
       perimeterChecksRequired: false,
+      underEnhancedMonitoring: false,
     });
   });
 
@@ -364,11 +365,22 @@ describe("site admin", () => {
           current: {
             s3Key: "compliance-letters/site-1/current.pdf",
             fileName: "current.pdf",
+            termsVersionId: "canonical-current",
             effectiveStart: "2026-02-01",
           },
           past: [],
         },
       },
+    });
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          termsVersionId: "canonical-current",
+          effectiveStart: "2026-02-01",
+          requiredChecksPerDay: 3,
+          status: "active",
+        },
+      ],
     });
     presignGet.mockResolvedValueOnce("https://uploads.example/current");
 
@@ -386,14 +398,14 @@ describe("site admin", () => {
     });
   });
 
-  it("validates and updates the contact person", async () => {
+  it("validates and updates canonical public contact fields", async () => {
     send.mockResolvedValueOnce({
       Item: { siteId: "site-1", name: "Mission", status: "active" },
     });
     send.mockResolvedValueOnce({});
     const request = accessEvent("site-1", "admin");
     request.body = JSON.stringify({
-      section: "contactPerson",
+      section: "publicContact",
       values: {
         firstName: "Priya",
         lastName: "Anand",
@@ -407,11 +419,150 @@ describe("site admin", () => {
     expect(
       send.mock.calls[1][0].input.ExpressionAttributeValues[":contact"],
     ).toEqual({
-      firstName: "Priya",
-      lastName: "Anand",
       email: "priya@example.org",
-      phone: "(415) 555-0148",
+      phone: "415-555-0148",
+      phoneExtension: "",
     });
+  });
+
+  it.each([
+    ["is", "u1", { phone: "(415) 555-0148" }],
+    ["is not", "u2", undefined],
+  ])(
+    "refreshes the Site's contact copy when the edited manager %s its contact",
+    async (_name, primaryUserId, expected) => {
+      const person = {
+        personId: "p1",
+        firstName: "Synthetic",
+        lastName: "Manager",
+        email: "manager@example.test",
+        phone: "",
+        status: "active",
+        revision: "r1",
+      };
+      send.mockImplementation(async (/** @type {any} */ command) => {
+        const { Key, ExpressionAttributeValues } = command.input;
+        if (command instanceof GetCommand && Key.sk === "#META")
+          return {
+            Item: {
+              siteId: "site-1",
+              status: "active",
+              primaryContactUserId: primaryUserId,
+              primaryContact: { ...person, phone: "" },
+            },
+          };
+        if (command instanceof GetCommand && Key.sk === "PERSON#p1")
+          return { Item: person };
+        if (
+          command instanceof QueryCommand &&
+          ExpressionAttributeValues[":prefix"] === "ASSIGNED_USER#"
+        )
+          return {
+            Items: [
+              {
+                pk: "SITE#site-1",
+                sk: "ASSIGNED_USER#prog-1#u1",
+                programId: "prog-1",
+                userId: "u1",
+                personId: "p1",
+                status: "active",
+              },
+            ],
+          };
+        return {};
+      });
+      const request = accessEvent("site-1", "admin");
+      request.body = JSON.stringify({
+        section: "siteManagerPhone",
+        values: { personId: "p1", phone: "(415) 555-0148" },
+      });
+      const response = await /** @type {any} */ (updateSiteAdmin)(request);
+      expect(response.statusCode).toBe(200);
+      const tx = /** @type {any} */ (
+        send.mock.calls
+          .map(([command]) => command)
+          .find((command) => command instanceof TransactWriteCommand)
+      );
+      const siteWrite = tx.input.TransactItems.find(
+        (/** @type {any} */ item) =>
+          (item.Update ?? item.ConditionCheck)?.Key?.sk === "#META",
+      );
+      expect(siteWrite.Update?.ExpressionAttributeValues?.[":phone"]).toBe(
+        expected?.phone,
+      );
+    },
+  );
+
+  it("refreshes the contact copy when the manager's membership row has no userId", async () => {
+    const person = {
+      personId: "p1",
+      firstName: "Synthetic",
+      lastName: "Manager",
+      email: "manager@example.test",
+      phone: "",
+      status: "active",
+      revision: "r1",
+    };
+    send.mockImplementation(async (/** @type {any} */ command) => {
+      const { Key, ExpressionAttributeValues } = command.input;
+      if (command instanceof GetCommand && Key.sk === "#META")
+        return {
+          Item: {
+            siteId: "site-1",
+            status: "active",
+            primaryContactUserId: "u1",
+            primaryContact: { ...person, phone: "" },
+          },
+        };
+      if (command instanceof GetCommand && Key.sk === "PERSON#p1")
+        return { Item: person };
+      const prefix = ExpressionAttributeValues?.[":prefix"];
+      if (command instanceof QueryCommand && prefix === "MANAGER_MEMBERSHIP#")
+        return {
+          Items: [
+            {
+              pk: "SITE#site-1",
+              sk: "MANAGER_MEMBERSHIP#m1",
+              membershipId: "m1",
+              personId: "p1",
+              status: "active",
+            },
+          ],
+        };
+      if (command instanceof QueryCommand && prefix === "ASSIGNED_USER#")
+        return {
+          Items: [
+            {
+              pk: "SITE#site-1",
+              sk: "ASSIGNED_USER#prog-1#u1",
+              programId: "prog-1",
+              userId: "u1",
+              personId: "p1",
+              status: "active",
+            },
+          ],
+        };
+      return {};
+    });
+    const request = accessEvent("site-1", "admin");
+    request.body = JSON.stringify({
+      section: "siteManagerPhone",
+      values: { personId: "p1", phone: "(415) 555-0148" },
+    });
+    const response = await /** @type {any} */ (updateSiteAdmin)(request);
+    expect(response.statusCode).toBe(200);
+    const tx = /** @type {any} */ (
+      send.mock.calls
+        .map(([command]) => command)
+        .find((command) => command instanceof TransactWriteCommand)
+    );
+    const siteWrite = tx.input.TransactItems.find(
+      (/** @type {any} */ item) =>
+        (item.Update ?? item.ConditionCheck)?.Key?.sk === "#META",
+    );
+    expect(siteWrite.Update?.ExpressionAttributeValues?.[":phone"]).toBe(
+      "(415) 555-0148",
+    );
   });
 
   it("atomically reindexes and geocodes edited site details", async () => {
@@ -488,7 +639,7 @@ describe("duplicate UI display policy", () => {
         .featureFlags.duplicateDetection,
     ).toBe(true);
   });
-  it("defaults off unless the stored site flag is explicitly true", async () => {
+  it("defaults on while preserving an explicit false rollback", async () => {
     send
       .mockResolvedValueOnce({ Item: { siteId: "site-1" } })
       .mockResolvedValueOnce({
@@ -506,7 +657,7 @@ describe("duplicate UI display policy", () => {
     expect(
       body(await /** @type {any} */ (getSite)(event("site-1"))).site
         .featureFlags.duplicateDetection,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       body(await /** @type {any} */ (getSite)(event("site-2"))).site
         .featureFlags.duplicateDetection,
@@ -514,6 +665,6 @@ describe("duplicate UI display policy", () => {
     expect(
       body(await /** @type {any} */ (getSite)(event("site-3"))).site
         .featureFlags.duplicateDetection,
-    ).toBe(false);
+    ).toBe(true);
   });
 });

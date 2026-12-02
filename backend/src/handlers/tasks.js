@@ -1,9 +1,17 @@
+import { logServerError } from "../lib/log-server-error.js";
+import {
+  filedTicket,
+  isSimulated311Ticket,
+  simulated311Detail,
+} from "../domain/deliberate-311.js";
+import { withResolutionProofForTasks } from "../task-updates/resolution-proof.js";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
 import { deriveSiteId } from "../lib/principal.js";
-import { GSI2_NAME, taskKey, taskWorklistPk } from "./keys.js";
+import { GSI2_NAME, artifactKey, taskKey, taskWorklistPk } from "./keys.js";
+import { mediaPathsFor } from "../lib/media-cookie.js";
 import {
   createSf311Client,
   GOOD_NEIGHBOR_AGENCY,
@@ -12,6 +20,10 @@ import {
   findServiceRequest,
   normalizeSf311Detail,
 } from "../integrations/sf311-status.js";
+import {
+  batchGetAll,
+  withConditionDismissals,
+} from "../analysis/guidance/guidance-store.js";
 import { activeCatalog } from "../analysis/guidance/catalog-registry.js";
 
 // A task's GSI2 sort key is date-first (`${createdAt}#${kind}#${severity}#${taskId}`)
@@ -42,23 +54,32 @@ const byWorklistPriority = (tasks) =>
 
 /**
  * GET /v1/tasks?status=open&limit= — the site's action items at one status,
- * most-severe first (AP10). Reads GSI2 (the per-status worklist index carried
- * only by TASK items, so no filtering). `siteId` is derived server-side; the
- * client can only ever read its own site's worklist.
+ * most-severe first (AP10). `siteId` is derived server-side; the client can
+ * only ever read its own site's worklist. The work is in `loadTaskWorklist`,
+ * which GET /v1/home shares.
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
  */
 export const listTasks = async (event) => {
   const { dynamoTable } = getConfig();
   const siteId = deriveSiteId(event);
-
   const status = event.queryStringParameters?.status || DEFAULT_STATUS;
+  const limit = parseLimit(event.queryStringParameters?.limit);
+  const tasks = await loadTaskWorklist(dynamoTable, siteId, status, limit);
+  return jsonResponse(200, { tasks });
+};
 
-  const rawLimit = Number(event.queryStringParameters?.limit);
-  const limit =
-    Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.floor(rawLimit)
-      : undefined;
-
+/**
+ * One status's finished worklist: GSI2 rows (the per-status worklist index
+ * carried only by TASK items, so no filtering), re-read from the current
+ * items, dismissals applied, ranked most-severe first, sliced to `limit`,
+ * then evidence and resolution proof attached.
+ * @param {string} dynamoTable
+ * @param {string} siteId
+ * @param {string} status
+ * @param {number} [limit] post-sort slice; never a DynamoDB Limit (see above)
+ * @returns {Promise<Record<string, any>[]>}
+ */
+export async function loadTaskWorklist(dynamoTable, siteId, status, limit) {
   const result = await ddb.send(
     new QueryCommand({
       TableName: dynamoTable,
@@ -77,31 +98,93 @@ export const listTasks = async (event) => {
   // real pagination; do not paper over it by paging here.
   if (result.LastEvaluatedKey) {
     console.warn(
-      `listTasks: ${taskWorklistPk(siteId, status)} exceeded one page; ` +
+      `loadTaskWorklist: ${taskWorklistPk(siteId, status)} exceeded one page; ` +
         "severity ranking is incomplete.",
     );
   }
 
-  const ranked = byWorklistPriority(result.Items ?? []);
-  return jsonResponse(200, { tasks: limit ? ranked.slice(0, limit) : ranked });
-};
+  // GSI membership may lag completion or dismissal on another device.
+  const current = await batchGetAll({
+    tableName: dynamoTable,
+    keys: [
+      ...new Set((result.Items ?? []).map((row) => String(row.taskId))),
+    ].map((id) => taskKey(siteId, id)),
+  });
+  const visible = await withConditionDismissals(dynamoTable, siteId, {
+    assessment: null,
+    conditions: [],
+    tasks: current,
+  });
+  const ranked = byWorklistPriority(
+    visible.tasks.filter((row) => row.status === status),
+  );
+  const selected = limit ? ranked.slice(0, limit) : ranked;
+  return withResolutionProofForTasks(
+    dynamoTable,
+    siteId,
+    await withEvidenceKinds(dynamoTable, siteId, selected),
+  );
+}
+
+/** @param {string} tableName @param {string} siteId @param {Record<string, any>[]} tasks */
+async function withEvidenceKinds(tableName, siteId, tasks) {
+  const sources = tasks.map((task) => {
+    const legacy =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
+        String(task.assessmentId || ""),
+      )?.[1];
+    return [
+      ...new Set([...(task.sourceArtifactIds || []), legacy].filter(Boolean)),
+    ];
+  });
+  const keys = new Map();
+  tasks.forEach((task, i) => {
+    if (!task.checkId) return;
+    for (const id of sources[i]) {
+      const key = artifactKey(siteId, task.checkId, id);
+      keys.set(key.sk, key);
+    }
+  });
+  if (!keys.size) return tasks;
+  const artifacts = await batchGetAll({ tableName, keys: [...keys.values()] });
+  const byKey = new Map(artifacts.map((a) => [a.sk, a]));
+  return tasks.map((task, i) => {
+    const candidates = sources[i]
+      .map((id) => byKey.get(artifactKey(siteId, task.checkId, id).sk))
+      .filter(Boolean);
+    const artifact =
+      candidates.find((a) =>
+        String(a?.contentType || "").startsWith("image/"),
+      ) || candidates[0];
+    if (!artifact) return task;
+    const kind = String(artifact.contentType || "").startsWith("image/")
+      ? "photo"
+      : artifact.contentType === "text/plain"
+        ? "text"
+        : undefined;
+    if (!kind) return task;
+    return {
+      ...task,
+      evidence: {
+        artifactId: artifact.artifactId,
+        kind,
+        text: artifact.text || "",
+        placeName: artifact.placeName || "",
+        georeferencedAddress: artifact.georeferencedAddress || "",
+        // Plain viewer paths when media rides signed cookies (lib/media-cookie.js);
+        // absent otherwise, and the card falls back to the presign route.
+        ...mediaPathsFor(artifact, { siteId, checkId: task.checkId }),
+      },
+    };
+  });
+}
 
 const updateCache = new Map();
 const UPDATE_CACHE_MS = 60_000;
 
 /** @param {Record<string, any>} task @param {string} srNum */
 function taskHasTicket(task, srNum) {
-  const results = Array.isArray(task.appActionResults)
-    ? task.appActionResults
-    : [];
-  return results.some(
-    (result) =>
-      result?.code === "create_311_ticket" &&
-      Array.isArray(result?.payload?.tickets) &&
-      result.payload.tickets.some(
-        (/** @type {any} */ ticket) => String(ticket?.srNum ?? "") === srNum,
-      ),
-  );
+  return Boolean(filedTicket(task, srNum));
 }
 
 /** @param {import("../config.js").AppConfig} config */
@@ -164,6 +247,11 @@ export const get311RequestDetail = async (event) => {
   const task = result.Item;
   if (!task || !taskHasTicket(task, srNum))
     return jsonResponse(404, { error: "311 request not found" });
+  const ticket = filedTicket(task, srNum);
+  if (isSimulated311Ticket(ticket))
+    return jsonResponse(200, {
+      request: simulated311Detail(taskWithResponseWindow(task), ticket),
+    });
   const body = await latestUpdates(config);
   const record = findServiceRequest(body, srNum);
   if (!record)
@@ -233,9 +321,42 @@ export const get311RequestDetails = async (event) => {
     return jsonResponse(404, { error: "311 request not found" });
   }
 
-  const updates = await latestUpdates(config);
+  const tickets = normalized.map(({ srNum }, index) =>
+    filedTicket(tasks[index] || {}, srNum),
+  );
+  const needsCity = tickets.some((ticket) => !isSimulated311Ticket(ticket));
+  // Preserve simulated responses even if the City feed is unavailable.
+  const hasSimulated = tickets.some(isSimulated311Ticket);
+  const updates = needsCity
+    ? await latestUpdates(config).catch((error) => {
+        if (!hasSimulated) throw error;
+        // Keep the failure location without logging upstream messages or payloads.
+        const safe = new Error("City ticket status unavailable");
+        const name =
+          error instanceof Error && /^[\w.-]{1,80}$/.test(error.name)
+            ? error.name
+            : "Error";
+        if (error instanceof Error)
+          safe.stack = `${name}: ${safe.message}\n${(error.stack || "")
+            .split("\n")
+            .filter((line) => /^\s+at /.test(line))
+            .join("\n")}`;
+        logServerError("311 status feed", safe, { extra: { name } });
+        return null;
+      })
+    : null;
   const results = normalized.flatMap(({ taskId, srNum }, index) => {
     const task = tasks[index];
+    if (isSimulated311Ticket(tickets[index]))
+      return [
+        {
+          taskId,
+          request: simulated311Detail(
+            taskWithResponseWindow(task || {}),
+            tickets[index],
+          ),
+        },
+      ];
     const record = findServiceRequest(updates, srNum);
     if (!task || !record) return [];
     return [

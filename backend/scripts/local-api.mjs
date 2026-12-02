@@ -2,6 +2,7 @@ import {
   getPolicyDraft,
   savePolicyDraft,
   validatePolicyDraft,
+  suggestPolicyTranslations,
   previewPolicyScenario,
   importPolicyDraft,
   createPolicyRelease,
@@ -9,11 +10,24 @@ import {
   getPolicyRelease,
 } from "../src/handlers/admin-policies.js";
 import {
+  getSystemControls,
+  putSystemControls,
+} from "../src/handlers/system-controls.js";
+import { listPendingGuidance } from "../src/handlers/pending-guidance.js";
+import {
   listPeople,
   createPerson,
   updatePerson,
 } from "../src/handlers/admin-people.js";
-import { seedLocalSiteAdmin } from "./lib/site-admin-seed.mjs";
+import {
+  assertLocalSeedTarget,
+  seedLocalSiteAdmin,
+} from "./lib/site-admin-seed.mjs";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { PutCommand } from "@aws-sdk/lib-dynamodb";
+import { ddb } from "../src/db.js";
 import {
   getDuplicateLinks,
   separateDuplicate,
@@ -22,6 +36,7 @@ import { getDuplicateResult } from "../src/handlers/duplicate-results.js";
 import {
   listCareWork,
   createCareWork,
+  deleteCareWork,
   getCareWork,
   presignCarePhoto,
   getCarePhoto,
@@ -37,7 +52,11 @@ import {
 
 import { handler as supportHandler } from "../src/support/handler.js";
 import { createServer } from "node:http";
-import { ensureLocalInfra } from "./lib/ensure-infra.mjs";
+import {
+  applyLocalInsightsEnv,
+  ensureLocalInfra,
+  insightsSeedDir,
+} from "./lib/ensure-infra.mjs";
 import { resolveDeviceClaims } from "./lib/local-device-auth.mjs";
 import { buildProxyEvent } from "./lib/proxy-event.mjs";
 import {
@@ -46,11 +65,13 @@ import {
   listChecks,
   getCaptureGuidance,
   getCheck,
+  getCheckEvidenceBatch,
 } from "../src/handlers/checks.js";
 import {
   presignUpload,
   registerArtifact,
   deleteArtifact,
+  updateArtifactLocation,
   presignMedia,
 } from "../src/handlers/artifacts.js";
 import {
@@ -69,6 +90,7 @@ import {
   get311RequestDetails,
   listTasks,
 } from "../src/handlers/tasks.js";
+import { getHome } from "../src/handlers/home.js";
 import {
   createTaskUpdate,
   documentTaskUpdate,
@@ -125,6 +147,7 @@ import { handler as clientEventsHandler } from "../src/handlers/client-events.js
 import { handler as feedbackHandler } from "../src/handlers/feedback.js";
 import {
   editAnalysisCondition,
+  getAnalysisConditionDetails,
   rejectAnalysisCondition,
 } from "../src/handlers/analysis-amendments.js";
 import {
@@ -151,6 +174,7 @@ import {
   getMyProfile,
   updateMyProfile,
   inviteAdminUser,
+  lookupAdminInvitation,
   listAdminUsers,
   reinviteAdminUser,
   reinstateAdminUser,
@@ -195,6 +219,7 @@ import {
   getSitePerimeter,
   listSiteTerms,
   putSitePerimeter,
+  putSiteDeliberate311,
   replaceSiteComplianceManagers,
   unassignSiteUser,
 } from "../src/handlers/admin-site-config.js";
@@ -234,15 +259,14 @@ import {
   getStatusMedia,
   getStatusDuplicate,
 } from "../src/handlers/system-status.js";
-import {
-  listAnalyticsQueries,
-  runAnalyticsCatalogQuery,
-  runAnalyticsQuery,
-} from "../src/handlers/admin-analytics.js";
+import { getRecordPhotos } from "../src/handlers/record-photos.js";
+import { seedInsightsRecords } from "./lib/insights-records-seed.mjs";
+import { reportingRoutes } from "../src/handlers/admin-reporting.js";
 
 import { get311Media } from "../src/integrations/sf311-media.js";
 
 const PORT = Number(process.env.LOCAL_API_PORT ?? 3001);
+applyLocalInsightsEnv();
 const DEFAULT_SUB = process.env.DEBUG_SUB ?? "local-dev-user";
 // Stub-only requests (no Bearer token) always carry a site claim: the
 // principal fails closed when an authorizer is present without one.
@@ -332,6 +356,11 @@ const routes = [
     "/v1/checks/{checkId}/artifacts/{artifactId}",
     deleteArtifact,
   ),
+  route(
+    "PATCH",
+    "/v1/checks/{checkId}/artifacts/{artifactId}/location",
+    updateArtifactLocation,
+  ),
   route("POST", "/v1/tasks/{taskId}/update-media", registerTaskUpdateMedia),
   route("POST", "/v1/checks/{checkId}/complete", completeCheck),
   route(
@@ -344,10 +373,12 @@ const routes = [
     "/v1/checks/{checkId}/artifacts/{artifactId}/duplicates",
     getDuplicateResult,
   ),
+  route("POST", "/v1/checks:evidence", getCheckEvidenceBatch),
   route("GET", "/v1/checks/{checkId}", getCheck),
   route("GET", "/v1/care-work", listCareWork),
   route("POST", "/v1/care-work", createCareWork),
   route("GET", "/v1/care-work/{workId}", getCareWork),
+  route("DELETE", "/v1/care-work/{workId}", deleteCareWork),
   route("POST", "/v1/care-work/{workId}/photos:presign", presignCarePhoto),
   route("GET", "/v1/care-work/{workId}/photos/{photoId}/media", getCarePhoto),
   route("GET", "/v1/complaints", listComplaints),
@@ -377,8 +408,14 @@ const routes = [
   ),
   // Staff worklist (AP10)
   route("GET", "/v1/tasks", listTasks),
+  route("GET", "/v1/home", getHome),
   route("POST", "/v1/duplicates:batch", getDuplicateLinks),
   route("POST", "/v1/tasks/{taskId}/duplicate:separate", separateDuplicate),
+  route(
+    "GET",
+    "/v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}",
+    getAnalysisConditionDetails,
+  ),
   route("GET", "/v1/tasks/{taskId}/details", getTaskDetails),
   route("PATCH", "/v1/tasks/{taskId}/action", updateTaskAction),
   route("POST", "/v1/tasks/{taskId}/custom-action", recordCustomTaskAction),
@@ -392,6 +429,7 @@ const routes = [
     "/v1/tasks/{taskId}/updates/{updateId}/document",
     documentTaskUpdate,
   ),
+  route("GET", "/v1/guidance/pending", listPendingGuidance),
   // Assessment guidance workflow
   route("POST", "/v1/assessments:evaluate", evaluateAssessment),
   route("GET", "/v1/assessments/{assessmentId}/guidance", getGuidance),
@@ -421,6 +459,8 @@ const routes = [
   route("POST", "/v1/feedback", feedbackHandler),
   route("GET", "/admin/v1/providers", listProviders),
   route("GET", "/admin/v1/session", getAdminSession),
+  route("GET", "/admin/v1/system-controls", getSystemControls),
+  route("PUT", "/admin/v1/system-controls", putSystemControls),
   route("GET", "/admin/v1/system-status", getSystemStatus),
   route("GET", "/admin/v1/system-status/{siteId}/{kind}", getStatusEntries),
   route(
@@ -428,6 +468,7 @@ const routes = [
     "/admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}",
     getStatusMedia,
   ),
+  route("GET", "/admin/v1/sites/{siteId}/record-photos", getRecordPhotos),
   route(
     "GET",
     "/admin/v1/system-status/{siteId}/duplicates/{taskId}",
@@ -438,6 +479,7 @@ const routes = [
   route("GET", "/admin/v1/policy/draft", getPolicyDraft),
   route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
   route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
+  route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
   route("POST", "/admin/v1/policy/preview", previewPolicyScenario),
   route("POST", "/admin/v1/policy/import", importPolicyDraft),
   route("POST", "/admin/v1/policy/releases", createPolicyRelease),
@@ -445,6 +487,7 @@ const routes = [
   route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
+  route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),
   route("PUT", "/admin/v1/admin-users/{username}/role", updateAdminUserRole),
   route("POST", "/admin/v1/admin-users/{username}/suspend", suspendAdminUser),
   route(
@@ -514,6 +557,7 @@ const routes = [
   route("POST", "/admin/v1/sites/{siteId}/letter:resend", resendSiteLetter),
   route("GET", "/admin/v1/sites/{siteId}/perimeter", getSitePerimeter),
   route("PUT", "/admin/v1/sites/{siteId}/perimeter", putSitePerimeter),
+  route("PUT", "/admin/v1/sites/{siteId}/deliberate-311", putSiteDeliberate311),
   route(
     "GET",
     "/admin/v1/sites/{siteId}/manager-memberships",
@@ -659,13 +703,10 @@ const routes = [
     "/admin/v1/emergency-site-revocations",
     startEmergencySiteRevocation,
   ),
-  route("GET", "/admin/v1/analytics/queries", listAnalyticsQueries),
-  route(
-    "POST",
-    "/admin/v1/analytics/queries/{queryId}",
-    runAnalyticsCatalogQuery,
-  ),
-  route("POST", "/admin/v1/analytics/query", runAnalyticsQuery),
+  ...Object.entries(reportingRoutes).map(([key, handler]) => {
+    const [method, pattern] = key.split(" ");
+    return route(method, pattern, handler);
+  }),
 ];
 
 /**
@@ -786,11 +827,26 @@ const server = createServer(async (req, res) => {
       () => {},
     );
 
-    const { statusCode = 200, headers = {}, body: resBody = "" } = result ?? {};
+    const {
+      statusCode = 200,
+      headers = {},
+      cookies = [],
+      body: resBody = "",
+    } = result ?? {};
+    // HTTP API payload 2.0 carries Set-Cookie values in `cookies`; emit them
+    // the way the gateway does so cookie-bearing routes behave locally too.
     res.writeHead(
       statusCode,
       /** @type {any} */ ({
         ...headers,
+        ...(cookies.length
+          ? {
+              "set-cookie": [
+                ...[headers["set-cookie"] ?? []].flat(),
+                ...cookies,
+              ],
+            }
+          : {}),
         ...LOCAL_CORS_HEADERS,
       }),
     );
@@ -806,9 +862,29 @@ const server = createServer(async (req, res) => {
   }
 });
 
+// Insights takes names from Manage's lists, so the synthetic ones must be there.
+/** @param {string} seedDir */
+async function seedInsightsNames(seedDir) {
+  const file = join(seedDir, "names.json");
+  if (!existsSync(file)) return;
+  assertLocalSeedTarget();
+  const items = JSON.parse(await readFile(file, "utf8"));
+  for (const Item of items)
+    await ddb.send(
+      new PutCommand({ TableName: process.env.DYNAMO_TABLE, Item }),
+    );
+  console.log(`[api] loaded ${items.length} Insights names from ${file}`);
+}
+
 async function main() {
   await ensureLocalInfra();
   if (process.env.LOCAL_SITE_ADMIN_SEED === "true") await seedLocalSiteAdmin();
+  const seedDir = insightsSeedDir(process.env);
+  if (seedDir) {
+    await seedInsightsNames(seedDir);
+    // The record panels read photos and notes from the table, not the snapshot.
+    await seedInsightsRecords(join(seedDir, "records.jsonl"));
+  }
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`[api] listening on http://localhost:${PORT}`);
     console.log(

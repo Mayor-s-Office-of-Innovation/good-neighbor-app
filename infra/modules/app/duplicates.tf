@@ -19,7 +19,7 @@ variable "duplicate_comparison_requests_per_second" {
 # Isolated duplicate evaluation and reversible product links. No existing analysis handler or queue changes.
 variable "enable_duplicate_detection" {
   type        = bool
-  default     = false
+  default     = true
   description = "Enable isolated duplicate evaluation only after analyzer comparison deployment and key provisioning."
 }
 variable "duplicate_analyzer_base_url" {
@@ -91,7 +91,15 @@ resource "aws_iam_role_policy" "duplicate_dispatch" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" },
     { Effect = "Allow", Action = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"], Resource = aws_dynamodb_table.app.stream_arn },
-    { Effect = "Allow", Action = ["dynamodb:PutItem"], Resource = aws_dynamodb_table.app.arn },
+    {
+      Effect   = "Allow",
+      Action   = ["dynamodb:PutItem"],
+      Resource = aws_dynamodb_table.app.arn,
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SITE#?*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
     { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = [aws_sqs_queue.duplicates.arn, aws_sqs_queue.duplicates_dlq.arn] },
     { Effect = "Allow", Action = ["kms:Decrypt", "kms:GenerateDataKey"], Resource = aws_kms_key.app.arn },
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.duplicates["duplicate-dispatch"].arn}:*" }
@@ -102,9 +110,28 @@ resource "aws_iam_role_policy" "duplicate_worker" {
   role = aws_iam_role.duplicate_worker.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" },
-    { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], Resource = aws_dynamodb_table.app.arn },
-    { Effect    = "Allow", Action = ["dynamodb:UpdateItem"], Resource = aws_dynamodb_table.app.arn,
-      Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["DUP_COMPARISON_PACER"] } }
+    {
+      Effect   = "Allow",
+      Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"],
+      Resource = aws_dynamodb_table.app.arn,
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SITE#?*", "DUP_COMPARISON_PACER"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    { Effect = "Allow", Action = ["dynamodb:UpdateItem"], Resource = aws_dynamodb_table.app.arn,
+      Condition = {
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["DUP_COMPARISON_PACER"] }
+        Null                        = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    # Link reconciliation updates the original task in the same transaction as the link.
+    { Effect = "Allow", Action = ["dynamodb:UpdateItem"], Resource = aws_dynamodb_table.app.arn,
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SITE#?*"] }
+        StringEquals              = { "dynamodb:EnclosingOperation" = "TransactWriteItems" }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
     },
     { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = aws_sqs_queue.duplicates_dlq.arn },
     # S3 requires bucket listing permission to return NoSuchKey for a cache miss.
@@ -208,6 +235,6 @@ resource "aws_cloudwatch_metric_alarm" "duplicate_dead_letters" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   dimensions          = { QueueName = aws_sqs_queue.duplicates_dlq.name }
-  alarm_actions       = [aws_sns_topic.alarms.arn]
+  alarm_actions       = local.duplicate_alarm_actions
   tags                = var.tags
 }

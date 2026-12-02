@@ -1,3 +1,14 @@
+import {
+  evidenceDeletionKey,
+  evidenceIds,
+  retractableTask,
+} from "../analysis/guidance/evidence-deletion.js";
+import { definitiveSilentFailure } from "../domain/silent-311-results.js";
+import {
+  withSilent311Guard,
+  Silent311Suppressed,
+  isSilent311Task,
+} from "../domain/silent-311.js";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { randomUUID } from "node:crypto";
 import {
@@ -15,11 +26,18 @@ import {
   taskWorklistDateGsi,
 } from "../handlers/keys.js";
 import { logServerError } from "../lib/log-server-error.js";
+import { deliverCityHelpNote } from "../task-updates/city-help-note.js";
+import {
+  reportSf311Failure,
+  reportSf311Results,
+  sf311Failure,
+} from "../integrations/sf311-observability.js";
 import {
   executeAppActions,
   eligibleTicketsForClosure,
   is311SubmissionEnabled,
   mergeAppActionResults,
+  sameAppAction,
   summarizeAppActionResults,
 } from "../analysis/guidance/app-actions.js";
 
@@ -35,9 +53,9 @@ const permanentReasons = new Set([
  * A tapped filing gives up on the queue's last delivery, so the task ends
  * `failed` (and the card offers retry) instead of the message reaching the
  * DLQ with the task stuck `queued`. Keep in sync with the submissions
- * queue's `maxReceiveCount` in infra/modules/app/lambda.tf.
+ * and dedicated 311 queues' `maxReceiveCount` in Terraform.
  */
-const MAX_FILING_ATTEMPTS = 5;
+export const MAX_FILING_ATTEMPTS = 5;
 
 /** @param {string | undefined} receiveCount
  * @param {number} [leaseWaitSeconds]
@@ -54,7 +72,7 @@ export function retryDelaySeconds(receiveCount, leaseWaitSeconds = 0) {
  * @param {import("../analysis/guidance/app-actions.js").AppActionResult} result
  */
 export function mergeBackgroundResult(prior, result) {
-  const previous = prior.find((entry) => entry.code === result.code);
+  const previous = prior.find((entry) => sameAppAction(entry, result));
   const payload = { ...previous?.payload, ...result.payload };
   for (const key of ["tickets", "closures"]) {
     const entries = new Map();
@@ -78,14 +96,36 @@ export function mergeBackgroundResult(prior, result) {
 /** @type {import("aws-lambda").SQSHandler} */
 export const handler = async (event) => {
   for (const record of event.Records) {
+    const attempt = Number(record.attributes?.ApproximateReceiveCount) || 1;
+    let message;
     try {
-      await runJob(JSON.parse(record.body), {
-        receiveCount: Number(record.attributes?.ApproximateReceiveCount) || 1,
+      message = JSON.parse(record.body);
+      await runJob(message, {
+        receiveCount: attempt,
       });
     } catch (error) {
+      if (!(/** @type {{sf311Reported?: boolean}} */ (error)?.sf311Reported)) {
+        reportSf311Failure("job", sf311Failure(error).reason, {
+          terminal: attempt >= MAX_FILING_ATTEMPTS,
+          attempt,
+          messageId: record.messageId,
+          jobId: message?.jobSk,
+          siteId: message?.siteId,
+          taskId: message?.taskId,
+        });
+      }
       // The dispatcher invokes us with one record and reports this rejection as
       // a partial batch failure. Never acknowledge a failed visibility update.
-      const { queueUrl } = getConfig();
+      const config = getConfig();
+      // Old messages still drain on submissions. A dedicated-queue URL must
+      // never be used with a receipt handle from the old queue.
+      const queueUrl =
+        config.sf311QueueUrl &&
+        record.eventSourceARN?.endsWith(
+          `:${config.sf311QueueUrl.split("/").pop()}`,
+        )
+          ? config.sf311QueueUrl
+          : config.queueUrl;
       const leaseWait = /** @type {{retryAfterSeconds?: number}} */ (error)
         ?.retryAfterSeconds;
       await sqs.send(
@@ -93,7 +133,7 @@ export const handler = async (event) => {
           QueueUrl: queueUrl,
           ReceiptHandle: record.receiptHandle,
           VisibilityTimeout: retryDelaySeconds(
-            record.attributes.ApproximateReceiveCount,
+            record.attributes?.ApproximateReceiveCount,
             leaseWait,
           ),
         }),
@@ -152,6 +192,7 @@ export async function runJob(message, delivery = {}) {
     )
     .catch(async (error) => {
       if (error?.name === "ConditionalCheckFailedException") {
+        error.code = "sf311_lease_contended";
         const lock = await read(lockKey);
         const remaining = Date.parse(lock?.sf311LeaseExpiresAt) - Date.now();
         if (Number.isFinite(remaining) && remaining > 0)
@@ -190,7 +231,22 @@ export async function runJob(message, delivery = {}) {
     results = next;
   };
   try {
+    // Notes run under the same per-task lock as filings and closures, but
+    // don't depend on the task's status.
+    if (job.trigger === "city_note") {
+      await sendQueuedCityNote({
+        tableName,
+        message,
+        jobKey,
+        job,
+        read,
+        attempt: delivery.receiveCount ?? 1,
+      });
+      return;
+    }
     let task = await read(key);
+    if (task && job.trigger !== "user_confirmed" && isSilent311Task(task))
+      await withSilent311Guard(String(task.createdAt || ""), async () => {});
     if (!task || task.status === "completing" || task.status === "resolving")
       throw new Error("SF311 task unavailable");
     for (const result of [
@@ -215,20 +271,65 @@ export async function runJob(message, delivery = {}) {
       });
       return;
     }
-    const alreadyFiled = results.some(
-      (result) =>
-        result.code === "create_311_ticket" && result.status === "submitted",
+    const guardedTask = { ...task, ...(task.silent311Snapshot || {}) };
+    /** @template T @param {() => Promise<T>} run */
+    const guard = (run) =>
+      isSilent311Task(guardedTask)
+        ? withSilent311Guard(String(guardedTask.createdAt || ""), run)
+        : run();
+    await guard(async () => {});
+    const silentActions =
+      /** @type {import("../analysis/guidance/app-actions.js").AppAction[]} */ (
+        guardedTask.appActions || []
+      ).filter(
+        (action) =>
+          action.code === "create_311_ticket" &&
+          action.payload?.executionTrigger === "task_created",
+      );
+    const alreadyFiled = silentActions.every((action) =>
+      results.some(
+        (result) =>
+          result.status === "submitted" &&
+          result.payload?.executionTrigger !== "user_confirmed" &&
+          sameAppAction(
+            {
+              ...result,
+              payload: {
+                ...result.payload,
+                executionTrigger: "task_created",
+              },
+            },
+            action,
+          ),
+      ),
     );
-    if (!["superseded", "deleted"].includes(task.status) && !alreadyFiled) {
-      const created = await executeAppActions(task.appActions || [], {
-        tableName,
-        siteId: message.siteId,
-        taskId: message.taskId,
-        task,
-        priorResults: results,
-        trigger: "task_created",
-        onCheckpoint: checkpoint,
-      });
+    // Read after claiming the lease: cleanup uses that same lease to exclude
+    // workers before superseding a task. A durable deletion intent also stops
+    // queued work while cleanup is awaiting retry.
+    const ids = evidenceIds(task);
+    const evidenceRemoved =
+      task.checkId &&
+      ids.length === 1 &&
+      retractableTask(task, ids[0]) &&
+      (await read(evidenceDeletionKey(message.siteId, task.checkId, ids[0])));
+    if (
+      !["superseded", "deleted"].includes(task.status) &&
+      !alreadyFiled &&
+      (!task.actionOverride || jobKey.sk.endsWith("#created")) &&
+      !evidenceRemoved
+    ) {
+      const created = await guard(async () =>
+        executeAppActions(guardedTask.appActions || [], {
+          tableName,
+          siteId: message.siteId,
+          taskId: message.taskId,
+          task: guardedTask,
+          priorResults: results,
+          trigger: "task_created",
+          onCheckpoint: checkpoint,
+        }),
+      );
+      await guard(async () => {});
       for (const result of created) await checkpoint(result);
     }
     // A user may have finished the work while the City filing was underway.
@@ -236,22 +337,34 @@ export async function runJob(message, delivery = {}) {
     if (!task || task.status === "completing")
       throw new Error("SF311 task changed; retry after completion");
     if (
-      task.status === "completed" &&
-      task.completionMethod !== "311_filed" &&
+      ((task.status === "completed" && task.completionMethod !== "311_filed") ||
+        (task.status === "superseded" &&
+          ["issue_deleted", "analysis_condition_rejected"].includes(
+            task.supersessionReason,
+          ))) &&
       eligibleTicketsForClosure(results).size
     ) {
-      const closed = await executeAppActions(
-        [{ code: "close_311_ticket", payload: {} }],
-        {
-          tableName,
-          siteId: message.siteId,
-          taskId: message.taskId,
-          task,
-          priorResults: results,
-          onCheckpoint: checkpoint,
-          reconcile311Closures: true,
-        },
+      const closurePayload =
+        task.status === "superseded" ? { closedReasonCode: "3" } : {};
+      const closed = await guard(async () =>
+        executeAppActions(
+          [
+            {
+              code: "close_311_ticket",
+              payload: closurePayload,
+            },
+          ],
+          {
+            tableName,
+            siteId: message.siteId,
+            taskId: message.taskId,
+            task,
+            priorResults: results,
+            onCheckpoint: checkpoint,
+          },
+        ),
       );
+      await guard(async () => {});
       for (const result of closed) await checkpoint(result);
     }
     // Re-read after remote calls; only merge integration fields, never replace
@@ -262,7 +375,16 @@ export async function runJob(message, delivery = {}) {
     let merged = task.appActionResults || [];
     for (const result of results)
       merged = mergeBackgroundResult(merged, result);
-    const failures = results.filter((result) =>
+    // Retain every checkpoint, but evaluate only this background job's work.
+    // A proven no-ticket failure becomes historical when its action is replaced.
+    // Unknown or partial outcomes remain eligible for reconciliation/alerts.
+    const jobResults = results.filter(
+      (result) =>
+        result.payload?.executionTrigger !== "user_confirmed" &&
+        (silentActions.some((action) => sameAppAction(result, action)) ||
+          !definitiveSilentFailure(result)),
+    );
+    const failures = jobResults.filter((result) =>
       ["failed", "partial"].includes(result.status),
     );
     // Only definitive validation failures are terminal. Partial/uncertain City
@@ -294,6 +416,9 @@ export async function runJob(message, delivery = {}) {
                 "SET appActionResults = :results, appActionStatus = :actionStatus",
               ConditionExpression:
                 "#status = :status AND " +
+                (task.appActionStatus !== undefined
+                  ? "appActionStatus = :priorStatus AND "
+                  : "attribute_not_exists(appActionStatus) AND ") +
                 (task.appActionResults
                   ? "appActionResults = :prior"
                   : "attribute_not_exists(appActionResults)"),
@@ -301,7 +426,15 @@ export async function runJob(message, delivery = {}) {
               ExpressionAttributeValues: {
                 ":status": task.status,
                 ":results": merged,
-                ":actionStatus": summarizeAppActionResults(merged),
+                // An older silent job must not mark a newly queued deliberate
+                // filing as submitted (which would make its worker abandon it).
+                ":actionStatus":
+                  task.inProgressActionKind === "311_filed"
+                    ? task.appActionStatus
+                    : summarizeAppActionResults(merged),
+                ...(task.appActionStatus !== undefined
+                  ? { ":priorStatus": task.appActionStatus }
+                  : {}),
                 ...(task.appActionResults
                   ? { ":prior": task.appActionResults }
                   : {}),
@@ -323,8 +456,33 @@ export async function runJob(message, delivery = {}) {
         ],
       }),
     );
+    reportSf311Results(jobResults, {
+      terminal: terminal || (delivery.receiveCount ?? 1) >= MAX_FILING_ATTEMPTS,
+      attempt: delivery.receiveCount ?? 1,
+      jobId: message.jobSk,
+      taskId: message.taskId,
+      siteId: message.siteId,
+    });
     if (retry)
-      throw new Error("SF311 action failed; retry from durable checkpoint");
+      throw Object.assign(
+        new Error("SF311 action failed; retry from durable checkpoint"),
+        { sf311Reported: true },
+      );
+  } catch (error) {
+    if (!(error instanceof Silent311Suppressed)) throw error;
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: jobKey,
+        UpdateExpression:
+          "SET #status = :complete, suppressionReason = :reason",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":complete": "complete",
+          ":reason": "silent_filing_disabled",
+        },
+      }),
+    );
   } finally {
     try {
       await ddb.send(
@@ -346,6 +504,120 @@ export async function runJob(message, delivery = {}) {
         });
     }
   }
+}
+
+/**
+ * A "City help is no longer needed" note queued by the task-updates handler.
+ * Delivery itself (claim, send, reconcile, never blindly resend) lives in
+ * `task-updates/city-help-note.js`; this reads the note's `cityNoteStatus`
+ * afterwards to decide what happens to the job:
+ * - `sent` or `suppressed` (or nothing to send): `complete`;
+ * - `failed` (HUB rejected it): job `failed`, no retry;
+ * - `pending` or `unknown`: throw so SQS redelivers with backoff. On the last
+ *   delivery the job is `failed` and an alert fires. A `pending` note (never
+ *   sent) becomes `failed`; an `unknown` one (may have arrived) stays as is
+ *   for an operator to check.
+ * @param {object} ctx
+ * @param {string} ctx.tableName
+ * @param {{siteId: string, taskId: string, jobSk: string}} ctx.message
+ * @param {{pk: string, sk: string}} ctx.jobKey
+ * @param {Record<string, any>} ctx.job
+ * @param {(key: {pk: string, sk: string}) => Promise<Record<string, any> | undefined>} ctx.read
+ * @param {number} ctx.attempt
+ * @returns {Promise<void>}
+ */
+async function sendQueuedCityNote(ctx) {
+  const { tableName, message, jobKey, job } = ctx;
+  const { siteId, taskId } = message;
+  /**
+   * @param {string} status
+   * @param {string} [reason]
+   * @returns {Promise<unknown>}
+   */
+  const finishJob = (status, reason) =>
+    ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: jobKey,
+        UpdateExpression: reason
+          ? "SET #status = :status, failureReason = :reason"
+          : "SET #status = :status",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":status": status,
+          ...(reason ? { ":reason": reason } : {}),
+        },
+      }),
+    );
+  const updateKey = job.updateSk
+    ? { pk: jobKey.pk, sk: String(job.updateSk) }
+    : job.updateId && job.updateOccurredAt
+      ? taskUpdateKey(
+          siteId,
+          taskId,
+          String(job.updateOccurredAt),
+          String(job.updateId),
+        )
+      : undefined;
+  const update = updateKey ? await ctx.read(updateKey) : undefined;
+  if (!updateKey || !update || update.taskId !== taskId)
+    return void (await finishJob("abandoned"));
+
+  const delivered = await deliverCityHelpNote(tableName, siteId, update, {
+    terminal: false,
+    failOnRejection: true,
+  });
+  if (delivered) return void (await finishJob("complete"));
+  const notes = Array.isArray(update.cityNotes) ? update.cityNotes : [update];
+  const outstanding = notes.filter(
+    (note) => !["sent", "suppressed", "failed"].includes(note.cityNoteStatus),
+  );
+  if (
+    !outstanding.length &&
+    notes.some((note) => note.cityNoteStatus === "failed")
+  )
+    return void (await finishJob("failed", "note_rejected"));
+  if (ctx.attempt < MAX_FILING_ATTEMPTS)
+    throw Object.assign(
+      new Error("City note not confirmed; retry from its delivery record"),
+      { sf311Reported: true },
+    );
+
+  const neverSent = outstanding.every(
+    (note) => note.cityNoteStatus === "pending",
+  );
+  const reason = neverSent ? "note_not_sent" : "note_delivery_unknown";
+  reportSf311Failure("note", neverSent ? "sf311_error" : reason, {
+    terminal: true,
+    attempt: ctx.attempt,
+    jobId: message.jobSk,
+    taskId,
+    siteId,
+  });
+  // Only a note no attempt ever sent is safe to call failed.
+  for (const [index, note] of notes.entries()) {
+    if (note.cityNoteStatus !== "pending") continue;
+    const prefix = Array.isArray(update.cityNotes)
+      ? `cityNotes[${index}].`
+      : "";
+    await ddb
+      .send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: updateKey,
+          UpdateExpression: `SET ${prefix}cityNoteStatus = :failed`,
+          ConditionExpression: `${prefix}cityNoteStatus = :pending AND attribute_not_exists(${prefix}cityNoteLeaseExpiresAt)`,
+          ExpressionAttributeValues: {
+            ":failed": "failed",
+            ":pending": "pending",
+          },
+        }),
+      )
+      .catch((error) => {
+        if (error?.name !== "ConditionalCheckFailedException") throw error;
+      });
+  }
+  await finishJob("failed", reason);
 }
 
 /**
@@ -552,6 +824,21 @@ async function fileUserConfirmed(ctx) {
     }),
   );
   if (!filed) {
+    const failureContext = {
+      terminal: !retry,
+      attempt: ctx.attempt,
+      jobId: jobKey.sk,
+      taskId,
+      siteId,
+    };
+    if (filing && ["failed", "partial"].includes(filing.status))
+      reportSf311Results([filing], failureContext);
+    else
+      reportSf311Failure(
+        "create",
+        filing?.reason ?? "app_action_failed",
+        failureContext,
+      );
     // Logged on every failed attempt, retried or not, so the reason HUB gave
     // is visible next to the worker's generic retry error.
     logServerError(
@@ -559,6 +846,7 @@ async function fileUserConfirmed(ctx) {
       new Error(String(filing?.reason ?? "app action failed")),
       {
         extra: {
+          integration: "sf311",
           eventType: "311_app_action_failed",
           taskId,
           siteId,
@@ -577,5 +865,9 @@ async function fileUserConfirmed(ctx) {
       },
     );
   }
-  if (retry) throw new Error("SF311 filing failed; retry from checkpoint");
+  if (retry)
+    throw Object.assign(
+      new Error("SF311 filing failed; retry from checkpoint"),
+      { sf311Reported: true },
+    );
 }

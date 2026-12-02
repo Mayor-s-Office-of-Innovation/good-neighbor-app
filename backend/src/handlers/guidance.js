@@ -5,6 +5,7 @@ import { jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import {
   answerCondition,
+  withConditionDismissals,
   completeTaskWithAppActions,
   getAssessmentGuidance,
   getPublishedAssessmentGuidance,
@@ -21,7 +22,6 @@ import {
   readUpdateById,
 } from "../task-updates/task-update-store.js";
 
-const MAX_ASSESSMENT_CONDITIONS = 49;
 const MAX_ASSESSMENT_BYTES = 64 * 1024;
 
 /**
@@ -128,11 +128,6 @@ function normalizeAssessmentBody(body) {
       },
     };
   });
-  if (conditions.length > MAX_ASSESSMENT_CONDITIONS) {
-    throw new Error(
-      `Too many conditions: maximum is ${MAX_ASSESSMENT_CONDITIONS}`,
-    );
-  }
 
   const reportedAt =
     typeof input.reportedAt === "string"
@@ -300,16 +295,24 @@ export const evaluateAssessment = async (event) => {
   } catch (err) {
     if (
       err instanceof Error &&
-      ["AssessmentRevisionConflict", "TaskTransitionConflict"].includes(
-        err.name,
-      )
+      [
+        "AssessmentRevisionConflict",
+        "TaskTransitionConflict",
+        "TransactionTooLarge",
+      ].includes(err.name)
     ) {
       const existing = await getPublishedAssessmentGuidance({
         tableName: dynamoTable,
         siteId,
         assessmentId: input.assessmentId,
       });
-      if (existing.assessment) return jsonResponse(200, existing);
+      if (existing.assessment)
+        return jsonResponse(
+          200,
+          await withConditionDismissals(dynamoTable, siteId, existing),
+        );
+      if (err.name === "TransactionTooLarge")
+        return jsonResponse(400, { error: err.message });
       return jsonResponse(409, { code: err.name, error: err.message });
     }
     if (err instanceof Error && err.name === "TransactionCanceledException") {
@@ -318,15 +321,16 @@ export const evaluateAssessment = async (event) => {
         siteId,
         assessmentId: input.assessmentId,
       });
-      if (existing.assessment) return jsonResponse(200, existing);
+      if (existing.assessment)
+        return jsonResponse(
+          200,
+          await withConditionDismissals(dynamoTable, siteId, existing),
+        );
       return jsonResponse(409, {
         error: "Assessment evaluation was not stored",
       });
     }
-    if (
-      err instanceof Error &&
-      ["TransactionTooLarge", "InvalidAssessmentRevision"].includes(err.name)
-    ) {
+    if (err instanceof Error && err.name === "InvalidAssessmentRevision") {
       return jsonResponse(400, { error: err.message });
     }
     throw err;
@@ -358,7 +362,10 @@ export const getGuidance = async (event) => {
   }
   if (!result.assessment)
     return jsonResponse(404, { error: "Assessment not found" });
-  return jsonResponse(200, result);
+  return jsonResponse(
+    200,
+    await withConditionDismissals(dynamoTable, siteId, result),
+  );
 };
 
 /**
@@ -388,18 +395,22 @@ async function recoverAnsweredCondition({
   conditionId,
   answers,
 }) {
-  const guidance = await getAssessmentGuidance({
+  const guidance = await withConditionDismissals(
     tableName,
     siteId,
-    assessmentId,
-  });
+    await getAssessmentGuidance({
+      tableName,
+      siteId,
+      assessmentId,
+    }),
+  );
   const condition = guidance.conditions.find(
     (item) => item.conditionId === conditionId,
   );
   if (
     !guidance.assessment ||
     !condition ||
-    condition.status === "needs_answer"
+    ["needs_answer", "rejected"].includes(String(condition.status))
   ) {
     return null;
   }
@@ -467,7 +478,10 @@ export const submitConditionAnswers = async (event) => {
     });
     return jsonResponse(200, result);
   } catch (err) {
-    if (err instanceof Error && err.name === "AssessmentRevisionConflict") {
+    if (
+      err instanceof Error &&
+      ["AssessmentRevisionConflict", "ConditionDismissed"].includes(err.name)
+    ) {
       return jsonResponse(409, { code: err.name, error: err.message });
     }
     if (err instanceof Error && err.name === "NotFound") {

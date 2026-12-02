@@ -11,7 +11,9 @@ import {
 } from "../domain/check-completions.js";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
+import { logServerError } from "../lib/log-server-error.js";
+import { mediaPathsFor } from "../lib/media-cookie.js";
 import { deriveSiteId } from "../lib/principal.js";
 import { synthesizeCheck } from "../analysis/synthesize-check.js";
 import { emitMetrics } from "../lib/metrics.js";
@@ -25,12 +27,21 @@ import {
   sitePk,
 } from "./keys.js";
 
+// Keep full check headers and analysis payloads out of the batch read. sk and
+// analysisGeneration are needed to select current rows, including legacy data.
+const CARD_EVIDENCE_PROJECTION = {
+  ProjectionExpression:
+    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key",
+  ExpressionAttributeNames: { "#text": "text" },
+};
+
 /**
  * Read every page for one check's header + children from the base table.
  * @param {string} dynamoTable
  * @param {string} siteId
  * @param {string} checkId
  * @param {boolean} [consistentRead]
+ * @param {typeof CARD_EVIDENCE_PROJECTION} [projection]
  * @returns {Promise<any[]>}
  */
 async function queryAllCheckItems(
@@ -38,6 +49,7 @@ async function queryAllCheckItems(
   siteId,
   checkId,
   consistentRead = false,
+  projection,
 ) {
   /** @type {Record<string, unknown> | undefined} */
   let startKey;
@@ -48,6 +60,7 @@ async function queryAllCheckItems(
     const result = await ddb.send(
       new QueryCommand({
         TableName: dynamoTable,
+        ...projection,
         ...(consistentRead ? { ConsistentRead: true } : {}),
         KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
         ExpressionAttributeValues: {
@@ -221,7 +234,7 @@ export const completeCheck = async (event) => {
   const artifactPrefix = checkArtifactPrefix(checkId);
   const analysisPrefix = checkAnalysisPrefix(checkId);
   const artifacts = items.filter((it) => it.sk.startsWith(artifactPrefix));
-  const analyses = items.filter((it) => it.sk.startsWith(analysisPrefix));
+  const analyses = currentAnalyses(items, analysisPrefix, artifacts);
 
   // Coverage: every registered artifact must have SOME ANALYSIS# item (analyzed
   // or failed marker). Skip when already completed so re-completion stays a
@@ -438,14 +451,29 @@ export const getCaptureGuidance = async (event) => {
 export const listChecks = async (event) => {
   const { dynamoTable } = getConfig();
   const siteId = deriveSiteId(event);
+  const { checks, nextToken } = await loadChecks(dynamoTable, siteId, {
+    limit: parseLimit(event.queryStringParameters?.limit),
+    startKey: decodeCursor(event.queryStringParameters?.nextToken),
+  });
+  return jsonResponse(200, {
+    checks,
+    ...(nextToken ? { nextToken } : {}),
+  });
+};
 
-  const rawLimit = Number(event.queryStringParameters?.limit);
-  const limit =
-    Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.floor(rawLimit)
-      : undefined;
-  const startKey = decodeCursor(event.queryStringParameters?.nextToken);
-
+/**
+ * One page of the site's checks, newest first, from GSI1. Shared by
+ * GET /v1/checks and GET /v1/home.
+ * @param {string} dynamoTable
+ * @param {string} siteId
+ * @param {{ limit?: number, startKey?: Record<string, unknown> }} [page]
+ * @returns {Promise<{ checks: Record<string, any>[], nextToken?: string }>}
+ */
+export async function loadChecks(
+  dynamoTable,
+  siteId,
+  { limit, startKey } = {},
+) {
   const result = await ddb.send(
     new QueryCommand({
       TableName: dynamoTable,
@@ -457,13 +485,11 @@ export const listChecks = async (event) => {
       ...(startKey ? { ExclusiveStartKey: startKey } : {}),
     }),
   );
-
-  const nextToken = encodeCursor(result.LastEvaluatedKey);
-  return jsonResponse(200, {
+  return {
     checks: result.Items ?? [],
-    ...(nextToken ? { nextToken } : {}),
-  });
-};
+    nextToken: encodeCursor(result.LastEvaluatedKey),
+  };
+}
 
 /**
  * GET /v1/checks/{checkId} — one check with its artifacts and analyses, read in
@@ -478,16 +504,133 @@ export const getCheck = async (event) => {
   const checkId = event.pathParameters?.checkId;
   if (!checkId) return jsonResponse(400, { error: "Missing checkId" });
 
-  const items = await queryAllCheckItems(dynamoTable, siteId, checkId);
-  const headerSk = checkHeaderKey(siteId, checkId).sk;
-  const header = items.find((it) => it.sk === headerSk);
-  if (!header) return jsonResponse(404, { error: "Check not found" });
-
-  const artifactPrefix = checkArtifactPrefix(checkId);
-  const analysisPrefix = checkAnalysisPrefix(checkId);
-  return jsonResponse(200, {
-    check: header,
-    artifacts: items.filter((it) => it.sk.startsWith(artifactPrefix)),
-    analyses: items.filter((it) => it.sk.startsWith(analysisPrefix)),
-  });
+  const detail = await loadCheckDetail(dynamoTable, siteId, checkId);
+  return detail
+    ? jsonResponse(200, detail)
+    : jsonResponse(404, { error: "Check not found" });
 };
+
+/** @param {string} dynamoTable @param {string} siteId @param {string} checkId
+ * @param {typeof CARD_EVIDENCE_PROJECTION} [projection]
+ */
+async function loadCheckDetail(dynamoTable, siteId, checkId, projection) {
+  const items = await queryAllCheckItems(
+    dynamoTable,
+    siteId,
+    checkId,
+    true,
+    projection,
+  );
+  const headerSk = checkHeaderKey(siteId, checkId).sk;
+  const check = items.find((it) => it.sk === headerSk);
+  if (!check) return null;
+  const artifactPrefix = checkArtifactPrefix(checkId);
+  // Viewer media paths ride along when signed cookies are on, so the client
+  // needs no per-photo signing request for these artifacts.
+  const artifacts = items
+    .filter((it) => it.sk.startsWith(artifactPrefix))
+    .map((it) => ({ ...it, ...mediaPathsFor(it, { siteId, checkId }) }));
+  return {
+    check,
+    artifacts,
+    analyses: currentAnalyses(items, checkAnalysisPrefix(checkId), artifacts),
+  };
+}
+
+/** Card evidence for up to five checks in the authenticated site.
+ * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
+ */
+export const getCheckEvidenceBatch = async (event) => {
+  const siteId = deriveSiteId(event);
+  const { dynamoTable } = getConfig();
+  let body;
+  try {
+    body = readJsonBody(event);
+  } catch {
+    return jsonResponse(400, { error: "Invalid JSON body" });
+  }
+  const ids =
+    body && typeof body === "object" && "checkIds" in body && body.checkIds;
+  if (
+    !Array.isArray(ids) ||
+    ids.length < 1 ||
+    ids.length > 5 ||
+    !ids.every(
+      (id) =>
+        typeof id === "string" &&
+        id.trim() &&
+        Buffer.byteLength(checkHeaderKey(siteId, id).sk) <= 1024,
+    )
+  ) {
+    return jsonResponse(400, { error: "Expected one to five check IDs" });
+  }
+  const results = await Promise.all(
+    [...new Set(ids)].map(async (checkId) => {
+      try {
+        const detail = await loadCheckDetail(
+          dynamoTable,
+          siteId,
+          checkId,
+          CARD_EVIDENCE_PROJECTION,
+        );
+        if (!detail) return { checkId, status: 404 };
+        return {
+          checkId,
+          status: 200,
+          artifacts: detail.artifacts.map(
+            ({
+              artifactId,
+              text,
+              placeName,
+              georeferencedAddress,
+              s3Key,
+              contentType,
+              mediaPath,
+              thumbnailPath,
+            }) => ({
+              artifactId,
+              text,
+              placeName,
+              georeferencedAddress,
+              s3Key,
+              contentType,
+              ...(mediaPath ? { mediaPath } : {}),
+              ...(thumbnailPath ? { thumbnailPath } : {}),
+            }),
+          ),
+          analyses: detail.analyses.map(
+            ({ artifactId, georeferencedAddress }) => ({
+              artifactId,
+              georeferencedAddress,
+            }),
+          ),
+        };
+      } catch (error) {
+        logServerError("api POST /v1/checks:evidence", error, {
+          reqId: event.requestContext.requestId,
+        });
+        return { checkId, status: 500 };
+      }
+    }),
+  );
+  return jsonResponse(
+    results.every((result) => result.status === 500) ? 500 : 200,
+    { results },
+  );
+};
+
+/** Exclude a previous generation while its replacement is pending.
+ * @param {any[]} items @param {string} prefix @param {any[]} artifacts
+ */
+function currentAnalyses(items, prefix, artifacts) {
+  return items.filter(
+    (it) =>
+      it.sk.startsWith(prefix) &&
+      artifacts.every(
+        (artifact) =>
+          artifact.artifactId !== it.artifactId ||
+          !artifact.analysisGeneration ||
+          artifact.analysisGeneration === it.analysisGeneration,
+      ),
+  );
+}

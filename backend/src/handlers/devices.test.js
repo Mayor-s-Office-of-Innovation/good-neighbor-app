@@ -1,6 +1,10 @@
+import { checkCodeAttemptLimit } from "./code-attempt-limit.js";
+vi.mock("./code-attempt-limit.js", () => ({
+  checkCodeAttemptLimit: vi.fn(async () => null),
+}));
 import { TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock the Document Client so the handlers' writes hit a spy, not AWS.
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
@@ -130,6 +134,7 @@ function transactionCanceled(reasons) {
 
 beforeEach(() => {
   send.mockReset();
+  vi.mocked(checkCodeAttemptLimit).mockReset().mockResolvedValue(null);
   withSecret("test-secret-0123456789abcdef");
 });
 
@@ -137,6 +142,35 @@ describe("registerDevice", () => {
   it("400s without a code", async () => {
     const res = await callRegister({});
     expect(res.statusCode).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed codes before spending budget or resolving credentials", async () => {
+    expect((await callRegister({ code: "bad" })).statusCode).toBe(401);
+    expect(checkCodeAttemptLimit).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("returns budget throttling before any direct registration lookup", async () => {
+    const limited = {
+      statusCode: 429,
+      headers: { "retry-after": "300" },
+      body: JSON.stringify({ error: "code_attempts_limited" }),
+    };
+    vi.mocked(checkCodeAttemptLimit).mockResolvedValueOnce(limited);
+    expect(await callRegister({ code: "a1b-2c3" })).toEqual(limited);
+    expect(checkCodeAttemptLimit).toHaveBeenCalledWith(
+      undefined,
+      "register",
+      expect.any(Object),
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the shared budget store is unavailable", async () => {
+    const error = new Error("budget unavailable");
+    vi.mocked(checkCodeAttemptLimit).mockRejectedValueOnce(error);
+    await expect(callRegister({ code: "ABC123" })).rejects.toBe(error);
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -259,8 +293,64 @@ describe("registerDevice", () => {
     expect(item.registeredAt).toBe("2026-01-01T00:00:00.000Z");
     // …and advances the session generation (old tokens die).
     expect(item.tokenGeneration).toBe(5);
+    expect(item.sessionStartGeneration).toBe(5);
+    expect(send.mock.calls[4][0].input.TransactItems[0].Put).toMatchObject({
+      ConditionExpression: expect.stringContaining(
+        "tokenGeneration = :previousGeneration",
+      ),
+      ExpressionAttributeNames: { "#status": "status" },
+      ExpressionAttributeValues: {
+        ":previousGeneration": 4,
+        ":active": "active",
+      },
+    });
     expect(JSON.parse(res.body).tokenGeneration).toBe(5);
   });
+
+  it.each(["../escape", "bad#id", "ab", "a b c", "a".repeat(101)])(
+    "400s on a malformed caller-supplied deviceId (%s) before lookup",
+    async (badId) => {
+      const res = await callRegister({ code: "123456", deviceId: badId });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toEqual({ error: "invalid_device_id" });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["revoked", { status: "revoked" }],
+    ["suspended", { status: "suspended" }],
+    ["physical-device-bound", { status: "active", physicalDeviceId: "pd-1" }],
+    ["membership-bound", { status: "active", membershipId: "m-1" }],
+  ])(
+    "409s and refuses to overwrite a %s device row on re-registration",
+    async (_label, extra) => {
+      send
+        .mockResolvedValueOnce({}) // dynamic setup-code lookup
+        .mockResolvedValueOnce({ Item: SITE_CODE_ITEM }) // legacy site-code lookup
+        .mockResolvedValueOnce({ Item: { status: "active" } }) // site status lookup
+        .mockResolvedValueOnce({
+          Item: {
+            deviceId: "dev-locked",
+            siteId: "site-1",
+            label: "Front desk",
+            registeredAt: "2026-01-01T00:00:00.000Z",
+            tokenGeneration: 4,
+            ...extra,
+          },
+        });
+
+      const res = await callRegister({
+        code: "123456",
+        deviceId: "dev-locked",
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body)).toEqual({
+        error: "device_registration_unavailable",
+      });
+      expect(send).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it("401s when dynamic setup-code consumption fails its condition", async () => {
     send
@@ -299,6 +389,7 @@ describe("registerDevice", () => {
 });
 
 describe("refreshDeviceToken", () => {
+  afterEach(() => expect(checkCodeAttemptLimit).not.toHaveBeenCalled());
   /**
    * Mint a real refresh token and stub the DEVICE# item it validates against.
    * @param {{ generation?: number }} [opts]
@@ -333,6 +424,63 @@ describe("refreshDeviceToken", () => {
     const res = await callRefresh({});
     expect(res.statusCode).toBe(400);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("renews the site's media cookies with the session when media cookies are on", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    vi.stubEnv("MEDIA_KEY_PAIR_ID", "K2EXAMPLE");
+    vi.stubEnv(
+      "MEDIA_SIGNING_KEY",
+      privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    );
+    vi.stubEnv("PROVIDER_APP_URL", "https://app.example.org/");
+    const token = await setupRefresh();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1500 * 1000));
+    try {
+      const res = await callRefresh({ refreshToken: token });
+      expect(res.statusCode).toBe(200);
+      const cookies = /** @type {string[]} */ (
+        /** @type {any} */ (res).cookies
+      );
+      expect(cookies.map((c) => c.split("=")[0])).toEqual([
+        "CloudFront-Policy",
+        "CloudFront-Signature",
+        "CloudFront-Key-Pair-Id",
+      ]);
+      const policy = Buffer.from(
+        cookies[0]
+          .split(";")[0]
+          .slice("CloudFront-Policy=".length)
+          .replaceAll("-", "+")
+          .replaceAll("_", "=")
+          .replaceAll("~", "/"),
+        "base64",
+      ).toString("utf8");
+      expect(JSON.parse(policy).Statement[0].Resource).toBe(
+        "https://app.example.org/checks/site-1/*",
+      );
+      expect(cookies[0]).toContain(
+        "Path=/checks; Max-Age=3600; Secure; HttpOnly",
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sets no cookies while media cookies are off", async () => {
+    const token = await setupRefresh();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1500 * 1000));
+    try {
+      const res = await callRefresh({ refreshToken: token });
+      expect(res.statusCode).toBe(200);
+      expect(res).not.toHaveProperty("cookies");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("401s a non-refresh access token", async () => {

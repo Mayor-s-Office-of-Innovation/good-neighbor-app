@@ -2,6 +2,71 @@
 
 *Policy operations log for the action/escalation rulebase.*
 
+## actions-escalations-v11 - 2026-11-05
+
+- Activates all 39 rules from `GNP - rules-corrected-2.csv`, preserved as
+  `backend/src/analysis/guidance/sources/GNP-rules-v11.csv`. Prior catalogs and
+  saved assessments retain their original rules and answers.
+- DISTRESS-3 now consistently uses SFPD non-emergency (415-553-0123) in its
+  routing, action, button, and guidance. FECES-1 explicitly assigns agency 76;
+  TENTS-1 simplifies its agency label; ANIMAL-3 and PARKING-1 update service codes.
+- Preserves the 14 definitions supplied as `GNP - rules.csv` as
+  `GNP-categories-v3.csv`. Definitions distinguish ordinary leaves from litter,
+  pavement repairs from graffiti, and evidenced parking violations from
+  proximity alone. Synchronized the source with analyzer commit `69769f5`
+  ([PR #62](https://github.com/Mayor-s-Office-of-Innovation/street-conditions-analysis/pull/62)),
+  restoring its complete Animals description safeguards and the Blocked doorway
+  or sidewalk severity 0–1 distinction between easy passage and meaningful
+  obstruction. The app now pins `good-neighbor-app@3.0.0`, following successful
+  explicit-version endpoint checks and synthetic analyses in dev and prod on
+  2026-11-05. Both returned rubric `3.0.0`, grade Excellent, and zero concerns
+  for a clear-scene text including natural leaves and ordinary pavement repairs;
+  input retention and signed-URL return were disabled. Historical stored rubric
+  references and action policy `actions-escalations-v11` remain unchanged.
+  The live smoke script now checks the exact rubric endpoint and response version.
+- Bulky classifier fallbacks now use `1.1.4.7.21.0` for empty, unknown, malformed,
+  or failed classifications. Recognized labels retain their explicit mappings.
+- Silent ticket resolution retains UpdateSR type 11, reason 1 (resolved).
+  User deletion of an issue now atomically queues cancellation, using type 11,
+  reason 3 (cancelled), for submitted agency-76 tickets. The existing worker
+  lease and checkpoints also handle deletion during a filing and delivery
+  retries. City-owned tickets are excluded. Submission and silent-workflow
+  controls still apply. Evidence-only deletion retains externally acted-on tasks.
+- Marking a manual City-ticket issue resolved now sends UpdateSR type 5,
+  subtype 2, to each open, real City ticket recorded on the task. The note uses
+  the authenticated site name, says City assistance is no longer needed, and
+  identifies the resolution as site-reported and not independently verified.
+  Delivery state is saved atomically with resolution; success requires City
+  confirmation, and retries reuse the saved payloads and delivery checkpoints.
+  The separate City-help-no-longer-needed choice retains its original note.
+  Neither note closes the City-owned ticket.
+
+## actions-escalations-v10 - 2026-10-28
+
+- Supersedes v9 for new assessments with all 39 rules from `GNP - rubrics-5.csv`,
+  preserved as `backend/src/analysis/guidance/sources/GNP-rules-v10.csv`.
+- BULKY-1 is a Phone call to Recology at the supplied number, with the updated
+  action text. It uses standard phone-action behavior without a ticker override.
+- Retains v9's predicate-aware `likely_to_leave` handling, medical severity routing,
+  guidance wording, and saved button-label support.
+- Keeps v9 and earlier catalogs available for saved assessments and task snapshots;
+  historical answer keys and pickup behavior are unchanged.
+
+## actions-escalations-v9 - 2026-10-28
+
+- Imports the final `GNP - rubrics-3.csv` supplied on 2026-10-28 (39 rules),
+  preserved in `backend/src/analysis/guidance/sources/GNP-rules-v9.csv`.
+  Imports the approved wording without editorial changes.
+- THREAT-1/2 use `likely_to_leave`: Yes selects the sidewalk action, No selects
+  the SFPD non-emergency call. Question keys follow that corrected predicate;
+  older catalogs retain `refusal_leave` and their original answer behavior.
+- Updates BLOCK-1 and DISTRESS-2/3 guidance and DISTRESS-3's action text.
+  MED-3 applies to severity 4–5; severity 1–3 follows the medical-help answer.
+- Preserves supplied routing, phone numbers, and expected response times,
+  which apply to the responsible party (site or outside agency) for each rule.
+- New assessments use v9. Earlier catalogs, saved task snapshots, and their
+  translations remain available. The frontend uses v9's saved button labels.
+
 ## actions-escalations-v8 - 2026-10-15
 
 - Imports `GNP - rubrics-3.csv` (39 rules). Removes full phone numbers from nine
@@ -19,8 +84,8 @@
   wider viewports retain the checkbox without dialing.
 - Corrects BLOCK-3's primary agency to SFPD and THREAT-1's number to
   415-553-0123. ANIMAL-4 and THREAT-3 have Moderate weighting.
-- Removes the Can't do this mutation and controls. Historical records remain
-  readable. Earlier policy catalogs remain registered.
+- Removes the deprecated task-decline mutation and controls. Earlier policy
+  catalogs remain registered.
 
 ## actions-escalations-v6 - 2026-10-08
 
