@@ -120,8 +120,8 @@ variable "setup_code_dev_dkim_tokens" {
 variable "alarm_emails" {
   description = "Email addresses subscribed to the CloudWatch alarm SNS topics (home region + us-east-1). Each address receives one confirmation email per topic. Empty = topics exist, nobody is notified."
   type        = list(string)
-  # SNS delivers to both simultaneously; primary/secondary response ownership
-  # and acknowledgment are documented in the observability runbook.
+  # SNS delivers to every address simultaneously; response ownership and
+  # acknowledgment are documented in the observability runbook.
   default = ["aaron.hans@sf.gov", "beaudry.kock@sfgov.org"]
 }
 

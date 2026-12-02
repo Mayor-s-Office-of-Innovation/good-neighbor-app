@@ -1,8 +1,8 @@
 # Recovery drills: queues and database
 
 Use this runbook with [observability.md](observability.md) and the
-[media safeguards](media-safeguards.md). Aaron Hans is the production primary;
-Beaudry Kock is secondary. Record the incident/drill owner, AWS account, region,
+[media safeguards](media-safeguards.md). The Mayor's Office of Innovation is the
+production responder. Record the incident/drill owner, AWS account, region,
 target names, timestamps, observations, and cleanup in an issue. Keep credentials,
 enrollment links, message text, and private media out of incident records.
 

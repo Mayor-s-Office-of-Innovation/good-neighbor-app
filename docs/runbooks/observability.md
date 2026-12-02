@@ -99,13 +99,12 @@ topic** (two in total) and is silent until confirmed.
 
 Production response ownership is:
 
-| Responsibility                                      | Responder                |
-| --------------------------------------------------- | ------------------------ |
-| Primary: acknowledge, diagnose, coordinate recovery | `aaron.hans@sf.gov`      |
-| Secondary: cover the primary and assist recovery    | `beaudry.kock@sfgov.org` |
+| Responsibility                             | Responder                    |
+| ------------------------------------------ | ---------------------------- |
+| Acknowledge, diagnose, coordinate recovery | Mayor's Office of Innovation |
 
-SNS emails both people simultaneously. It does not wait for the primary, track
-acknowledgment, or escalate automatically. Record the incident owner and
+SNS emails every address in `alarm_emails` simultaneously. It does not track
+acknowledgment or escalate automatically. Record the incident owner and
 acknowledgment in the incident issue; do not treat this as a staffed 24-hour
 paging service without agreed coverage and response times. DEV retains its own
 recipient configuration.

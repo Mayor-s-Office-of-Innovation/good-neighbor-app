@@ -56,6 +56,9 @@ jobs:
       - name: Test frontend asset publication
         run: node --test scripts/publish-web-assets.test.mjs
 
+      - name: Test frontend rollback
+        run: node --test scripts/restore-web-assets.test.mjs
+
       - name: Typecheck
         run: npm run typecheck
 
