@@ -35,7 +35,7 @@ async function setup(
   }
   await page.addInitScript(() => {
     /** @type {any} */ (window).GOOD_NEIGHBOR_ADMIN_CONFIG = {
-      apiBase: location.origin,
+      apiBase: window.location.origin,
       localDebugAdmin: true,
     };
   });
@@ -301,13 +301,15 @@ test("new records save to their tables and browser Back protects an in-progress 
     "Synthetic new instruction",
   );
   await page.locator("#policy-back").click();
-  await page.evaluate(() => history.pushState({}, "", "/policies?testBack=1"));
+  await page.evaluate(() =>
+    window.history.pushState({}, "", "/policies?testBack=1"),
+  );
   await row.locator("[data-edit-category]").click();
   await page
     .locator('[data-path$="/name"] input')
     .fill("Synthetic unsaved edit");
   page.once("dialog", (dialog) => dialog.dismiss());
-  await page.evaluate(() => history.back());
+  await page.evaluate(() => window.history.back());
   await expect(page.locator('[data-path$="/name"] input')).toHaveValue(
     "Synthetic unsaved edit",
   );
