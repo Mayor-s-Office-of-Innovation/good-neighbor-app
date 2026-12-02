@@ -36,6 +36,7 @@ import {
 } from "../analysis/contract.js";
 
 const pk = "POLICY_EDITOR";
+const RELEASE_PAGE_SIZE = 100;
 const MAX_BYTES = 280000; // Below DynamoDB's 400 KB item limit, with room for metadata.
 /** @param {string} sk */
 const key = (sk) => ({ pk, sk });
@@ -102,18 +103,21 @@ export const savePolicyDraft = (event) =>
       return jsonResponse(409, { error: "policy_revision_conflict" });
     // IDs are stable within a draft lineage; a rename retains the old analyzer name.
     const document = structuredClone(body.document);
-    if (prior?.document)
-      for (const category of document.categories) {
-        const previous = prior.document.categories.find(
-          (/** @type {{id:string}} */ c) => c.id === category.id,
-        );
-        if (
-          previous &&
-          previous.name !== category.name &&
-          !category.aliases.includes(previous.name)
-        )
-          category.aliases.push(previous.name);
-      }
+    const baseline =
+      /** @type {import("../analysis/guidance/policy-document.js").PolicyDocument} */ (
+        prior?.document ?? initialPolicyDocument()
+      );
+    for (const category of document.categories) {
+      const previous = baseline.categories.find((c) => c.id === category.id);
+      if (
+        previous?.name.trim() &&
+        previous.name !== category.name &&
+        !category.aliases.includes(previous.name)
+      )
+        category.aliases.push(previous.name);
+    }
+    if (!isPolicyDocument(document))
+      return jsonResponse(400, { error: "invalid_policy_document" });
     // Changed source text invalidates its translations, even if a caller accidentally resubmits them.
     if (prior?.document) {
       const before = policyTexts(prior.document),
@@ -452,22 +456,49 @@ export const createPolicyRelease = (event) =>
 /** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const listPolicyReleases = (event) =>
   policyOnly(event, async () => {
-    const result = await ddb.send(
-      new QueryCommand({
-        TableName: getDynamoTableName(),
-        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-        ExpressionAttributeValues: { ":pk": pk, ":prefix": "RELEASE#" },
-        ProjectionExpression:
-          "releaseId, createdAt, createdBy, reason, digest, baseVersion, #status",
-        ExpressionAttributeNames: { "#status": "status" },
-        Limit: 100,
-        ExclusiveStartKey: undefined,
-      }),
+    const cursor = event.queryStringParameters?.cursor;
+    if (cursor !== undefined && !/^[0-9a-f-]{36}$/.test(cursor))
+      return jsonResponse(400, { error: "invalid_policy_release_cursor" });
+
+    // Existing sort keys use UUIDs. Read all metadata pages before ordering
+    // by creation time so newer records cannot disappear beyond a DynamoDB page.
+    /** @type {Record<string, any>[]} */
+    const history = [];
+    /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandInput["ExclusiveStartKey"]} */
+    let startKey;
+    do {
+      const result = await ddb.send(
+        new QueryCommand({
+          TableName: getDynamoTableName(),
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+          ExpressionAttributeValues: { ":pk": pk, ":prefix": "RELEASE#" },
+          ProjectionExpression:
+            "releaseId, createdAt, createdBy, reason, digest, baseVersion, #status",
+          ExpressionAttributeNames: { "#status": "status" },
+          ConsistentRead: true,
+          ExclusiveStartKey: startKey,
+        }),
+      );
+      history.push(...(result.Items ?? []));
+      startKey = result.LastEvaluatedKey;
+    } while (startKey);
+    history.sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.releaseId.localeCompare(a.releaseId),
     );
-    return jsonResponse(200, {
-      releases: result.Items ?? [],
-      truncated: !!result.LastEvaluatedKey,
-    });
+    const start = cursor
+      ? history.findIndex((release) => release.releaseId === cursor) + 1
+      : 0;
+    if (cursor && start === 0)
+      return jsonResponse(400, { error: "invalid_policy_release_cursor" });
+
+    const releases = history.slice(start, start + RELEASE_PAGE_SIZE);
+    const nextCursor =
+      start + releases.length < history.length
+        ? (releases.at(-1)?.releaseId ?? null)
+        : null;
+    return jsonResponse(200, { releases, nextCursor, truncated: !!nextCursor });
   });
 
 /** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */

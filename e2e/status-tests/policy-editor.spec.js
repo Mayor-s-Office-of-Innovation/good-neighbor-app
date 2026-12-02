@@ -63,7 +63,7 @@ async function setup(page, supervisor = true, translationFixture = false) {
     } else if (path.endsWith("/policy/releases")) json = { releases: [] };
     else if (path.endsWith("/policy/translations"))
       json = {
-        suggestions: body.texts.map((source) =>
+        suggestions: /** @type {string[]} */ (body.texts).map((source) =>
           source === "Example source for review"
             ? `Sample ${body.locale}`
             : null,
@@ -285,7 +285,7 @@ test("new records save to their tables and browser Back protects an in-progress 
   );
 });
 
-test("catalog text prefills and generated translations require review before saving", async ({
+test("saving automatically generates missing translations for review", async ({
   page,
 }) => {
   await setup(page, true, true);
@@ -297,11 +297,8 @@ test("catalog text prefills and generated translations require review before sav
   );
   await expect(knownCategory).not.toHaveValue("");
   await page.locator("#policy-cancel").click();
-  await page.locator("#policy-fill-translations").click();
-  await expect(page.locator("[data-suggestion]")).toHaveCount(3);
-  await expect(page.locator("#policy-release")).toBeDisabled();
 
-  // Saving before review only writes the existing and catalog-prefilled values.
+  // The save persists existing values and starts suggestion generation afterward.
   const save = () =>
     page.waitForRequest(
       (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
@@ -311,11 +308,27 @@ test("catalog text prefills and generated translations require review before sav
   let translations = (await saved).postDataJSON().document.translations;
   expect(translations.es["category.litter.name"]).toBe("Traducción revisada");
   expect(translations.fil["category.litter.name"]).toBeUndefined();
+  await expect(page.locator("[data-suggestion]")).toHaveCount(3);
+  await expect(page.locator("#policy-release")).toBeDisabled();
+
+  await page.locator('[data-edit-category="litter"]').click();
+  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
+  await expect(page.locator("#policy-inline-suggestions li")).toHaveCount(3);
+  await expect(page.locator("#policy-inline-suggestions")).toContainText(
+    "Sample fil",
+  );
+  await page.locator("#policy-review-suggestions").click();
+  await expect(page.locator("#policy-review-title")).toBeFocused();
 
   await page
     .locator('[data-suggestion="0"] textarea')
     .fill("Reviewed Filipino example");
   await page.locator('[data-suggestion="1"] textarea').fill("");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.locator("#policy-reload").click();
+  await expect(page.locator('[data-suggestion="0"] textarea')).toHaveValue(
+    "Reviewed Filipino example",
+  );
   await page.locator("#policy-accept-suggestions").click();
   await expect(page.locator("[data-suggestion]")).toHaveCount(0);
   saved = save();
@@ -329,4 +342,91 @@ test("catalog text prefills and generated translations require review before sav
   expect(translations["zh-Hant"]["category.litter.name"]).toBe(
     "Sample zh-Hant",
   );
+  await expect(page.locator("#policy-save-state")).toHaveText(
+    t("admin.policy.savedState"),
+  );
+  await expect(page.locator("[data-suggestion]")).toHaveCount(0);
+  await expect(page.locator("#policy-fill-translations")).toBeEnabled();
+  await page.locator("#policy-fill-translations").click();
+  await expect(page.locator("[data-suggestion]")).toHaveCount(1);
+  await expect(page.locator('[data-suggestion="0"] textarea')).toHaveValue(
+    "Sample vi",
+  );
+});
+
+test("changing the agency preset clears translations for the old agency", async ({
+  page,
+}) => {
+  await setup(page);
+  const document = initialPolicyDocument();
+  const rule = document.rules.find((r) => r.id === "LITTER-1");
+  const replacement = document.rules.find((r) => r.agency !== rule?.agency);
+  expect(rule).toBeDefined();
+  expect(replacement).toBeDefined();
+
+  await page.locator('[data-category-rules="litter"]').click();
+  await page.locator('[data-edit-rule="LITTER-1"]').click();
+  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
+  await page
+    .locator(
+      '[data-translation="rule.LITTER-1.agency"][data-locale="es"] textarea',
+    )
+    .fill("Synthetic reviewed translation for the old agency");
+  const preset = page.locator("#policy-agency-preset");
+  const replacementLabel = [replacement?.agency, replacement?.phone]
+    .filter(Boolean)
+    .join(" ");
+  await preset.getByRole("combobox").click();
+  await page
+    .getByRole("option", { name: replacementLabel, exact: true })
+    .click();
+
+  const saved = page.waitForRequest(
+    (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
+  );
+  await page.locator("#policy-save").click();
+  const { document: edited } =
+    /** @type {{document: ReturnType<typeof initialPolicyDocument>}} */ (
+      (await saved).postDataJSON()
+    );
+  expect(edited.rules.find((r) => r.id === "LITTER-1")?.agency).toBe(
+    replacement?.agency,
+  );
+  expect(edited.translations.es["rule.LITTER-1.agency"]).not.toBe(
+    "Synthetic reviewed translation for the old agency",
+  );
+});
+
+test("release history loads older pages without replacing the newest releases", async ({
+  page,
+}) => {
+  await setup(page);
+  const newer = {
+    releaseId: "00000000-0000-4000-8000-000000000001",
+    createdAt: "2026-12-01T15:00:00Z",
+    reason: "Synthetic newer release",
+  };
+  const older = {
+    releaseId: "00000000-0000-4000-8000-000000000000",
+    createdAt: "2026-11-01T15:00:00Z",
+    reason: "Synthetic older release",
+  };
+  await page.route("**/admin/v1/policy/releases**", (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    return route.fulfill({
+      json:
+        cursor === newer.releaseId
+          ? { releases: [older], nextCursor: null }
+          : { releases: [newer], nextCursor: newer.releaseId },
+    });
+  });
+  await page.reload();
+  const entries = page.locator("#policy-release-history li");
+  await expect(entries).toHaveCount(1);
+  await page.locator("#policy-load-older-releases").click();
+  await expect(entries).toHaveCount(2);
+  await expect(entries.first()).toContainText(newer.reason);
+  await expect(entries.last()).toContainText(older.reason);
+  await expect(entries.last().locator("[data-download]")).toBeFocused();
+  await expect(page.locator("#policy-load-older-releases")).toHaveCount(0);
 });

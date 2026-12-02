@@ -133,6 +133,42 @@ describe("supervisor policy authoring", () => {
       "revision = :revision",
     );
   });
+  it("retains the starter category name when the first save renames it", async () => {
+    const document = initialPolicyDocument();
+    const category = document.categories[0];
+    const original = category.name;
+    category.name = "Synthetic first rename";
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+
+    const result = await call(
+      handlers.savePolicyDraft,
+      event({ revision: 0, document }),
+    );
+    expect(result.status).toBe(200);
+    expect(result.body.draft.document.categories[0].aliases).toContain(
+      original,
+    );
+    expect(send.mock.calls[1][0]).toBeInstanceOf(PutCommand);
+  });
+
+  it("rejects a rename that would persist more than 30 aliases", async () => {
+    const before = initialPolicyDocument();
+    const document = structuredClone(before);
+    document.categories[0].name = "Synthetic rename";
+    document.categories[0].aliases = Array.from(
+      { length: 30 },
+      (_, i) => `Synthetic historical name ${i}`,
+    );
+    send.mockResolvedValueOnce({ Item: { revision: 1, document: before } });
+
+    const result = await call(
+      handlers.savePolicyDraft,
+      event({ revision: 1, document }),
+    );
+    expect(result.status).toBe(400);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects stale writes and database races without retrying over another editor", async () => {
     const document = initialPolicyDocument();
     send.mockResolvedValueOnce({ Item: { revision: 4, document } });
@@ -260,6 +296,38 @@ describe("supervisor policy authoring", () => {
     ).toBe(409);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it("lists newest releases across database pages and continues after the cursor", async () => {
+    const releases = Array.from({ length: 101 }, (_, i) => ({
+      releaseId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    }));
+    const databaseCursor = { pk: "POLICY_EDITOR", sk: "RELEASE#page" };
+    const databasePages = () =>
+      send
+        .mockResolvedValueOnce({
+          Items: releases.slice(0, 100),
+          LastEvaluatedKey: databaseCursor,
+        })
+        .mockResolvedValueOnce({ Items: releases.slice(100) });
+    databasePages();
+
+    const first = await call(handlers.listPolicyReleases, event({}));
+    expect(first.status).toBe(200);
+    expect(first.body.releases).toEqual(releases.slice(1).reverse());
+    expect(first.body.nextCursor).toBe(releases[1].releaseId);
+    expect(send.mock.calls[1][0].input.ExclusiveStartKey).toEqual(
+      databaseCursor,
+    );
+
+    databasePages();
+    const second = await call(handlers.listPolicyReleases, {
+      ...event({}),
+      queryStringParameters: { cursor: first.body.nextCursor },
+    });
+    expect(second.body.releases).toEqual([releases[0]]);
+    expect(second.body.nextCursor).toBeNull();
+  });
+
   it("downloads the frozen compiled artifacts instead of rebuilding them with newer code", async () => {
     const id = "00000000-0000-4000-8000-000000000000";
     const frozen = {

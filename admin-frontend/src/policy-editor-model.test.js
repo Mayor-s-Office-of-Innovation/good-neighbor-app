@@ -7,6 +7,8 @@ import {
   setPolicyField,
   policyTranslationFields,
   invalidatePolicyTranslations,
+  removePolicyCategory,
+  removePolicyRules,
 } from "./policy-editor-model.js";
 
 test("stack cancellation restores shared data and the previous draft state", () => {
@@ -70,4 +72,69 @@ test("translation fields use stable IDs and clear changed source text in every l
   assert.equal(policyTranslationFields(d, c.id, r.id).length, 5);
   invalidatePolicyTranslations(d, `rule.${r.id}.label`);
   assert.deepEqual(d.translations.es, {});
+});
+
+test("deleting a rule removes its overrides and translations without affecting other rules", () => {
+  const deleted = { ...newRule("category-a"), id: "rule" };
+  const survivor = {
+    ...newRule("category-a"),
+    id: "rule-two",
+    overrides: [deleted.id, "other-rule"],
+  };
+  const other = { ...newRule("category-a"), id: "other-rule" };
+  const document = {
+    rules: [deleted, survivor, other],
+    translations: {
+      es: {
+        "rule.rule.label": "Deleted label",
+        "rule.rule-two.label": "Retained label",
+      },
+      fil: { "rule.rule.guidance": "Deleted guidance" },
+    },
+  };
+
+  removePolicyRules(document, [deleted.id]);
+
+  assert.deepEqual(
+    document.rules.map(({ id }) => id),
+    [survivor.id, other.id],
+  );
+  assert.deepEqual(survivor.overrides, [other.id]);
+  assert.deepEqual(document.translations, {
+    es: { "rule.rule-two.label": "Retained label" },
+    fil: {},
+  });
+});
+
+test("deleting a category prunes all of its rules through the same cleanup", () => {
+  const deleted = { ...newCategory(), id: "category-a" };
+  const retained = { ...newCategory(), id: "category-b" };
+  const first = { ...newRule(deleted.id), id: "first" };
+  const second = { ...newRule(deleted.id), id: "second" };
+  const survivor = {
+    ...newRule(retained.id),
+    id: "survivor",
+    overrides: [first.id, second.id],
+  };
+  const document = {
+    categories: [deleted, retained],
+    rules: [first, second, survivor],
+    translations: {
+      es: {
+        "category.category-a.name": "Deleted category",
+        "rule.first.button": "Deleted button",
+        "rule.second.agency": "Deleted agency",
+        "category.category-b.name": "Retained category",
+      },
+    },
+  };
+
+  removePolicyCategory(document, deleted.id);
+
+  assert.deepEqual(document.categories, [retained]);
+  assert.deepEqual(document.rules, [survivor]);
+  assert.deepEqual(survivor.overrides, []);
+  assert.deepEqual(document.translations.es, {
+    "category.category-b.name": "Retained category",
+  });
 });

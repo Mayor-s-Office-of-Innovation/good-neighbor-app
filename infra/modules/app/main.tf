@@ -1488,7 +1488,7 @@ resource "aws_wafv2_web_acl" "web" {
         vendor_name = "AWS"
 
         # Keep detection/labels, then restore blocking outside the exact
-        # evaluation, CSV preview and Insights routes below. Other rules still enforce.
+        # routes below. Other rules still enforce.
         rule_action_override {
           name = "SizeRestrictions_BODY"
           action_to_use {
@@ -1511,7 +1511,7 @@ resource "aws_wafv2_web_acl" "web" {
     }
   }
 
-  # Only these exact POST routes may pass 8 KiB; their handlers set their own limits.
+  # Only these exact method/path pairs may pass 8 KiB; their handlers set their own limits.
   # Dashboards and log queries use this rule's name and metric.
   rule {
     name     = "BodySizeRestrictionsOutsideAssessmentEvaluation"
@@ -1538,135 +1538,47 @@ resource "aws_wafv2_web_acl" "web" {
             key   = "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"
           }
         }
-        statement {
-          not_statement {
-            statement {
-              and_statement {
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "/v1/assessments:evaluate"
-                    field_to_match {
-                      uri_path {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "POST"
-                    field_to_match {
-                      method {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        statement {
-          not_statement {
-            statement {
-              and_statement {
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "/admin/v1/site-imports/preview"
-                    field_to_match {
-                      uri_path {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
+        dynamic "statement" {
+          for_each = [
+            { path = "/v1/assessments:evaluate", method = "POST" },
+            { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/reports/insights", method = "POST" },
+            { path = "/admin/v1/reporting/trends", method = "POST" },
+            { path = "/admin/v1/policy/draft", method = "PUT" },
+            { path = "/admin/v1/policy/validate", method = "POST" },
+            { path = "/admin/v1/policy/preview", method = "POST" },
+            { path = "/admin/v1/policy/import", method = "POST" },
+            { path = "/admin/v1/policy/translations", method = "POST" },
+          ]
+          iterator = route
+          content {
+            not_statement {
+              statement {
+                and_statement {
+                  statement {
+                    byte_match_statement {
+                      positional_constraint = "EXACTLY"
+                      search_string         = route.value.path
+                      field_to_match {
+                        uri_path {}
+                      }
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
                     }
                   }
-                }
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "POST"
-                    field_to_match {
-                      method {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        statement {
-          not_statement {
-            statement {
-              and_statement {
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "/admin/v1/reports/insights"
-                    field_to_match {
-                      uri_path {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "POST"
-                    field_to_match {
-                      method {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        statement {
-          not_statement {
-            statement {
-              and_statement {
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "/admin/v1/reporting/trends"
-                    field_to_match {
-                      uri_path {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
-                    }
-                  }
-                }
-                statement {
-                  byte_match_statement {
-                    positional_constraint = "EXACTLY"
-                    search_string         = "POST"
-                    field_to_match {
-                      method {}
-                    }
-                    text_transformation {
-                      priority = 0
-                      type     = "NONE"
+                  statement {
+                    byte_match_statement {
+                      positional_constraint = "EXACTLY"
+                      search_string         = route.value.method
+                      field_to_match {
+                        method {}
+                      }
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
                     }
                   }
                 }

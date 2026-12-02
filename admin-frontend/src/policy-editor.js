@@ -9,11 +9,14 @@ import {
   setPolicyField,
   policyTranslationFields,
   invalidatePolicyTranslations,
+  removePolicyCategory,
+  removePolicyRules,
 } from "./policy-editor-model.js";
 import {
   POLICY_LOCALES,
   applyPolicySuggestions,
   loadPolicyCatalogs,
+  policyTranslationSource,
   prefillPolicyTranslations,
   suggestMissingTranslations,
 } from "./policy-translations.js";
@@ -43,6 +46,7 @@ class PolicyEditor extends HTMLElement {
   report = null;
   preview = null;
   releases = [];
+  releaseCursor = null;
   dirty = false;
   busy = false;
   error = "";
@@ -51,7 +55,9 @@ class PolicyEditor extends HTMLElement {
   search = "";
   includeTranslations = false;
   suggestions = [];
-  generatingTranslations = false;
+  translationJob = null;
+  requestedTranslationSource = null;
+  translationMessage = "";
   scenario = { severity: 1, reportedAt: new Date().toISOString(), answers: {} };
   constructor() {
     super();
@@ -79,7 +85,6 @@ class PolicyEditor extends HTMLElement {
     return (
       this.dirty ||
       this.suggestions.length > 0 ||
-      this.generatingTranslations ||
       (this.busy && this.navigation.editing)
     );
   }
@@ -108,15 +113,13 @@ class PolicyEditor extends HTMLElement {
       this.navigation = new PolicyEditStack();
       this.document = response.draft.document;
       this.policyCatalogs = catalogs;
-      this.suggestions = [];
+      this.resetTranslationReview();
       const prefilled = prefillPolicyTranslations(this.document, catalogs);
       this.revision = response.draft.revision;
       this.referenceRules = structuredClone(this.document.rules);
       this.activeVersion = response.activeVersion;
-      this.releases = history.releases.sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt),
-      );
-      this.historyTruncated = history.truncated;
+      this.releases = history.releases;
+      this.releaseCursor = history.nextCursor ?? null;
       this.categoryId = this.document.categories[0]?.id ?? "";
       this.dirty = this.revision > 0 && prefilled > 0;
       this.report = null;
@@ -162,6 +165,7 @@ class PolicyEditor extends HTMLElement {
     if (status) status.textContent = t("admin.policy.unsaved");
     const release = this.querySelector("#policy-release");
     if (release) release.disabled = true;
+    this.updateInlineSuggestions();
   }
   change(event, renderChanges = true) {
     const target = event.target;
@@ -197,8 +201,16 @@ class PolicyEditor extends HTMLElement {
         const defaults = ["site", "phone", "ticket"].map((type) =>
           t(`admin.policy.defaultButton.${type}`),
         );
-        if (!rule.button || defaults.includes(rule.button))
-          rule.button = t(`admin.policy.defaultButton.${value}`);
+        if (!rule.button || defaults.includes(rule.button)) {
+          const buttonText = t(`admin.policy.defaultButton.${value}`);
+          if (buttonText !== rule.button) {
+            rule.button = buttonText;
+            invalidatePolicyTranslations(
+              this.document,
+              `rule.${rule.id}.button`,
+            );
+          }
+        }
       }
       setPolicyField(this.document, path, value);
       const [collection, index, field] = path.split("/");
@@ -248,6 +260,8 @@ class PolicyEditor extends HTMLElement {
     } else if (target.id === "policy-agency-preset") {
       const [agency, phone, agencyCode] = JSON.parse(target.value);
       const rule = this.document.rules.find((r) => r.id === this.ruleId);
+      if (agency !== rule.agency)
+        invalidatePolicyTranslations(this.document, `rule.${rule.id}.agency`);
       Object.assign(rule, { agency, agencyCode, ...(phone ? { phone } : {}) });
       this.changed();
       this.render();
@@ -286,7 +300,7 @@ class PolicyEditor extends HTMLElement {
   }
   async click(event) {
     const target = event.target.closest?.("button");
-    if (!target || this.generatingTranslations) return;
+    if (!target) return;
     if (target.dataset.help) {
       const description = this.querySelector(
         `#${CSS.escape(target.dataset.help)}`,
@@ -300,7 +314,10 @@ class PolicyEditor extends HTMLElement {
     }
     if (this.busy) return;
     if (target.id === "policy-reload") {
-      if (!this.dirty || window.confirm(t("admin.policy.discard")))
+      if (
+        !this.hasUnsavedChanges() ||
+        window.confirm(t("admin.policy.discard"))
+      )
         await this.load();
       return;
     }
@@ -370,21 +387,14 @@ class PolicyEditor extends HTMLElement {
       }
       case "policy-remove-rule":
         if (!window.confirm(t("admin.policy.confirmRemoveRule"))) break;
-        this.document.rules = this.document.rules.filter(
-          (r) => r.id !== this.ruleId,
-        );
+        removePolicyRules(this.document, [this.ruleId]);
         this.changed();
         this.message = t("admin.policy.removalPending");
         this.render();
         break;
       case "policy-remove-category":
         if (!window.confirm(t("admin.policy.confirmRemoveCategory"))) break;
-        this.document.rules = this.document.rules.filter(
-          (r) => r.categoryId !== this.categoryId,
-        );
-        this.document.categories = this.document.categories.filter(
-          (c) => c.id !== this.categoryId,
-        );
+        removePolicyCategory(this.document, this.categoryId);
         this.changed();
         this.message = t("admin.policy.removalPending");
         this.render();
@@ -406,52 +416,35 @@ class PolicyEditor extends HTMLElement {
             this.navigation.saved();
             this.syncView(false);
           }
+          if (this.isConnected) void this.generateTranslations();
         });
-        break;
-      case "policy-reload":
-        if (
-          !this.hasUnsavedChanges() ||
-          window.confirm(t("admin.policy.discard"))
-        )
-          await this.load();
         break;
       case "policy-fill-translations":
-        await this.run(async () => {
-          if (prefillPolicyTranslations(this.document, this.policyCatalogs))
-            this.changed();
-          this.generatingTranslations = true;
-          this.render();
-          try {
-            const { suggestions, incomplete } =
-              await suggestMissingTranslations(
-                this.document,
-                adminApi.suggestPolicyTranslations,
-                () => this.isConnected,
-              );
-            this.suggestions = suggestions;
-            this.message = t(
-              incomplete
-                ? "admin.policy.translationSuggestionsPartial"
-                : suggestions.length
-                  ? "admin.policy.translationSuggestionsReady"
-                  : "admin.policy.translationSuggestionsNone",
-            );
-          } finally {
-            this.generatingTranslations = false;
-          }
-        });
+        if (this.busy || this.translationJob) break;
+        if (prefillPolicyTranslations(this.document, this.policyCatalogs))
+          this.changed();
+        void this.generateTranslations({ manual: true });
+        break;
+      case "policy-review-suggestions":
+        this.cancelEdit();
+        if (!this.navigation.editing) this.focusControl("#policy-review-title");
         break;
       case "policy-accept-suggestions":
+        if (this.translationJob) break;
         if (applyPolicySuggestions(this.document, this.suggestions)) {
           this.changed();
-          this.message = t("admin.policy.translationSuggestionsAccepted");
-        }
+          this.translationMessage = t(
+            "admin.policy.translationSuggestionsAccepted",
+          );
+        } else this.translationMessage = "";
         this.suggestions = [];
         this.render();
         this.focusControl("#policy-fill-translations");
         break;
       case "policy-discard-suggestions":
+        if (this.translationJob) break;
         this.suggestions = [];
+        this.translationMessage = "";
         this.render();
         this.focusControl("#policy-fill-translations");
         break;
@@ -475,6 +468,21 @@ class PolicyEditor extends HTMLElement {
           this.previousPreview = response.previous;
         });
         break;
+      case "policy-load-older-releases": {
+        let firstAddedId = "";
+        await this.run(async () => {
+          const page = await adminApi.listPolicyReleases(this.releaseCursor);
+          firstAddedId = page.releases[0]?.releaseId ?? "";
+          this.releases.push(...page.releases);
+          this.releaseCursor = page.nextCursor ?? null;
+        });
+        this.focusControl(
+          firstAddedId
+            ? `[data-download="${CSS.escape(firstAddedId)}"]`
+            : "#policy-load-older-releases",
+        );
+        break;
+      }
       case "policy-release":
         await this.run(async () => {
           const result = await adminApi.createPolicyRelease(
@@ -518,7 +526,7 @@ class PolicyEditor extends HTMLElement {
           // Server schema validation before replacing local work; this endpoint never persists.
           const report = await adminApi.validatePolicy(document);
           this.document = document;
-          this.suggestions = [];
+          this.resetTranslationReview();
           prefillPolicyTranslations(document, this.policyCatalogs);
           this.categoryId = document.categories[0]?.id ?? "";
           this.ruleId = "";
@@ -529,6 +537,48 @@ class PolicyEditor extends HTMLElement {
       }
     }
   }
+  resetTranslationReview() {
+    this.translationJob = null;
+    this.requestedTranslationSource = null;
+    this.translationMessage = "";
+    this.suggestions = [];
+  }
+
+  async generateTranslations({ manual = false } = {}) {
+    const source = policyTranslationSource(this.document);
+    // Saving reviewed translations does not immediately regenerate skipped values.
+    if (!manual && source === this.requestedTranslationSource) return;
+    this.requestedTranslationSource = source;
+    const job = (this.translationJob = {});
+    const current = () => this.translationJob === job && this.isConnected;
+    this.translationMessage = t("admin.policy.translationGenerating");
+    if (!this.busy) this.render();
+    try {
+      const { suggestions, incomplete } = await suggestMissingTranslations(
+        structuredClone(this.document),
+        adminApi.suggestPolicyTranslations,
+        current,
+        this.suggestions,
+      );
+      if (!current()) return;
+      this.suggestions = suggestions;
+      this.translationMessage = incomplete
+        ? t("admin.policy.translationSuggestionsPartial")
+        : suggestions.length
+          ? t("admin.policy.translationSuggestionsReady")
+          : manual
+            ? t("admin.policy.translationSuggestionsNone")
+            : "";
+    } finally {
+      if (current()) {
+        this.translationJob = null;
+        // Leave the active edit form in place while the supervisor types.
+        if (this.navigation.editing) this.updateInlineSuggestions();
+        else if (!this.busy) this.render();
+      }
+    }
+  }
+
   async focusControl(selector) {
     const control = this.querySelector(selector);
     if (!control) return;
@@ -686,7 +736,8 @@ class PolicyEditor extends HTMLElement {
         ${editing ? `<fieldset ${this.busy ? "disabled" : ""}><legend>${text("edit")}</legend>${view.kind === "category" ? this.categoryView() : this.rulesView()}</fieldset>` : view.kind === "categories" ? this.categoriesTable() : this.rulesTable()}
         ${view.kind === "rules" ? this.scenarioView() : ""}
         ${this.reportView()}
-        ${view.kind === "categories" ? this.translationReviewView() + this.releaseView() : ""}
+        ${editing ? "" : this.translationReviewView()}
+        ${view.kind === "categories" ? this.releaseView() : ""}
       `
           : `<p role="status">${text(this.busy ? "loading" : "requestFailed")}</p>${button("policy-reload", "reload", this.busy)}`
       }
@@ -712,11 +763,13 @@ class PolicyEditor extends HTMLElement {
   }
   translationReviewView() {
     const pending = this.suggestions.length > 0;
+    const working = Boolean(this.translationJob);
     return `<section class="subsection">
-      <h2>${text("translations")}</h2>
+      <h2 id="policy-review-title" tabindex="-1">${text("translations")}</h2>
       <p>${text("translationFillHelp")}</p>
-      ${button("policy-fill-translations", "fillTranslations", this.busy || pending)}
-      ${this.generatingTranslations ? `<p role="status">${text("translationGenerating")}</p>` : ""}
+      ${button("policy-fill-translations", "fillTranslations", this.busy || working || pending)}
+      <p role="status">${e(this.translationMessage)}</p>
+      ${this.navigation.current.kind === "rules" && this.dirty ? button("policy-save", "save", this.busy) : ""}
       ${
         pending
           ? `
@@ -725,13 +778,13 @@ class PolicyEditor extends HTMLElement {
           .map(
             ({ source, locale, value }, index) =>
               `<fieldset><legend>${e(source)}</legend>
-            <wa-textarea label="${text(`locale.${locale}`)}" data-suggestion="${index}" value="${e(value)}" maxlength="8000"></wa-textarea>
+            <wa-textarea label="${text(`locale.${locale}`)}" data-suggestion="${index}" value="${e(value)}" maxlength="8000" ${working ? "disabled" : ""}></wa-textarea>
           </fieldset>`,
           )
           .join("")}
         <div class="policy-toolbar">
-          ${button("policy-accept-suggestions", "translationAccept", this.busy)}
-          ${button("policy-discard-suggestions", "translationDiscard", this.busy)}
+          ${button("policy-accept-suggestions", "translationAccept", this.busy || working)}
+          ${button("policy-discard-suggestions", "translationDiscard", this.busy || working)}
         </div>
       `
           : ""
@@ -742,8 +795,8 @@ class PolicyEditor extends HTMLElement {
     return `      <section class="subsection"><h2>${text("release")}</h2><p>${text("releaseHelp")}</p>
       <wa-checkbox id="policy-translations-check" ${this.includeTranslations ? "checked" : ""}>${text("checkTranslations")}</wa-checkbox>
       <wa-textarea id="policy-reason" label="${text("reason")}" value="${e(this.reason)}" maxlength="1000"></wa-textarea>
-      ${button("policy-release", "prepare", this.busy || this.dirty || !this.revision || !this.report?.valid || !this.includeTranslations || this.suggestions.length > 0)}
-      <ul>${this.releases.map((r) => `<li>${e(formatDateTime(r.createdAt, { dateStyle: "medium", timeStyle: "short" }))}: ${e(r.reason)} — ${text("preparedStatus")} <button class="btn-secondary" type="button" data-download="${e(r.releaseId)}">${text("download")}</button></li>`).join("")}</ul>${this.historyTruncated ? `<p>${text("historyTruncated")}</p>` : ""}</section>
+      ${button("policy-release", "prepare", this.busy || this.dirty || !this.revision || !this.report?.valid || !this.includeTranslations || this.translationJob || this.suggestions.length > 0)}
+      <ul id="policy-release-history" tabindex="-1" aria-label="${text("releaseHistory")}">${this.releases.map((r) => `<li>${e(formatDateTime(r.createdAt, { dateStyle: "medium", timeStyle: "short" }))}: ${e(r.reason)} — ${text("preparedStatus")} <button class="btn-secondary" type="button" data-download="${e(r.releaseId)}">${text("download")}</button></li>`).join("")}</ul>${this.releaseCursor ? button("policy-load-older-releases", "loadOlderReleases", this.busy) : ""}</section>
       <details class="subsection"><summary>${text("import")}</summary><p>${text("importHelp")}</p>
       <label>${text("jsonFile")}<input type="file" id="policy-json-file" accept="application/json,.json"></label>
       <label>${text("categoriesFile")}<input type="file" id="policy-categories-file" accept="text/csv,.csv"></label>
@@ -846,17 +899,61 @@ class PolicyEditor extends HTMLElement {
       <details><summary>${text("translations")}</summary>${this.translationsView()}</details>`;
   }
   translationsView() {
-    return policyTranslationFields(
+    const fields = policyTranslationFields(
       this.document,
       this.ruleId ? "" : this.categoryId,
       this.ruleId,
-    )
+    );
+    return `<div id="policy-inline-suggestions">${this.inlineSuggestions(fields)}</div>${fields
       .map(
         ([key, source]) =>
           `<fieldset><legend>${e(source || key)}</legend>${POLICY_LOCALES.map((locale) => `<wa-textarea label="${text(`locale.${locale}`)}" data-translation="${e(key)}" data-locale="${locale}" value="${e(this.document.translations[locale]?.[key] ?? "")}"></wa-textarea>`).join("")}</fieldset>`,
       )
-      .join("");
+      .join("")}`;
   }
+  inlineSuggestions(fields) {
+    const current = new Map(fields);
+    const suggestions = this.suggestions.filter(
+      ({ fields, source, locale, value }) =>
+        value.trim() &&
+        fields.some(
+          (key) =>
+            current.get(key) === source &&
+            !this.document.translations[locale]?.[key]?.trim(),
+        ),
+    );
+    const status = this.translationJob
+      ? text("translationGenerating")
+      : suggestions.length
+        ? text("translationSuggestionsReady")
+        : "";
+    return `<p role="status">${status}</p>${
+      suggestions.length
+        ? `
+      <ul>${suggestions
+        .map(
+          ({ source, locale, value }) =>
+            `<li>${e(source)} · ${text(`locale.${locale}`)} — <span lang="${e(locale)}">${e(value)}</span></li>`,
+        )
+        .join("")}</ul>
+      ${button("policy-review-suggestions", "translationReview", this.busy)}
+    `
+        : ""
+    }`;
+  }
+
+  updateInlineSuggestions() {
+    const panel = this.querySelector("#policy-inline-suggestions");
+    if (!panel) return;
+    panel.innerHTML = this.inlineSuggestions(
+      policyTranslationFields(
+        this.document,
+        this.ruleId ? "" : this.categoryId,
+        this.ruleId,
+      ),
+    );
+  }
+
   scenarioView() {
     const questions = this.document.questions.filter((q) =>
       this.document.rules.some(

@@ -304,15 +304,32 @@ describe("policy migration", () => {
           ?.evaluationOrder,
       );
   });
+  it("round-trips the starter CSV predicates without changing their question identities", () => {
+    const document = initialPolicyDocument();
+    expect(document.questions.some(({ id }) => id.includes("-"))).toBe(true);
+    const files = exportPolicyCsv(document);
+    const imported = importPolicyCsv(files.categoriesCsv, files.rulesCsv);
+    /** @param {ReturnType<typeof initialPolicyDocument>} d */
+    const predicates = (d) =>
+      d.rules.map(({ id, questionId, answer }) => ({
+        id,
+        questionId,
+        answer,
+      }));
+    expect(predicates(imported)).toEqual(predicates(document));
+    expect(validatePolicy(imported).valid).toBe(true);
+  });
+
   it("roundtrips CSV with arbitrary question wording and explicit boolean semantics", () => {
     const d = examplePolicy();
-    d.questions = [
-      { id: "custom_question", prompt: 'A new question, with "quotes"?' },
-    ];
-    d.rules[0].questionId = "custom_question";
+    const id = "q_01234567-89ab-4def-8123-456789abcdef";
+    d.questions = [{ id, prompt: 'A new question, with "quotes"?' }];
+    d.rules[0].questionId = id;
+    d.rules[0].answer = false;
     const files = exportPolicyCsv(d),
       next = importPolicyCsv(files.categoriesCsv, files.rulesCsv);
-    expect(next.rules[0].questionId).toBe("custom_question");
+    expect(next.rules[0].questionId).toBe(id);
+    expect(next.rules[0].answer).toBe(false);
     expect(next.questions[0].prompt).toBe(d.questions[0].prompt);
     expect(next.rules[0].responseHours).toBe(4);
     expect(next.categories[0].severityGuidance).toEqual(

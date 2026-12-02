@@ -59,13 +59,15 @@ export function newRule(categoryId) {
   };
 }
 
+const RULE_TRANSLATION_FIELDS = ["label", "button", "guidance", "agency"];
+
 export function policyTranslationFields(document, categoryId, ruleId) {
   const fields = [];
   const category = document.categories.find((c) => c.id === categoryId);
   if (category) fields.push([`category.${category.id}.name`, category.name]);
   const rule = document.rules.find((r) => r.id === ruleId);
   if (rule) {
-    for (const field of ["label", "button", "guidance", "agency"])
+    for (const field of RULE_TRANSLATION_FIELDS)
       fields.push([`rule.${rule.id}.${field}`, rule[field]]);
     const question = document.questions.find((q) => q.id === rule.questionId);
     if (question)
@@ -76,6 +78,29 @@ export function policyTranslationFields(document, categoryId, ruleId) {
 
 export function invalidatePolicyTranslations(document, key) {
   for (const values of Object.values(document.translations)) delete values[key];
+}
+
+export function removePolicyRules(document, ruleIds) {
+  const removed = new Set(ruleIds);
+  document.rules = document.rules.filter((rule) => !removed.has(rule.id));
+  for (const rule of document.rules)
+    rule.overrides = rule.overrides.filter((id) => !removed.has(id));
+  for (const id of removed)
+    for (const field of RULE_TRANSLATION_FIELDS)
+      invalidatePolicyTranslations(document, `rule.${id}.${field}`);
+}
+
+export function removePolicyCategory(document, categoryId) {
+  removePolicyRules(
+    document,
+    document.rules
+      .filter((rule) => rule.categoryId === categoryId)
+      .map((rule) => rule.id),
+  );
+  document.categories = document.categories.filter(
+    (category) => category.id !== categoryId,
+  );
+  invalidatePolicyTranslations(document, `category.${categoryId}.name`);
 }
 
 /** A form owns a reversible snapshot, including shared questions and translations. */

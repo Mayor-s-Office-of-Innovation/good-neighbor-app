@@ -182,7 +182,7 @@ export function importPolicyCsv(categoriesCsv, rulesCsv) {
     rules: rules.map((row) => {
       if (
         row[7].trim() &&
-        !/^(?:location\s*(?:==|!=)\s*provider_controlled_property|\w+\s*(?:==|!=)\s*(?:true|false))$/.test(
+        !/^(?:location\s*(?:==|!=)\s*provider_controlled_property|\w[\w-]*\s*(?:==|!=)\s*(?:true|false))$/.test(
           row[7].trim(),
         )
       )

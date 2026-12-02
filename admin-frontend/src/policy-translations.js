@@ -24,6 +24,10 @@ function translationFields(document) {
   ].filter(([, source]) => source.trim());
 }
 
+export function policyTranslationSource(document) {
+  return JSON.stringify(translationFields(document));
+}
+
 export async function loadPolicyCatalogs() {
   const [english, ...translated] = await Promise.all(
     ["en", ...POLICY_LOCALES].map(loadCatalog),
@@ -58,7 +62,12 @@ export function prefillPolicyTranslations(document, { english, translated }) {
   return count;
 }
 
-export async function suggestMissingTranslations(document, request, isCurrent) {
+export async function suggestMissingTranslations(
+  document,
+  request,
+  isCurrent,
+  pending = [],
+) {
   const fields = translationFields(document);
   const results = await Promise.all(
     POLICY_LOCALES.map(async (locale) => {
@@ -72,8 +81,15 @@ export async function suggestMissingTranslations(document, request, isCurrent) {
         }
         missing.set(source, [...(missing.get(source) ?? []), field]);
       }
-      const sources = [...missing.keys()];
       const suggestions = [];
+      // Keep any edits to pending suggestions and skip requesting them again.
+      for (const suggestion of pending) {
+        const fields = missing.get(suggestion.source);
+        if (suggestion.locale !== locale || !fields) continue;
+        suggestions.push({ ...suggestion, fields });
+        missing.delete(suggestion.source);
+      }
+      const sources = [...missing.keys()];
       const batchSize = 4;
       for (let i = 0; i < sources.length && isCurrent(); i += batchSize) {
         const batch = sources.slice(i, i + batchSize);

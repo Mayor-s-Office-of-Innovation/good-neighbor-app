@@ -438,15 +438,25 @@ run "insights_waf" {
             }
           ]
           ]) == jsonencode([
-          for route in ["/v1/assessments:evaluate", "/admin/v1/site-imports/preview", "/admin/v1/reports/insights", "/admin/v1/reporting/trends"] : [
-            { search = route, position = "EXACTLY", field = "path", transforms = ["0:NONE"] },
-            { search = "POST", position = "EXACTLY", field = "method", transforms = ["0:NONE"] },
+          for route in [
+            { path = "/v1/assessments:evaluate", method = "POST" },
+            { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/reports/insights", method = "POST" },
+            { path = "/admin/v1/reporting/trends", method = "POST" },
+            { path = "/admin/v1/policy/draft", method = "PUT" },
+            { path = "/admin/v1/policy/validate", method = "POST" },
+            { path = "/admin/v1/policy/preview", method = "POST" },
+            { path = "/admin/v1/policy/import", method = "POST" },
+            { path = "/admin/v1/policy/translations", method = "POST" },
+            ] : [
+            { search = route.path, position = "EXACTLY", field = "path", transforms = ["0:NONE"] },
+            { search = route.method, position = "EXACTLY", field = "method", transforms = ["0:NONE"] },
           ]
         ]), false)
       )
       if rule.name == "BodySizeRestrictionsOutsideAssessmentEvaluation"
     ])
-    error_message = "The 8 KiB body rule must exempt exactly the evaluate, site-import preview, Insights report and trends POSTs, by exact, untransformed path and method, or a report of about 200 Sites is blocked or another route skips the check."
+    error_message = "The 8 KiB body rule must exempt exactly the expected evaluation, site import, reporting, and policy requests by untransformed path and method."
   }
 
   assert {

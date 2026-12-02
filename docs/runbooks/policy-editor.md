@@ -47,8 +47,10 @@ guidance, and agency names use stable translation keys. Recognition-only prompt
 fields remain English. The admin console remains English by design.
 
 The editor fills blank fields from matching English text in the existing
-rulebook catalogs. **Fill missing translations** sends the remaining policy
-text to the analyzer's existing translation service. Suggestions are editable
+rulebook catalogs. Saving a draft starts translation generation for missing
+fields. Saving edits to the English source starts a new pass. **Fill missing
+translations** lets a supervisor start generation or retry. Generation sends
+the remaining policy text to the analyzer translation service. Suggestions are editable
 in the review section. Clear any suggestion you want to skip, then select
 **Apply reviewed translations**, save, and validate. Suggestions stay out of
 the draft until applied. If the service returns only some translations, review
@@ -102,7 +104,8 @@ and 50,000 decision scenarios per document. Requests/items are capped at 280,000
 UTF-8 JSON bytes, below DynamoDB's 400 KB item limit. Text fields have an 8,000
 character limit. Excess complexity blocks validation. The coverage response is
 limited to 1,000 displayed scenarios; checks and rule witnesses cover all supported
-scenarios. Release history returns at most 100 records and indicates truncation.
+scenarios. Release history shows the latest 100 records first. Use **Load older releases**
+to page back through the remaining history.
 
 On a revision conflict, export unsaved work, reload the shared draft, and reapply
 changes. On a running-policy version change, import the latest reviewed source

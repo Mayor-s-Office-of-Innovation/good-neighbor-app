@@ -179,7 +179,7 @@ export function parsePredicate(raw) {
 
   /** @type {RulePredicateClause[]} */
   const all = value.split("\n").map((line) => {
-    const match = line.trim().match(/^(\w+)\s*([!=]=)\s*(.+)$/);
+    const match = line.trim().match(/^(\w[\w-]*)\s*([!=]=)\s*(.+)$/);
     if (!match) throw new Error(`Invalid predicate clause: ${line}`);
 
     let [, fact, op, rawValue] = match;

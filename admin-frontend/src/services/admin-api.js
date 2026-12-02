@@ -151,8 +151,11 @@ export const adminApi = {
       method: "POST",
       body: JSON.stringify({ revision, reason }),
     }),
-  listPolicyReleases: () =>
-    adminFetch("/admin/v1/policy/releases", { cache: "no-store" }),
+  listPolicyReleases: (cursor = "") =>
+    adminFetch(
+      `/admin/v1/policy/releases${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+      { cache: "no-store" },
+    ),
   getPolicyRelease: (id) =>
     adminFetch(`/admin/v1/policy/releases/${encodeURIComponent(id)}`, {
       cache: "no-store",
