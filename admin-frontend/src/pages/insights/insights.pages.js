@@ -6,7 +6,7 @@ import "./raw-record.view.js";
 import "./site.view.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
-import { carriedQuery, returnPathTo } from "./insights-routes.js";
+import { returnPathTo } from "./insights-routes.js";
 import { freshnessView } from "./insights.templates.js";
 
 /** @param {string} segment a route id, still percent-encoded */
@@ -23,63 +23,18 @@ const pageTitle = (route) =>
   t(
     route.name === "insights-trends"
       ? "admin.insights.trends"
-      : "admin.insights.overview",
+      : "admin.modes.insights",
   );
-
-/** @param {string} label @param {string} id @param {[string, string, string, boolean][]} links key, label key, path, current @param {boolean} [leaf] false when a lower row holds the exact page */
-function subnav(label, id, links, leaf = true) {
-  return `<nav class="entity-tabs" ${id} aria-label="${escapeHtml(t(label))}">${links
-    .map(
-      ([key, labelKey, path, isCurrent]) =>
-        `<a href="${escapeHtml(path)}" data-route ${key} ${isCurrent ? currentAttribute(path, leaf) : ""}>${escapeHtml(t(labelKey))}</a>`,
-    )
-    .join("")}</nav>`;
-}
-
-// A section holding the page is "true", so screen readers name one current page.
-/** @param {string} path @param {boolean} leaf */
-function currentAttribute(path, leaf) {
-  const here = window.location.pathname.replace(/\/$/, "");
-  return `aria-current="${leaf && path.split("?")[0] === here ? "page" : "true"}"`;
-}
 
 /** @param {{ name: string, id: string }} route @param {string} search filters included */
 export function insightsPageView(route, search) {
-  const query = carriedQuery(search);
   const raw = /^insights-(issue|check)s?$/.test(route.name);
   const checks = route.name.startsWith("insights-check");
   // A record takes the list's place on the page, so it has no list tabs.
   const record =
     route.name === "insights-issue" || route.name === "insights-check";
-  const section =
-    route.name === "insights-trends" ? "trends" : raw ? "raw" : "overview";
   const here = returnPathTo(window.location.pathname, search);
   return `<section class="insights" id="insights-page" aria-labelledby="insights-title">
-    ${subnav(
-      "admin.insights.navLabel",
-      'id="insights-nav"',
-      [
-        [
-          'data-insights-nav="overview"',
-          "admin.insights.overview",
-          `/insights${query}`,
-          section === "overview",
-        ],
-        [
-          'data-insights-nav="raw"',
-          "admin.insights.raw",
-          `/insights/raw/issues${query}`,
-          section === "raw",
-        ],
-        [
-          'data-insights-nav="trends"',
-          "admin.insights.trends",
-          `/insights/trends${query}`,
-          section === "trends",
-        ],
-      ],
-      !raw,
-    )}
     ${
       // Raw data draws its own title row, for Export CSV; Site and record pages name what only their data knows.
       raw || route.name === "insights-site"

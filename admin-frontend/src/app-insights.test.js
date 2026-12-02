@@ -17,8 +17,9 @@ import { gate } from "../../e2e/admin-tests/admin-mock.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
 import { insightsDownload } from "./pages/insights/insights-page.js";
 
-const manageTab = '#admin-modes a[data-mode="manage"]';
-const insightsTab = '#admin-modes a[data-mode="insights"]';
+const manageTab = '.admin-nav__link[href="/sites"]';
+const insightsTab =
+  '#admin-nav-analyze a[href="/insights"], #admin-nav-analyze a[href^="/insights?"]';
 const leaveDialog = "#site-unsaved-dialog";
 const siteName = 'admin-app wa-input[name="site-name"]';
 const url = () => window.location.pathname + window.location.search;
@@ -46,10 +47,10 @@ function holdInsightsLoad() {
   return hold;
 }
 
-test("with Insights switched off, no tabs show and Insights links open Sites", async () => {
+test("with Insights switched off, Analyze is hidden and Insights links open Sites", async () => {
   await mountAdmin("/insights/sites/s1");
   assert.equal(url(), "/sites");
-  assert.ok(missing("#admin-modes"));
+  assert.ok(missing(insightsTab));
   assert.equal(heading(), t("admin.directory.sites"));
 });
 
@@ -63,18 +64,18 @@ test("a session without Insights keeps it hidden even when switched on", async (
       }),
   });
   assert.equal(url(), "/sites");
-  assert.ok(missing("#admin-modes"));
+  assert.ok(missing(insightsTab));
 });
 
 test("with Insights on, the dashboard still opens on Sites under Manage", async () => {
   await mountAdmin("/sites", { insights: true });
   assert.equal(heading(), t("admin.directory.sites"));
-  assert.equal(current(manageTab), "true");
+  assert.equal(current(manageTab), "page");
   assert.equal(current(insightsTab), null);
-  assert.equal(text(insightsTab), t("admin.modes.insights"));
+  assert.equal(text(insightsTab), t("admin.insights.overview"));
 });
 
-test("Settings pages mark neither tab", async () => {
+test("My profile clears the primary navigation selection", async () => {
   await mountAdmin("/profile", { insights: true });
   assert.equal(current(manageTab), null);
   assert.equal(current(insightsTab), null);
@@ -82,12 +83,9 @@ test("Settings pages mark neither tab", async () => {
 
 test("opening Insights shows Overview with no Manage Site or record reads", async () => {
   const { api } = await mountAdmin("/insights", { insights: true });
-  assert.equal(heading(), t("admin.insights.overview"));
-  assert.equal(current(insightsTab), "true");
-  assert.equal(
-    current('#insights-nav a[data-insights-nav="overview"]'),
-    "page",
-  );
+  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(current(insightsTab), "page");
+  assert.ok(missing("#insights-nav"));
   assert.ok(focused("#insights-title"));
   // The account profile and shared lists for filter names; no Site or record reads.
   assert.deepEqual(
@@ -107,17 +105,26 @@ test("opening Insights shows Overview with no Manage Site or record reads", asyn
 
 test("Insights pages keep the period when moving between them", async () => {
   await mountAdmin("/insights?period=2026-09&sort=name", { insights: true });
-  await click('#insights-nav a[data-insights-nav="raw"]');
+  await click('#admin-nav-analyze a[href^="/insights/raw/issues"]');
   assert.equal(url(), "/insights/raw/issues?period=2026-09");
   assert.equal(heading(), t("admin.insights.raw"));
   assert.equal(current('a[data-insights-raw="issues"]'), "page");
-  // The row above holds the section, so only one link names this page.
-  assert.equal(current('#insights-nav a[data-insights-nav="raw"]'), "true");
+  assert.equal(
+    current('#admin-nav-analyze a[href^="/insights/raw/issues"]'),
+    "true",
+  );
   await click('a[data-insights-raw="checks"]');
   assert.equal(url(), "/insights/raw/checks?period=2026-09");
-  await click('#insights-nav a[data-insights-nav="trends"]');
+  assert.equal(current('a[data-insights-raw="checks"]'), "page");
+  assert.equal(
+    current('#admin-nav-analyze a[href^="/insights/raw/issues"]'),
+    "true",
+  );
+  await click('#admin-nav-analyze a[href^="/insights/trends"]');
   assert.equal(url(), "/insights/trends?period=2026-09");
   assert.equal(heading(), t("admin.insights.trends"));
+  await click(insightsTab);
+  assert.equal(url(), "/insights?period=2026-09");
 });
 
 test("record pages name their record", async () => {
@@ -126,15 +133,15 @@ test("record pages name their record", async () => {
   assert.equal(heading(), t("admin.insights.issue", { id: "i1" }));
   await routeTo("/insights/raw/checks/c1");
   assert.equal(heading(), t("admin.insights.check", { id: "c1" }));
-  // A record replaces its list, so only the Raw data tab marks where it sits.
+  // A record replaces its list, so the sidebar marks where it sits.
   assert.ok(missing("a[data-insights-raw]"));
-  assert.equal(current('#insights-nav a[data-insights-nav="raw"]'), "true");
-  await routeTo("/insights/sites/s1");
-  assert.equal(heading(), "Example Site");
   assert.equal(
-    current('#insights-nav a[data-insights-nav="overview"]'),
+    current('#admin-nav-analyze a[href^="/insights/raw/issues"]'),
     "true",
   );
+  await routeTo("/insights/sites/s1");
+  assert.equal(heading(), "Example Site");
+  assert.equal(current(insightsTab), "true");
 });
 
 test("Raw data opens Issues, and an unknown Insights page opens Overview", async () => {
@@ -142,29 +149,15 @@ test("Raw data opens Issues, and an unknown Insights page opens Overview", async
   assert.equal(url(), "/insights/raw/issues?period=2026-09");
   await routeTo("/insights/compliance");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.insights.overview"));
+  assert.equal(heading(), t("admin.modes.insights"));
 });
 
-test("each tab reopens the last page used in its mode", async () => {
-  await mountAdmin("/sites/s1?section=oversight", { insights: true });
-  await click(insightsTab);
-  assert.equal(url(), "/insights");
-  await click('#insights-nav a[data-insights-nav="trends"]');
+test("sidebar links open their landing pages and Analyze keeps the reporting period", async () => {
+  await mountAdmin("/insights/trends?period=2026-09", { insights: true });
   await click(manageTab);
-  assert.equal(url(), "/sites/s1?section=oversight");
-  assert.equal(heading(), "Example Site");
+  assert.equal(url(), "/sites");
   await click(insightsTab);
-  assert.equal(url(), "/insights/trends");
-});
-
-test("the tab for the current mode goes to that mode's home", async () => {
-  await mountAdmin("/sites/s1", { insights: true });
-  await click(insightsTab);
-  await click('#insights-nav a[data-insights-nav="trends"]');
-  await click(manageTab);
-  assert.equal(url(), "/sites/s1");
-  assert.equal($(manageTab).getAttribute("href"), "/sites");
-  assert.equal($(insightsTab).getAttribute("href"), "/insights/trends");
+  assert.equal(url(), "/insights?period=2026-09");
 });
 
 test("switching back to a mode restores where the page was scrolled", async () => {
@@ -172,7 +165,8 @@ test("switching back to a mode restores where the page was scrolled", async () =
   window.scrollTo(0, 250);
   await click(manageTab);
   window.scrollTo(0, 100);
-  await click(insightsTab);
+  window.history.back();
+  await settle();
   assert.equal(window.scrollY, 250);
   await click(manageTab);
   assert.equal(window.scrollY, 100);
@@ -185,7 +179,7 @@ test("browser Back from Insights returns to the Site list", async () => {
   await settle();
   assert.equal(url(), "/sites");
   assert.equal(heading(), t("admin.directory.sites"));
-  assert.equal(current(manageTab), "true");
+  assert.equal(current(manageTab), "page");
 });
 
 test("unsaved Site edits ask before Insights opens; Keep editing stays", async () => {
@@ -204,16 +198,16 @@ test("discarding unsaved Site edits opens Insights", async () => {
   await click(insightsTab);
   await click(`${leaveDialog} button[value="discard"]`);
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.insights.overview"));
+  assert.equal(heading(), t("admin.modes.insights"));
 });
 
-test("after discarding edits, the Manage tab reopens the Site just left", async () => {
+test("after discarding edits, the Sites link opens the directory", async () => {
   await mountAdmin("/sites/s1", { insights: true });
   await fill(siteName, "Example Site Renamed");
   await click(insightsTab);
   await click(`${leaveDialog} button[value="discard"]`);
   await click(manageTab);
-  assert.equal(url(), "/sites/s1");
+  assert.equal(url(), "/sites");
 });
 
 test("browser Back into Insights with unsaved Site edits asks first", async () => {
@@ -278,6 +272,7 @@ test("System Status still opens for a Supervisor with Insights on", async () => 
   });
   assert.ok(!missing("system-status-view"));
   assert.equal(current(manageTab), null);
+  assert.equal(current('.admin-nav a[href="/system-status"]'), "page");
 });
 
 test("a Manage Site link with a return offers a way back to Insights", async () => {
@@ -369,7 +364,7 @@ test("leaving Insights before it loads doesn't remember the unseen page", async 
   assert.equal($(insightsTab).getAttribute("href"), "/insights");
 });
 
-test("the open Insights tab goes to Overview for the same period", async () => {
+test("Overview goes to the Insights landing page for the same period", async () => {
   await mountAdmin("/insights/trends?period=2026-09&sort=name", {
     insights: true,
   });
@@ -380,7 +375,8 @@ test("a Site left for Insights comes back without reading it again", async () =>
   const { api } = await mountAdmin("/sites/s1", { insights: true });
   await click(insightsTab);
   const reads = api.calls("GET", /./).length;
-  await click(manageTab);
+  window.history.back();
+  await settle();
   assert.equal(heading(), "Example Site");
   assert.equal(api.calls("GET", /./).length, reads);
 });
@@ -399,7 +395,7 @@ test("with Insights off, a way back to Insights is not offered", async () => {
   assert.ok(missing("#insights-return"));
 });
 
-test("a new page load, as after signing in again, starts each tab at home", async () => {
+test("the sidebar reporting period resets on a new page load", async () => {
   await mountAdmin("/insights/trends?period=2026-09", { insights: true });
   const stored = () => [
     ...Object.keys({ ...window.localStorage }),
@@ -409,10 +405,7 @@ test("a new page load, as after signing in again, starts each tab at home", asyn
   await click(manageTab);
   // Storage would outlive a sign-out, so tab memory must not use it.
   assert.deepEqual(stored(), before);
-  assert.equal(
-    $(insightsTab).getAttribute("href"),
-    "/insights/trends?period=2026-09",
-  );
+  assert.equal($(insightsTab).getAttribute("href"), "/insights?period=2026-09");
   await mountAdmin("/sites", { insights: true });
   assert.equal($(insightsTab).getAttribute("href"), "/insights");
 });
@@ -422,7 +415,7 @@ test("an old Analytics link opens Insights in its place", async () => {
   const entries = window.history.length;
   await routeTo("/analytics");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.insights.overview"));
+  assert.equal(heading(), t("admin.modes.insights"));
   // Replaced, so Back skips the old link instead of bouncing to Insights again.
   assert.equal(window.history.length, entries + 1);
 });
@@ -433,7 +426,7 @@ test("with Insights off, an old Analytics link says so and leads to Manage", asy
   assert.equal(heading(), t("admin.insights.off.title"));
   assert.ok(focused("#insights-title"));
   assert.ok(text("#insights-off").includes(t("admin.insights.off.body")));
-  assert.ok(missing("#admin-modes"));
+  assert.ok(missing(insightsTab));
   await click("[data-insights-off-manage]");
   assert.equal(url(), "/sites");
   assert.equal(heading(), t("admin.directory.sites"));
@@ -510,7 +503,7 @@ test("signing in from an Insights page comes back to it", async () => {
 test("signing in from an old Analytics link comes back to Insights", async () => {
   await signInFrom("/analytics");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.insights.overview"));
+  assert.equal(heading(), t("admin.modes.insights"));
 });
 
 test("signing in from an old Analytics link with Insights off says why", async () => {

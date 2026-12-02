@@ -21,7 +21,7 @@ import { appMessageError } from "./admin-error-messages.js";
 // records, or move <admin-app> itself in the page.
 
 const results = "#directory-results";
-const tabs = `nav[aria-label="${t("admin.directory.sections")}"]`;
+const tabs = `nav[aria-label="${t("admin.modes.label")}"]`;
 /** @param {string} titleId */
 const listText = (titleId) =>
   $(`[aria-labelledby="${titleId}"] ul, [aria-labelledby="${titleId}"] ol`)

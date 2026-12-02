@@ -53,11 +53,11 @@ export class AdminInsightsPage extends HTMLElement {
     this.removeEventListener("insights-url", this.urlChanged);
   }
 
-  // <admin-app> notes the new URL for Back and tab memory; the tabs carry its period, so switching pages keeps it.
+  // The raw-data tabs and the shell navigation both carry the updated period.
   urlChanged = () => {
     const query = carriedQuery(location.search);
     for (const link of this.querySelectorAll(
-      "#insights-page [data-insights-nav], #insights-page [data-insights-raw]",
+      "#insights-page [data-insights-raw]",
     )) {
       const path = (link.getAttribute("href") ?? "").split("?")[0];
       link.setAttribute("href", `${path}${query}`);

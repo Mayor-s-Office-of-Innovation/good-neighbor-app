@@ -126,7 +126,23 @@ body {
 
 .admin-nav__links {
   display: grid;
+  gap: 16px;
+}
+
+.admin-nav .admin-nav__toggle {
+  display: none;
+}
+
+.admin-nav__group {
+  display: grid;
   gap: 4px;
+}
+
+.admin-nav__label {
+  padding-inline: 12px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 700;
 }
 
 .admin-nav__link {
@@ -135,6 +151,7 @@ body {
   gap: 10px;
   min-height: 44px;
   padding: 10px 12px;
+  border-inline-start: 3px solid transparent;
   border-radius: 10px;
   color: var(--text);
   font-size: 0.875rem;
@@ -153,13 +170,18 @@ body {
   background: #f3f3f3;
 }
 
-.admin-nav__link[aria-current="page"] {
+.admin-nav__link[aria-current],
+.admin-settings-menu a[aria-current="page"] {
   background: var(--brand-tint);
   color: var(--brand-blue);
 }
 
-.admin-nav__link[aria-current="page"] wa-icon {
+.admin-nav__link[aria-current] wa-icon {
   color: var(--brand-blue);
+}
+
+.admin-nav__link[aria-current] {
+  border-inline-start-color: currentColor;
 }
 
 .admin-nav__footer {
@@ -238,7 +260,7 @@ body {
     position: static;
     max-height: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 8px 12px;
     padding: 12px 16px;
@@ -247,17 +269,39 @@ body {
   }
   .admin-nav__footer {
     grid-row: 1;
-    grid-column: 2;
+    grid-column: 3;
     margin: 0;
+  }
+  .admin-nav .admin-nav__toggle {
+    display: grid;
+    place-items: center;
+    grid-column: 2;
+    grid-row: 1;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+  .admin-nav__toggle wa-icon {
+    font-size: 1.125rem;
+  }
+  .admin-nav__toggle[aria-expanded="false"] + .admin-nav__links {
+    display: none;
   }
   .admin-nav__links {
     grid-column: 1 / -1;
     display: flex;
-    gap: 4px;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px 12px;
+  }
+  .admin-nav__group {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .admin-nav__label {
+    flex-basis: 100%;
   }
   .admin-nav__link {
-    white-space: nowrap;
+    white-space: normal;
   }
   .admin-settings--account .admin-nav__account-text,
   .admin-settings--account wa-icon:last-child {

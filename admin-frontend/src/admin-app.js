@@ -26,11 +26,11 @@ import "./pages/site/site-page.js";
 import { insightsOn } from "./pages/insights/insights-page.js";
 import {
   INSIGHTS_ROUTES,
+  carriedQuery,
   routeMode,
   signInReturnPath,
 } from "./pages/insights/insights-routes.js";
 import { modeMemory } from "./pages/insights/mode-memory.js";
-import { modeNav } from "./pages/insights/shell.templates.js";
 
 // One tag per route, so routes that share a page reuse its loaded lists.
 const ROUTE_PAGES = {
@@ -163,6 +163,12 @@ export class AdminApp extends HTMLElement {
   /** @param {Event} event */
   onClick = (event) => {
     this.routeClick(event);
+    const navToggle = this.shellControl(event, "#admin-nav-toggle");
+    if (navToggle)
+      navToggle.setAttribute(
+        "aria-expanded",
+        String(navToggle.getAttribute("aria-expanded") !== "true"),
+      );
     if (this.shellControl(event, "#sign-in")) void this.signIn();
     if (this.shellControl(event, "#clear-token")) this.signOut();
     if (this.shellControl(event, "#retry-page-load")) this.retryPageLoad();
@@ -515,7 +521,6 @@ export class AdminApp extends HTMLElement {
           </div>
         </header>`
         }
-        ${this.state.hasToken && insightsOn(this.session) ? modeNav(routeMode(route.name), (mode) => this.modes.href(mode)) : ""}
         ${localRoleEnabled(this.state.authConfig) ? `<div class="local-role-switch"><label for="local-role-switch">${escapeHtml(t("admin.localRole.label"))}</label><select id="local-role-switch"><option value="supervisor" ${getLocalRole() === "supervisor" ? "selected" : ""}>${escapeHtml(t("admin.localRole.supervisor"))}</option><option value="manager" ${getLocalRole() === "manager" ? "selected" : ""}>${escapeHtml(t("admin.localRole.manager"))}</option></select><p class="muted">${escapeHtml(t("admin.localRole.help"))}</p></div>` : ""}
         ${
           this.state.hasToken
@@ -588,8 +593,22 @@ export class AdminApp extends HTMLElement {
       return;
     }
     const template = document.createElement("template");
-    template.innerHTML = shellNav(this.session, currentRoute().name);
+    const { name } = currentRoute();
+    let overviewSearch = null;
+    if (insightsOn(this.session)) {
+      const remembered = new URL(this.modes.href("insights"), location.origin);
+      const inInsights = routeMode(name) === "insights";
+      overviewSearch =
+        !inInsights && matchRoute(remembered.pathname).name === "insights"
+          ? remembered.search
+          : carriedQuery(inInsights ? location.search : remembered.search);
+    }
+    template.innerHTML = shellNav(this.session, name, overviewSearch);
     const next = template.content.firstElementChild;
+    if (nav?.querySelector('#admin-nav-toggle[aria-expanded="true"]'))
+      next
+        ?.querySelector("#admin-nav-toggle")
+        ?.setAttribute("aria-expanded", "true");
     if (!next || nav?.isEqualNode(next)) return;
     if (nav) nav.replaceWith(next);
     else frame.prepend(next);

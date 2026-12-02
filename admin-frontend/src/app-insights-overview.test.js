@@ -811,20 +811,20 @@ test("after a failed load, the period controls still move to another period", as
   assert.equal(rows().length, 2);
 });
 
-test("the Insights tabs carry the period picked on the page", async () => {
+test("the Analyze links carry the period picked on the page", async () => {
   await mountAdmin("/insights?period=2026-10", { insights: true });
   await click('[data-period-step="-1"]');
   assert.equal(
-    $('[data-insights-nav="trends"]').getAttribute("href"),
+    $('#admin-nav-analyze a[href^="/insights/trends"]').getAttribute("href"),
     "/insights/trends?period=2026-09",
   );
 });
 
-test("the Insights tab reopens Overview with the choices made on it", async () => {
+test("the Overview link reopens it with the choices made on it", async () => {
   await mountAdmin("/insights", { insights: true });
   await click('[data-show="all"]');
-  await click('#admin-modes a[data-mode="manage"]');
-  await click('#admin-modes a[data-mode="insights"]');
+  await click('.admin-nav__link[href="/sites"]');
+  await click('#admin-nav-analyze a[href^="/insights?"]');
   assert.equal(url(), "/insights?show=all");
 });
 
