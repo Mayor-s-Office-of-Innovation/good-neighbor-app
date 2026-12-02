@@ -195,7 +195,7 @@ alarm-status widget, which is same-region only; their metrics are the bottom row
 | `dynamodb-throttles`        | any read/write throttle on the app table                           | a hot `SITE#` partition; Contributor Insights or the api logs at that minute.                                                                                    |
 | `app-health-check`          | `/health` unreachable from Route53 for 3 min (missing data counts) | CloudFront → API Gateway → api Lambda, in that order.                                                                                                            |
 | `admin-health-check` | the admin page unreachable from Route53 for 3 min (missing data counts) | the admin hostname's DNS record and certificate, then the admin distribution and its bucket. The API is not part of this check. |
-| `<app or admin>-cloudfront-5xx` | CloudFront answered more than about 5 requests with a 5xx in 5 min | if `api-5xx` is also firing, start with the API. Alone, it is the edge: an edge function failing or an origin CloudFront cannot reach. |
+| `<app or admin>-cloudfront-5xx` | CloudFront answered more than 5 requests with a 5xx in one minute | if `api-5xx` is also firing, start with the API. Alone, it is the edge: an edge function failing or an origin CloudFront cannot reach. |
 
 ## 311 alarms and metrics
 

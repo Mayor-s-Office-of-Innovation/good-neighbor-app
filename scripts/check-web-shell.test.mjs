@@ -52,12 +52,34 @@ function site(files, fallback = [404, "text/plain", "not found"]) {
 
 test("finds the same-origin files a page needs and ignores the rest", () => {
   assert.deepEqual(extractResources(html, url), [
-    { url: "https://app.example/assets/index-AAA.js", kind: "script" },
-    { url: "https://app.example/config.js", kind: "script" },
     { url: "https://app.example/manifest.webmanifest", kind: "manifest" },
+    { url: "https://app.example/assets/index-AAA.js", kind: "script" },
     { url: "https://app.example/assets/router-BBB.js", kind: "script" },
     { url: "https://app.example/assets/app-CCC.css", kind: "style" },
+    { url: "https://app.example/config.js", kind: "script" },
   ]);
+});
+
+test("ignores tags inside comments, however the comment is written", () => {
+  const scripts = (html) =>
+    extractResources(html, url).map(
+      ({ url: found }) => new URL(found).pathname,
+    );
+  // Nested openers: stripping comments once would leave a live-looking tag.
+  assert.deepEqual(
+    scripts('<!-<!-- x -->- <script src="/a.js"></script> -->'),
+    ["/a.js"],
+  );
+  assert.deepEqual(
+    scripts('<!-- <!-- --> <script src="/b.js"></script> <!-- -->'),
+    ["/b.js"],
+  );
+  assert.deepEqual(scripts('<!-- <script src="/c.js"></script> -->'), []);
+  // An unclosed comment hides everything after it, as in a browser.
+  assert.deepEqual(
+    scripts('<script src="/d.js"></script><!-- <script src="/e.js"></script>'),
+    ["/d.js"],
+  );
 });
 
 test("passes a complete page and fetches every file", async () => {
@@ -135,6 +157,39 @@ test("fails on a page with no script, a non-HTML page, and a network error", asy
       },
     }),
     ["https://app.example/: expected 200, got Error: connect refused"],
+  );
+});
+
+test("gives up on a response that stalls, in the headers or the body", async () => {
+  const untilAborted = (signal) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  // Headers never arrive.
+  assert.deepEqual(
+    await inspectShell({
+      url,
+      timeoutMs: 20,
+      fetchImpl: (_target, { signal }) => untilAborted(signal),
+    }),
+    ["https://app.example/: expected 200, got no answer within 20 ms"],
+  );
+  // Headers arrive, the body never finishes.
+  const { fetchImpl } = site(good);
+  assert.deepEqual(
+    await inspectShell({
+      url,
+      timeoutMs: 20,
+      fetchImpl: async (target, options) => {
+        const response = await fetchImpl(target);
+        return new URL(target).pathname === "/config.js"
+          ? { ...response, text: () => untilAborted(options.signal) }
+          : response;
+      },
+    }),
+    ["https://app.example/config.js: expected 200, got no answer within 20 ms"],
   );
 });
 

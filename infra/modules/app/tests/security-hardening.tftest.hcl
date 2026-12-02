@@ -188,9 +188,13 @@ run "storage_and_transport_hardening" {
     condition = alltrue([
       for key in ["app", "admin"] :
       aws_cloudwatch_metric_alarm.cloudfront_5xx[key].threshold == 5
+      && alltrue([
+        for query in aws_cloudwatch_metric_alarm.cloudfront_5xx[key].metric_query :
+        one(query.metric).period == 60 if length(query.metric) > 0
+      ])
       && aws_cloudwatch_metric_alarm.cloudfront_5xx[key].alarm_actions == toset([aws_sns_topic.alarms_us_east_1.arn])
     ])
-    error_message = "Both CloudFront distributions must alarm on 5xx responses."
+    error_message = "Both CloudFront distributions must alarm on 5xx responses, counted one minute at a time."
   }
 
   assert {

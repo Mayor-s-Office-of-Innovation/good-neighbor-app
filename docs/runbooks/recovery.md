@@ -80,17 +80,22 @@ record on its own.
 - Many of these messages at once means the worker itself is failing (usually
   a bad release), not one bad record. Fix or roll back the worker first; every
   record that arrived while it was broken needs the steps below.
-- To find what was skipped, read the record from the stream within 24 hours of
-  the skip: get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER`
+- To find what was skipped, read the record from the stream. The stream keeps
+  a record for 24 hours from when it was **written**, not from when it was
+  skipped. A record skipped after 10 retries is minutes old, so most of the
+  day is left. A record given up at the 23-hour age limit has about one hour.
+  Get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER`
   and the start sequence number, then get records up to the end sequence
   number. Each record's keys name the row. The worker log group has the error
-  for the same sequence number (`level = "ERROR"`, `messageId`). After 24
-  hours the stream no longer has the record; look instead for outbox rows
+  for the same sequence number (`level = "ERROR"`, `messageId`). Once the
+  stream no longer has the record, look instead for outbox rows
   still `pending` from that period.
-- A skipped outbox row stays `pending` in the table. Re-create the request
-  through the app (revoke again, re-issue the letter, tap "File 311 ticket"
-  again) or prepare a reviewed targeted operation. There is no tool that
-  re-sends a pending row yet.
+- A skipped outbox row stays `pending` in the table. For a revocation or
+  a compliance letter, re-create the request through the app (revoke again,
+  re-issue the letter). For a 311 filing, tapping "File 311 ticket" again does
+  **not** help: the task is already marked `queued`, so the app returns it
+  unchanged and writes no new job. Prepare a reviewed targeted operation that
+  sends the pending job. There is no tool that re-sends a pending row yet.
 - `<prefix>-worker-stream-age` is a separate signal: the worker is more than 5
   minutes behind the stream without having given up on anything, usually
   because it is throttled or cannot keep up. Nothing is lost while that alarm

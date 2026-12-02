@@ -59,6 +59,7 @@ locals {
     ],
     [for a in aws_cloudwatch_metric_alarm.lambda_errors : a.arn],
     [for a in aws_cloudwatch_metric_alarm.lambda_throttles : a.arn],
+    [for a in aws_cloudwatch_metric_alarm.stream_age : a.arn],
     aws_cloudwatch_metric_alarm.mail_manager_relay_failure[*].arn,
   )
 

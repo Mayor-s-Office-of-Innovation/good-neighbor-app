@@ -494,8 +494,16 @@ resource "aws_cloudwatch_metric_alarm" "admin_health_check" {
 }
 
 # CloudFront publishes an error rate, not a count. A rate alone would page on
-# one failed request in a quiet hour, so the alarm multiplies it by the request
-# count and uses the same bar as api-5xx: more than 5 in 5 minutes.
+# one failed request in a quiet hour, so the alarm turns it into a count.
+#
+# The count is worked out one minute at a time. Within one minute the rate
+# times the requests is exact. Over a longer period the rate is an average of
+# the minutes that ignores how busy each one was, so a burst in one busy
+# minute would be diluted by quiet minutes around it and missed.
+#
+# Bar: more than 5 in one minute. A fault that fails every request is caught
+# sooner by the uptime checks; a slow trickle of API errors is counted by
+# api-5xx. This alarm is for a burst at the edge.
 #
 # API errors pass through these distributions, so an API fault trips this and
 # api-5xx together. This alarm alone means the fault is at the edge or the
@@ -505,7 +513,7 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   for_each = local.cloudfront_5xx_alarms
 
   alarm_name          = "${local.name_prefix}-${each.key}-cloudfront-5xx"
-  alarm_description   = "CloudFront answered more than about 5 requests with a 5xx in 5 minutes on the distribution serving ${each.value.serves}. If api-5xx is also in alarm, start with the API. If not, check the distribution's edge functions and origins. See docs/runbooks/observability.md."
+  alarm_description   = "CloudFront answered more than 5 requests with a 5xx in one minute on the distribution serving ${each.value.serves}. If api-5xx is also in alarm, start with the API. If not, check the distribution's edge functions and origins. See docs/runbooks/observability.md."
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
   datapoints_to_alarm = 1
@@ -515,7 +523,7 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   metric_query {
     id          = "errors"
     expression  = "FILL(requests, 0) * FILL(rate, 0) / 100"
-    label       = "5xx responses (estimate)"
+    label       = "5xx responses in the minute"
     return_data = true
   }
 
@@ -524,7 +532,7 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
     metric {
       namespace   = "AWS/CloudFront"
       metric_name = "Requests"
-      period      = 300
+      period      = 60
       stat        = "Sum"
       dimensions = {
         DistributionId = each.value.distribution
@@ -538,7 +546,7 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
     metric {
       namespace   = "AWS/CloudFront"
       metric_name = "5xxErrorRate"
-      period      = 300
+      period      = 60
       stat        = "Average"
       dimensions = {
         DistributionId = each.value.distribution

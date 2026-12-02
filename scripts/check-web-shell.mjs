@@ -64,10 +64,17 @@ export function extractResources(html, pageUrl) {
     url.hash = "";
     if (!found.has(url.href)) found.set(url.href, { url: url.href, kind });
   };
-  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
-  for (const [tag] of withoutComments.matchAll(/<script\b[^>]*>/gi))
-    add(attribute(tag, "src"), "script");
-  for (const [tag] of withoutComments.matchAll(/<link\b[^>]*>/gi)) {
+  // One pass over the page: a comment is matched whole and skipped, so a tag
+  // inside it is never seen. An unclosed comment runs to the end, as it does
+  // in a browser. Nothing is stripped and re-read, which is what lets a
+  // crafted page hide a tag from a strip-then-scan approach.
+  const tokens = /<!--[\s\S]*?(?:-->|$)|<(script|link)\b[^>]*>/gi;
+  for (const [tag, name] of html.matchAll(tokens)) {
+    if (!name) continue;
+    if (name.toLowerCase() === "script") {
+      add(attribute(tag, "src"), "script");
+      continue;
+    }
     const rel = (attribute(tag, "rel") || "").toLowerCase().split(/\s+/);
     if (rel.includes("stylesheet")) add(attribute(tag, "href"), "style");
     else if (rel.includes("modulepreload"))
@@ -88,13 +95,18 @@ export async function inspectShell({
   url,
   expectedHtml,
   requireScripts = [],
+  timeoutMs = 15_000,
   fetchImpl = fetch,
 }) {
   const get = async (target) => {
     try {
+      // One deadline for the headers and the body. Without it a response
+      // that stalls would hold the deploy lock for as long as it liked; the
+      // attempt count only bounds retries.
       const response = await fetchImpl(target, {
         headers: { "cache-control": "no-cache" },
         redirect: "follow",
+        signal: AbortSignal.timeout(timeoutMs),
       });
       return {
         status: response.status,
@@ -102,7 +114,15 @@ export async function inspectShell({
         body: await response.text(),
       };
     } catch (error) {
-      return { status: 0, type: "", body: "", error: String(error) };
+      const timedOut =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      return {
+        status: 0,
+        type: "",
+        body: "",
+        error: timedOut ? `no answer within ${timeoutMs} ms` : String(error),
+      };
     }
   };
 
