@@ -67,7 +67,7 @@ Assign exactly one of `compliance-manager` or
 Terraform state. `central-admin` is a temporary migration alias for
 `compliance-manager`; do not add new users to it.
 
-The admin app's Settings menu exposes User management only to Compliance
+The admin sidebar exposes **System → User management** only to Compliance
 supervisors. The directory distinguishes active, invited, and suspended users.
 Supervisors can resend a still-pending invitation, send password-reset
 instructions to an active user, suspend either administrator role, and

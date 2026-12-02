@@ -1,6 +1,6 @@
 # Policy authoring
 
-Settings → Categories and rules (`/policies`) is restricted to Compliance
+System → Categories and rules (`/policies`) is restricted to Compliance
 supervisors. Every API handler enforces the role; navigation is not the authority
 boundary. The authoring APIs leave the running policy in place.
 

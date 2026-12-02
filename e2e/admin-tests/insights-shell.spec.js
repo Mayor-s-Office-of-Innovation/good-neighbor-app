@@ -3,7 +3,12 @@ import { t } from "../helpers/i18n.js";
 import { typeInto, openSite } from "./site-record-helpers.js";
 
 /** @param {import("@playwright/test").Page} page @param {"manage" | "insights"} mode */
-const tab = (page, mode) => page.locator(`#admin-modes a[data-mode="${mode}"]`);
+const link = (page, mode) =>
+  page.locator(
+    mode === "manage"
+      ? '#admin-nav-links a[href="/sites"]'
+      : '#admin-nav-analyze a[href="/insights"], #admin-nav-analyze a[href^="/insights?"]',
+  );
 /** @param {import("@playwright/test").Page} page */
 const heading = (page) => page.getByRole("heading", { level: 1 });
 
@@ -32,14 +37,67 @@ test("an admin moves between Manage and Insights pages and back", async ({
     "programs",
     "providers",
   ]);
-  await page.locator('#insights-nav a[data-insights-nav="trends"]').click();
+  const analyze = page.getByRole("group", { name: t("admin.nav.analyze") });
+  await expect(analyze.getByRole("link")).toHaveText([
+    t("admin.insights.overview"),
+    t("admin.insights.raw"),
+    t("admin.insights.trends"),
+  ]);
+  await expect(page.locator("#insights-nav")).toHaveCount(0);
+  for (const icon of ["chart-pie", "table", "chart-line"]) {
+    await expect(analyze.locator(`wa-icon[name="${icon}"] svg`)).toBeVisible();
+  }
+  await analyze.getByRole("link", { name: t("admin.insights.trends") }).click();
   await expect(heading(page)).toHaveText(t("admin.insights.trends"));
-  await tab(page, "manage").click();
+  await link(page, "manage").click();
   await expect(page.locator("#directory-title")).toBeVisible();
-  await expect(tab(page, "manage")).toHaveAttribute("aria-current", "true");
+  await expect(link(page, "manage")).toHaveAttribute("aria-current", "page");
+  const nav = page.getByRole("navigation", { name: t("admin.modes.label") });
+  await expect(
+    nav.getByRole("group", { name: t("admin.modes.manage") }),
+  ).toBeVisible();
+  await expect(
+    nav.getByRole("group", { name: t("admin.nav.system") }),
+  ).toBeVisible();
+  await link(page, "manage").focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    nav.getByRole("link", { name: t("admin.directory.managers") }),
+  ).toBeFocused();
   await page.goBack();
   await expect(page).toHaveURL(/\/insights\/trends$/);
   await expect(heading(page)).toHaveText(t("admin.insights.trends"));
+  await link(page, "insights").press("Enter");
+  await expect(heading(page)).toHaveText(t("admin.insights.overview"));
+  await expect(heading(page)).toBeFocused();
+});
+
+test("phone navigation opens by keyboard and closes after choosing a view", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/insights?period=2026-09");
+  await expect(heading(page)).toBeVisible();
+  const menu = page.getByRole("button", { name: t("admin.nav.menu") });
+  const nav = page.locator("#admin-nav-links");
+  await expect(menu.locator('wa-icon[name="bars"] svg')).toBeVisible();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(nav).toBeHidden();
+  expect(
+    await page
+      .locator("aside:has(> #admin-nav-links)")
+      .evaluate((nav) => nav.getBoundingClientRect().height),
+  ).toBeLessThan(120);
+  await menu.press("Enter");
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Tab");
+  await expect(link(page, "manage")).toBeFocused();
+  await nav.getByRole("link", { name: t("admin.insights.raw") }).click();
+  await expect(page).toHaveURL(/\/insights\/raw\/issues\?period=2026-09$/);
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(nav).toBeHidden();
+  await expect(heading(page)).toBeFocused();
 });
 
 test("unsaved Site edits ask first, and once saved Insights opens", async ({
@@ -48,7 +106,7 @@ test("unsaved Site edits ask first, and once saved Insights opens", async ({
   await mockAdmin(page, { insights: true });
   await openSite(page);
   await typeInto(page, "site-name", "Example Site Renamed");
-  await tab(page, "insights").click();
+  await link(page, "insights").click();
   const dialog = page.locator("#site-unsaved-dialog");
   await expect(dialog).toBeVisible();
   await dialog.locator('button[value="keep"]').click();
@@ -58,7 +116,7 @@ test("unsaved Site edits ask first, and once saved Insights opens", async ({
   await expect(heading(page)).toHaveText("Example Site");
   await page.locator("[data-save-site-details]").click();
   await expect(heading(page)).toHaveText("Example Site Renamed");
-  await tab(page, "insights").click();
+  await link(page, "insights").click();
   await expect(heading(page)).toHaveText(t("admin.insights.overview"));
 });
 
@@ -69,9 +127,9 @@ test("when Insights can't download, Manage keeps working", async ({ page }) => {
     route.abort(),
   );
   await page.goto("/sites");
-  await tab(page, "insights").click();
+  await link(page, "insights").click();
   await expect(pageError(page)).toHaveText(t("admin.insights.loadError"));
-  await tab(page, "manage").click();
+  await link(page, "manage").click();
   await expect(page.locator("#directory-title")).toBeVisible();
   await expect(pageError(page)).toHaveCount(0);
 });

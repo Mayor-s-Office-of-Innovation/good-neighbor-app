@@ -26,7 +26,7 @@ import "./pages/directory/directory-page.js";
 const SEARCH_DELAY_MS = 300;
 const results = "#directory-results";
 const resultStatus = `${results} p[role='status']`;
-const tabs = `nav[aria-label="${t("admin.directory.sections")}"]`;
+const tabs = `nav[aria-label="${t("admin.modes.label")}"]`;
 const query = () => new URLSearchParams(window.location.search);
 /** @param {string} titleId */
 const rows = (titleId) => $$(`[aria-labelledby="${titleId}"] li`);

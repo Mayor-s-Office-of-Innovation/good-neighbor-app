@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -9,9 +9,7 @@ const { ADMIN_GROUPS, adminPrincipal, siteAdminOnly, supervisorOnly } =
 beforeEach(() => {
   send.mockReset();
   vi.stubEnv("DYNAMO_TABLE", "gnp-test-app");
-  vi.stubEnv("POLICY_EDITOR_ENABLED", undefined);
 });
-afterEach(() => vi.unstubAllEnvs());
 
 describe("admin roles", () => {
   it.each([ADMIN_GROUPS.manager, ADMIN_GROUPS.legacyManager])(
@@ -46,16 +44,6 @@ describe("admin roles", () => {
       runImports: true,
       viewInsights: true,
     });
-  });
-
-  it("advertises policy authoring only to supervisors when enabled", () => {
-    vi.stubEnv("POLICY_EDITOR_ENABLED", "true");
-    expect(
-      adminPrincipal(event(ADMIN_GROUPS.supervisor)).capabilities,
-    ).toHaveProperty("managePolicies", true);
-    expect(
-      adminPrincipal(event(ADMIN_GROUPS.manager)).capabilities,
-    ).not.toHaveProperty("managePolicies");
   });
 
   it("gives a caller in no admin group no Insights and no edit rights", () => {

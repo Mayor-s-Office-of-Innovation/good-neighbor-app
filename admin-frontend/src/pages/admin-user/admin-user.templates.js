@@ -39,30 +39,20 @@ export function myProfileView(state) {
   </section>`;
 }
 
-/** @param {boolean} canManageUsers @param {boolean} canImportSites @param {{ name: string, role: string, initials: string } | null} [account] @param {boolean} [canManagePolicies] */
-export function adminSettingsMenu(
-  canManageUsers,
-  canImportSites,
-  account = null,
-  canManagePolicies = false,
-) {
-  return `<div class="admin-settings-wrap">
-    <button class="btn-icon admin-settings ${account ? "admin-settings--account" : ""}" type="button" popovertarget="admin-settings-menu" aria-label="${escapeHtml(t("today.settings.aria"))}" aria-haspopup="menu">
+/** @param {boolean} profileActive @param {{ name: string, role: string, initials: string } | null} [account] */
+export function adminSettingsMenu(profileActive, account = null) {
+  return `<div class="admin-settings-wrap${account ? " admin-settings-wrap--account" : ""}">
+    <button class="btn-icon admin-settings${account ? " admin-nav__avatar" : ""}" type="button" popovertarget="admin-settings-menu" aria-label="${escapeHtml(t("admin.nav.account"))}">
       ${
         account
-          ? `<span class="admin-nav__avatar" aria-hidden="true">${escapeHtml(account.initials)}</span>
-      <span class="admin-nav__account-text" aria-hidden="true"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>
-      <wa-icon name="chevron-up" aria-hidden="true"></wa-icon>`
+          ? `<span aria-hidden="true">${escapeHtml(account.initials)}</span>`
           : '<wa-icon name="gear" aria-hidden="true"></wa-icon>'
       }
     </button>
-    <div class="admin-settings-menu" id="admin-settings-menu" popover role="menu" aria-label="${escapeHtml(t("today.settings.aria"))}">
-      <a href="/profile" data-route role="menuitem"><wa-icon name="user" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.profile.title"))}</span></a>
-      ${canManageUsers ? '<a href="/administrators" data-route role="menuitem"><wa-icon name="people-group" aria-hidden="true"></wa-icon><span>User management</span></a>' : ""}
-      ${canImportSites ? '<a href="/sites/import" data-route role="menuitem"><wa-icon name="file-import" aria-hidden="true"></wa-icon><span>Import</span></a>' : ""}
-      ${canManagePolicies ? `<a href="/policies" data-route role="menuitem"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.policy.title"))}</span></a>` : ""}
-      ${canManageUsers ? `<a href="/system-status" data-route role="menuitem"><wa-icon name="heart-pulse" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.status.menu"))}</span></a>` : ""}
-      <button id="clear-token" type="button" role="menuitem"><wa-icon name="arrow-right-from-bracket" aria-hidden="true"></wa-icon><span>Sign out</span></button>
+    ${account ? `<span class="admin-nav__account-text"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>` : ""}
+    <div class="admin-settings-menu" id="admin-settings-menu" popover aria-label="${escapeHtml(t("admin.nav.account"))}">
+      <a href="/profile" data-route ${profileActive ? 'aria-current="page"' : ""}><wa-icon name="user" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.profile.title"))}</span></a>
+      <button id="clear-token" type="button"><wa-icon name="arrow-right-from-bracket" aria-hidden="true"></wa-icon><span>${escapeHtml(t("connection.accessDenied.signOut"))}</span></button>
     </div>
   </div>`;
 }

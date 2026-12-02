@@ -101,6 +101,13 @@ test("category and rule tables lead to stacked saved edits", async ({
   page,
 }) => {
   await setup(page);
+  const systemNavigation = page.getByRole("group", {
+    name: t("admin.nav.system"),
+  });
+  await expect(systemNavigation.locator('a[href="/policies"]')).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   await expect(page.locator("#policy-categories-table tbody tr")).toHaveCount(
     14,
   );
@@ -212,10 +219,7 @@ test("a supervisor cannot open or discover the editor while disabled", async ({
   });
   await setup(page, true, false, false);
   await expect(page).toHaveURL(/\/sites$/);
-  await page.getByRole("button", { name: t("today.settings.aria") }).click();
-  await expect(
-    page.locator('#admin-settings-menu a[href="/policies"]'),
-  ).toHaveCount(0);
+  await expect(page.locator('a[href="/policies"]')).toHaveCount(0);
   await expect(page.locator("policy-editor")).toHaveCount(0);
   expect(policyRequests).toEqual([]);
 });
