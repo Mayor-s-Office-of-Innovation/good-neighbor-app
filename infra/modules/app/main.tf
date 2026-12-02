@@ -1539,17 +1539,18 @@ resource "aws_wafv2_web_acl" "web" {
           }
         }
         dynamic "statement" {
-          for_each = [
+          for_each = concat([
             { path = "/v1/assessments:evaluate", method = "POST" },
             { path = "/admin/v1/site-imports/preview", method = "POST" },
             { path = "/admin/v1/reports/insights", method = "POST" },
             { path = "/admin/v1/reporting/trends", method = "POST" },
+            ], var.enable_policy_editor ? [
             { path = "/admin/v1/policy/draft", method = "PUT" },
             { path = "/admin/v1/policy/validate", method = "POST" },
             { path = "/admin/v1/policy/preview", method = "POST" },
             { path = "/admin/v1/policy/import", method = "POST" },
             { path = "/admin/v1/policy/translations", method = "POST" },
-          ]
+          ] : [])
           iterator = route
           content {
             not_statement {

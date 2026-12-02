@@ -123,3 +123,9 @@ variable "posthog_digest_route_confirmed" {
   type        = bool
   default     = false
 }
+
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
+}

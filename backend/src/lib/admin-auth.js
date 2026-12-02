@@ -1,5 +1,5 @@
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { getDynamoTableName } from "../config.js";
+import { getDynamoTableName, isPolicyEditorEnabled } from "../config.js";
 import { ddb } from "../db.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 
@@ -11,7 +11,6 @@ export const ADMIN_GROUPS = Object.freeze({
 
 const SUPERVISOR_CAPABILITIES = Object.freeze({
   manageAdminUsers: true,
-  managePolicies: true,
   createEntities: true,
   deactivateEntities: true,
   changeLeadProgram: true,
@@ -20,9 +19,12 @@ const SUPERVISOR_CAPABILITIES = Object.freeze({
   runImports: true,
   viewInsights: true,
 });
+const POLICY_SUPERVISOR_CAPABILITIES = Object.freeze({
+  ...SUPERVISOR_CAPABILITIES,
+  managePolicies: true,
+});
 const NO_CAPABILITIES = Object.freeze({
   manageAdminUsers: false,
-  managePolicies: false,
   createEntities: false,
   deactivateEntities: false,
   changeLeadProgram: false,
@@ -74,7 +76,9 @@ export function adminPrincipal(event) {
     phone: String(claims.phone_number ?? "").trim(),
     department: String(claims["custom:department"] ?? "").trim(),
     capabilities: supervisor
-      ? SUPERVISOR_CAPABILITIES
+      ? isPolicyEditorEnabled()
+        ? POLICY_SUPERVISOR_CAPABILITIES
+        : SUPERVISOR_CAPABILITIES
       : manager
         ? MANAGER_CAPABILITIES
         : NO_CAPABILITIES,

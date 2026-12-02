@@ -18,8 +18,13 @@ test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([]);
 });
 
-/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] */
-async function setup(page, supervisor = true, translationFixture = false) {
+/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] */
+async function setup(
+  page,
+  supervisor = true,
+  translationFixture = false,
+  policyEnabled = true,
+) {
   let document = initialPolicyDocument(),
     revision = 0;
   if (translationFixture) {
@@ -45,7 +50,7 @@ async function setup(page, supervisor = true, translationFixture = false) {
       json = {
         role: supervisor ? "compliance-supervisor" : "compliance-manager",
         capabilities: {
-          managePolicies: supervisor,
+          ...(supervisor && policyEnabled ? { managePolicies: true } : {}),
           manageAdminUsers: supervisor,
           createEntities: supervisor,
         },
@@ -194,6 +199,25 @@ test("failed save retains the edit and does not return to the table", async ({
     page.locator('[data-path="categories/0/name"] input'),
   ).toHaveValue("Example unsaved name");
   await expect(page.locator("#policy-categories-table")).toHaveCount(0);
+});
+
+test("a supervisor cannot open or discover the editor while disabled", async ({
+  page,
+}) => {
+  /** @type {string[]} */
+  const policyRequests = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/admin/v1/policy/")) policyRequests.push(path);
+  });
+  await setup(page, true, false, false);
+  await expect(page).toHaveURL(/\/sites$/);
+  await page.getByRole("button", { name: t("today.settings.aria") }).click();
+  await expect(
+    page.locator('#admin-settings-menu a[href="/policies"]'),
+  ).toHaveCount(0);
+  await expect(page.locator("policy-editor")).toHaveCount(0);
+  expect(policyRequests).toEqual([]);
 });
 
 test("manager cannot open the editor", async ({ page }) => {

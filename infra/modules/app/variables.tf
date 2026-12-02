@@ -374,3 +374,9 @@ variable "plan_role_state_object" {
     error_message = "With plan_role_github_subject set, plan_role_state_object must be <bucket>/<key>, or the plan role's deny would also block the state file."
   }
 }
+
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
+}

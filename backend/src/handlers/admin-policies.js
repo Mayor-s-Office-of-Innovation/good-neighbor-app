@@ -6,7 +6,11 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
-import { getConfig, getDynamoTableName } from "../config.js";
+import {
+  getConfig,
+  getDynamoTableName,
+  isPolicyEditorEnabled,
+} from "../config.js";
 import { createAnalyzerClient } from "../analysis/analyzer-client.js";
 import { getAnalyzerApiKey } from "../analysis/api-key.js";
 import {
@@ -66,7 +70,9 @@ const conflict = (error) =>
  * @param {import('aws-lambda').APIGatewayProxyEventV2} event
  * @param {(body:Record<string,unknown>)=>Promise<any>} fn
  */
-function policyOnly(event, fn) {
+async function policyOnly(event, fn) {
+  if (!isPolicyEditorEnabled())
+    return jsonResponse(404, { error: "not_found" });
   return supervisorOnly(event, async (body) => {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return jsonResponse(400, { error: "invalid_policy_request" });

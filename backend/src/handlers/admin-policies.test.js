@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GetCommand,
   PutCommand,
@@ -40,9 +40,23 @@ async function call(handler, request) {
 beforeEach(() => {
   send.mockReset();
   vi.stubEnv("DYNAMO_TABLE", "synthetic-policy-table");
+  vi.stubEnv("POLICY_EDITOR_ENABLED", "true");
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("supervisor policy authoring", () => {
+  it.each([undefined, "false", "1"])(
+    "returns not found for every policy endpoint while the flag is %s",
+    async (flag) => {
+      vi.stubEnv("POLICY_EDITOR_ENABLED", flag);
+      for (const handler of Object.values(handlers)) {
+        const result = await call(handler, { ...event({}), body: "{bad JSON" });
+        expect(result).toEqual({ status: 404, body: { error: "not_found" } });
+      }
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it("returns suggestions in request order without saving or substituting truncated text", async () => {
     vi.stubEnv("ANALYZER_BASE_URL", "http://localhost");
     vi.stubEnv("S3_UPLOAD_BUCKET", "synthetic-upload-bucket");

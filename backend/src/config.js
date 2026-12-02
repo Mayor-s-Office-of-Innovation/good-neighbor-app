@@ -177,3 +177,8 @@ export function getPosthogConfig(env = process.env) {
 
   return config;
 }
+
+/** Policy authoring is opt-in for each environment. */
+export function isPolicyEditorEnabled() {
+  return process.env.POLICY_EDITOR_ENABLED === "true";
+}

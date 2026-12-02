@@ -2,7 +2,14 @@
 
 Settings → Categories and rules (`/policies`) is restricted to Compliance
 supervisors. Every API handler enforces the role; navigation is not the authority
-boundary. The authoring APIs do not call the analyzer or alter the running policy.
+boundary. The authoring APIs leave the running policy in place.
+
+The editor defaults off. For local testing, set `POLICY_EDITOR_ENABLED=true`
+in `.env.local` and restart the local API. In deployed dev, enable
+`enable_policy_editor` through Terraform to turn on the API and its WAF body-size
+exceptions together. Production inherits the module default and keeps the editor
+off. When disabled, the session omits `managePolicies`, the admin route redirects
+to Sites, and the policy API returns 404.
 
 ## Draft workflow
 
