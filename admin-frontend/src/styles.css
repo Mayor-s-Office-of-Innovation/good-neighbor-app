@@ -188,33 +188,30 @@ body {
   margin-block-start: auto;
 }
 
-.admin-settings.admin-settings--account {
+.admin-settings-wrap--account {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: 100%;
-  height: auto;
   padding: 8px;
-  border: 0;
-  border-radius: 10px;
-  text-align: start;
 }
 
-.admin-settings.admin-settings--account:hover {
-  background: #f3f3f3;
-}
-
-.admin-nav__avatar {
-  display: grid;
-  place-items: center;
+.admin-settings.admin-nav__avatar {
   flex: none;
   width: 2.25rem;
   height: 2.25rem;
+  min-height: 0;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: var(--brand-navy);
   color: #ffffff;
   font-size: 0.8125rem;
   font-weight: 700;
+}
+
+.admin-settings.admin-nav__avatar:hover {
+  background: var(--brand-blue);
+  color: #ffffff;
 }
 
 .admin-nav__account-text {
@@ -238,13 +235,6 @@ body {
 .admin-nav__account-text span {
   color: var(--muted);
   font-size: 0.8125rem;
-}
-
-.admin-settings.admin-settings--account wa-icon {
-  flex: none;
-  margin-inline-start: auto;
-  font-size: 0.875rem;
-  color: var(--muted);
 }
 
 .admin-nav .admin-settings-menu {
@@ -303,8 +293,7 @@ body {
   .admin-nav__link {
     white-space: normal;
   }
-  .admin-settings--account .admin-nav__account-text,
-  .admin-settings--account wa-icon:last-child {
+  .admin-nav__account-text {
     display: none;
   }
   .admin-nav .admin-settings-menu {

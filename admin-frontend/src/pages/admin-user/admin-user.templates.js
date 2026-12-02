@@ -41,16 +41,15 @@ export function myProfileView(state) {
 
 /** @param {boolean} profileActive @param {{ name: string, role: string, initials: string } | null} [account] */
 export function adminSettingsMenu(profileActive, account = null) {
-  return `<div class="admin-settings-wrap">
-    <button class="btn-icon admin-settings ${account ? "admin-settings--account" : ""}" type="button" popovertarget="admin-settings-menu" aria-label="${escapeHtml(t("admin.nav.account"))}">
+  return `<div class="admin-settings-wrap${account ? " admin-settings-wrap--account" : ""}">
+    <button class="btn-icon admin-settings${account ? " admin-nav__avatar" : ""}" type="button" popovertarget="admin-settings-menu" aria-label="${escapeHtml(t("admin.nav.account"))}">
       ${
         account
-          ? `<span class="admin-nav__avatar" aria-hidden="true">${escapeHtml(account.initials)}</span>
-      <span class="admin-nav__account-text" aria-hidden="true"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>
-      <wa-icon name="chevron-up" aria-hidden="true"></wa-icon>`
+          ? `<span aria-hidden="true">${escapeHtml(account.initials)}</span>`
           : '<wa-icon name="gear" aria-hidden="true"></wa-icon>'
       }
     </button>
+    ${account ? `<span class="admin-nav__account-text"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>` : ""}
     <div class="admin-settings-menu" id="admin-settings-menu" popover aria-label="${escapeHtml(t("admin.nav.account"))}">
       <a href="/profile" data-route ${profileActive ? 'aria-current="page"' : ""}><wa-icon name="user" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.profile.title"))}</span></a>
       <button id="clear-token" type="button"><wa-icon name="arrow-right-from-bracket" aria-hidden="true"></wa-icon><span>${escapeHtml(t("connection.accessDenied.signOut"))}</span></button>
