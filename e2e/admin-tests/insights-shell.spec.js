@@ -85,7 +85,9 @@ test("phone navigation opens by keyboard and closes after choosing a view", asyn
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await expect(nav).toBeHidden();
   expect(
-    await page.locator(".admin-nav").evaluate((nav) => nav.offsetHeight),
+    await page
+      .locator(".admin-nav")
+      .evaluate((nav) => nav.getBoundingClientRect().height),
   ).toBeLessThan(120);
   await menu.press("Enter");
   await expect(menu).toHaveAttribute("aria-expanded", "true");
