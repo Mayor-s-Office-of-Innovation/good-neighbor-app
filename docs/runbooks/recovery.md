@@ -121,6 +121,9 @@ checkpoints and reconcile them rather than blindly issuing another creation.
 
 ## Database point-in-time recovery
 
+This section is the rehearsal, which never touches the live table. For a real
+loss of data, use [database restore](database-restore.md).
+
 The application table is `good-neighbor-app-prod-app` in `us-west-2`.
 Terraform enables DynamoDB point-in-time recovery (PITR); it is not an hourly
 scheduled snapshot. Confirm the current recovery window before picking a target:
@@ -146,10 +149,9 @@ and [restore procedure](https://docs.aws.amazon.com/amazondynamodb/latest/develo
 1. Pick a known timestamp (for example, one hour before the drill) inside the
    verified recovery window and record it. Agree on acceptable data loss (RPO)
    and recovery time (RTO); these targets are not established by enabling PITR.
-2. Prepare a reviewed, temporary CI restore operation using a unique
-   `good-neighbor-app-prod-recovery-drill-<id>` target. Keep the live source table
-   outside that operation's managed resources. Constrain its role and cleanup
-   to the exact target. Retain KMS encryption and all required CCSF tags:
+2. Restore to a unique `good-neighbor-app-prod-recovery-drill-<id>` target with
+   the command in [database restore](database-restore.md), step 1. Have a
+   second person check the command before it runs. Retain KMS encryption and all required CCSF tags:
    `Application`, `ApplicationOwner`, `Environment`, `DataClassification`,
    `InternetExposure`, `AssetCriticality`, `Compliance`.
 3. Restore only to that isolated target. Do not point application Lambdas,
@@ -173,8 +175,7 @@ and [restore procedure](https://docs.aws.amazon.com/amazondynamodb/latest/develo
    targets. A real cutover additionally needs write quiescence, Lambda/table
    reference and IAM changes, stream/outbox/analytics reconciliation, rollback,
    and approved CI deployment. Do not exercise those on production for this drill.
-8. Remove the isolated restored table through its reviewed cleanup operation
-   after retaining only non-sensitive drill evidence. Verify the source table,
+8. Delete the isolated restored table after retaining only non-sensitive drill evidence. Verify the source table,
    PITR, and application configuration remain unchanged.
 
 ### Media and recovery limits

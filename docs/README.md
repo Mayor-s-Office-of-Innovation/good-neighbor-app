@@ -55,6 +55,19 @@
 - **[ADR 0019](./adr/0019-home-screen-session-continuity.md)** — Home Screen cookie bootstrap, grouped Browser and Home Screen sessions, bookmark restoration, and cross-tab refresh coordination.
 - **[ADR 0020](./adr/0020-retryable-refresh-recovery.md)** — durable refresh attempts and bounded encrypted recovery after interrupted rotation.
 
+## Incident runbooks
+
+Start with incident response. Each page has the same sections: when to use it,
+how you would know, the first five minutes, steps, how to confirm it worked,
+what it does not fix, who to tell, and the last drill.
+
+- **[Incident response](./runbooks/incident-response.md)** — severity levels, where to look, and which runbook to use next.
+- **[Rollback](./runbooks/rollback.md)** — put the pages back in minutes, or redeploy an older release in full.
+- **[Terraform failure](./runbooks/terraform-failure.md)** — a deploy that stopped partway, a stuck state lock, a damaged state.
+- **[Database restore](./runbooks/database-restore.md)** — make an earlier copy of the table, then repair from it or replace the live table.
+- **[Bad build recovery](./runbooks/bad-build-recovery.md)** — phones stuck on a broken app, and the self-removing service worker.
+- **[Runbook template](./runbooks/_template.md)** — the sections and rules for a new incident runbook.
+
 ## Operations
 
 - **[Omni deployment permissions](./runbooks/deploy-cloudwatch-omni.md)** — external
