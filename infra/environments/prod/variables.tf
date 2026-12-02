@@ -122,7 +122,7 @@ variable "alarm_emails" {
   type        = list(string)
   # SNS delivers to every address simultaneously; response ownership and
   # acknowledgment are documented in the observability runbook.
-  default = ["aaron.hans@sf.gov", "beaudry.kock@sfgov.org"]
+  default = ["aaron.hans@sf.gov", "beaudry.mikhail@sfdph.org"]
 }
 
 variable "duplicate_alarm_route_confirmed" {
