@@ -56,7 +56,7 @@ window.GOOD_NEIGHBOR_ADMIN_CONFIG = {
 
 ### Insights switch
 
-`insightsEnabled: true` shows the Manage / Insights tabs to admins whose
+`insightsEnabled: true` shows the Analyze group in the sidebar to admins whose
 session grants `viewInsights`. It is off by default while Insights is built,
 and turning it off again leaves Manage and System Status as they were. Deployed
 environments switch it on with the `ADMIN_INSIGHTS_ENABLED` GitHub

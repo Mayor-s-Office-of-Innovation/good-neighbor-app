@@ -26,11 +26,11 @@ import "./pages/site/site-page.js";
 import { insightsOn } from "./pages/insights/insights-page.js";
 import {
   INSIGHTS_ROUTES,
+  carriedQuery,
   routeMode,
   signInReturnPath,
 } from "./pages/insights/insights-routes.js";
 import { modeMemory } from "./pages/insights/mode-memory.js";
-import { modeNav } from "./pages/insights/shell.templates.js";
 
 // One tag per route, so routes that share a page reuse its loaded lists.
 const ROUTE_PAGES = {
@@ -163,6 +163,12 @@ export class AdminApp extends HTMLElement {
   /** @param {Event} event */
   onClick = (event) => {
     this.routeClick(event);
+    const navToggle = this.shellControl(event, "#admin-nav-toggle");
+    if (navToggle)
+      navToggle.setAttribute(
+        "aria-expanded",
+        String(navToggle.getAttribute("aria-expanded") !== "true"),
+      );
     if (this.shellControl(event, "#sign-in")) void this.signIn();
     if (this.shellControl(event, "#clear-token")) this.signOut();
     if (this.shellControl(event, "#retry-page-load")) this.retryPageLoad();
@@ -312,19 +318,23 @@ export class AdminApp extends HTMLElement {
     }
     const from = this.lastRenderedPath || "";
     this.leaveModePage();
+    const toggle = this.querySelector("button#admin-nav-toggle");
+    const reuseStatusView =
+      currentRoute().name === "system-status" &&
+      this.querySelector("system-status-view");
+    const returnToToggle =
+      reuseStatusView &&
+      destination === from &&
+      toggle?.getAttribute("aria-expanded") === "true";
+    toggle?.setAttribute("aria-expanded", "false");
+    if (returnToToggle) toggle?.focus({ preventScroll: true });
     this.session.complianceDraft = complianceDraftAfterNavigation(
       this.session.complianceDraft,
       destination,
     );
     this.routeReadFailed = false;
     this.state.error = "";
-    if (
-      !(
-        currentRoute().name === "system-status" &&
-        this.querySelector("system-status-view")
-      )
-    )
-      this.render(true);
+    if (!reuseStatusView) this.render(true);
     this.openModeRoute(from, destination).catch((error) => {
       if (
         error.name === "AbortError" ||
@@ -408,6 +418,7 @@ export class AdminApp extends HTMLElement {
     const place = this.modes.arrive(destination);
     // With nothing saved, the browser's own Back scroll is left alone.
     if (place) window.scrollTo(0, place.scrollY);
+    if (this.expandedNavToggleHasFocus()) return;
     const saved = place?.focus ? document.getElementById(place.focus) : null;
     const target =
       saved && this.contains(saved) ? saved : this.querySelector("h1");
@@ -451,9 +462,10 @@ export class AdminApp extends HTMLElement {
         return;
       }
       this.render();
-      /** @type {HTMLElement | null} */ (
-        this.querySelector("#status-title")
-      )?.focus();
+      if (!this.expandedNavToggleHasFocus())
+        /** @type {HTMLElement | null} */ (
+          this.querySelector("#status-title")
+        )?.focus();
       return;
     }
     if (!tag) return;
@@ -465,7 +477,13 @@ export class AdminApp extends HTMLElement {
     const onScreen = page.isConnected;
     this.render();
     if (onScreen) page.render();
-    page.focusOnOpen();
+    if (!this.expandedNavToggleHasFocus()) page.focusOnOpen();
+  }
+
+  expandedNavToggleHasFocus() {
+    return document.activeElement?.matches(
+      '#admin-nav-toggle[aria-expanded="true"]',
+    );
   }
 
   /** @param {string} tag */
@@ -515,7 +533,6 @@ export class AdminApp extends HTMLElement {
           </div>
         </header>`
         }
-        ${this.state.hasToken && insightsOn(this.session) ? modeNav(routeMode(route.name), (mode) => this.modes.href(mode)) : ""}
         ${localRoleEnabled(this.state.authConfig) ? `<div class="local-role-switch"><label for="local-role-switch">${escapeHtml(t("admin.localRole.label"))}</label><select id="local-role-switch"><option value="supervisor" ${getLocalRole() === "supervisor" ? "selected" : ""}>${escapeHtml(t("admin.localRole.supervisor"))}</option><option value="manager" ${getLocalRole() === "manager" ? "selected" : ""}>${escapeHtml(t("admin.localRole.manager"))}</option></select><p class="muted">${escapeHtml(t("admin.localRole.help"))}</p></div>` : ""}
         ${
           this.state.hasToken
@@ -565,7 +582,9 @@ export class AdminApp extends HTMLElement {
       page.after(...after);
       page.before(fresh.content);
     } else {
-      this.innerHTML = `
+      if (main) main.innerHTML = shell;
+      else
+        this.innerHTML = `
       <div class="admin-shell"><div class="admin-shell__content">
         <main class="admin" id="main-content" tabindex="-1">${shell}</main>
       </div></div>
@@ -588,11 +607,31 @@ export class AdminApp extends HTMLElement {
       return;
     }
     const template = document.createElement("template");
-    template.innerHTML = shellNav(this.session, currentRoute().name);
+    const { name } = currentRoute();
+    let overviewSearch = null;
+    if (insightsOn(this.session)) {
+      const remembered = new URL(this.modes.href("insights"), location.origin);
+      const inInsights = routeMode(name) === "insights";
+      overviewSearch =
+        !inInsights && matchRoute(remembered.pathname).name === "insights"
+          ? remembered.search
+          : carriedQuery(inInsights ? location.search : remembered.search);
+    }
+    template.innerHTML = shellNav(this.session, name, overviewSearch);
     const next = template.content.firstElementChild;
+    if (nav?.querySelector('#admin-nav-toggle[aria-expanded="true"]'))
+      next
+        ?.querySelector("#admin-nav-toggle")
+        ?.setAttribute("aria-expanded", "true");
     if (!next || nav?.isEqualNode(next)) return;
+    const toggleFocused =
+      nav?.querySelector("#admin-nav-toggle") === document.activeElement;
     if (nav) nav.replaceWith(next);
     else frame.prepend(next);
+    if (toggleFocused)
+      /** @type {HTMLElement | null} */ (
+        next.querySelector("#admin-nav-toggle")
+      )?.focus({ preventScroll: true });
   }
 }
 

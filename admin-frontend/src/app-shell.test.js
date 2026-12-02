@@ -318,18 +318,20 @@ test("a Compliance manager's profile loads at startup and gates creation", async
     assert.ok(missing(`a[href="${link}"]`), link);
 });
 
-test("the settings menu links a Supervisor to every admin page", async () => {
+test("System links a Supervisor to admin pages and the account menu links to My profile", async () => {
   await mountAdmin("/sites");
   const menu = "#admin-settings-menu";
-  for (const link of ["/administrators", "/sites/import", "/system-status"])
-    assert.ok(!missing(`${menu} a[href="${link}"]`), link);
+  for (const link of ["/administrators", "/sites/import", "/system-status"]) {
+    assert.ok(!missing(`#admin-nav-system ~ a[href="${link}"]`), link);
+    assert.ok(missing(`${menu} a[href="${link}"]`), link);
+  }
   await click(`${menu} a[href="/profile"]`);
   assert.ok(!missing("#profile-title"));
 });
 
 test("the shell navigation opens each directory and keeps its active section on record pages", async () => {
   await mountAdmin("/sites");
-  const nav = `nav[aria-label="${t("admin.directory.sections")}"]`;
+  const nav = `nav[aria-label="${t("admin.modes.label")}"]`;
   for (const [path, key] of [
     ["managers", "admin.directory.managers"],
     ["providers", "admin.directory.providersPrograms"],
@@ -356,13 +358,13 @@ test("the shell navigation opens each directory and keeps its active section on 
   );
 });
 
-test("a supervisor can navigate and open Settings when the account profile is unavailable", async () => {
+test("a supervisor can open User management when the account profile is unavailable", async () => {
   const { api } = await mountAdmin("/sites", {
     setup: (api) => api.fail("GET", /^profile$/),
   });
   assert.equal(api.calls("GET", /^profile$/).length, 1);
   assert.equal(pageError(), "");
-  await click('#admin-settings-menu a[href="/administrators"]');
+  await click('#admin-nav-links a[href="/administrators"]');
   assert.ok(!missing("#administrators-title"));
 });
 
@@ -509,6 +511,34 @@ test("loading shows a status line while the route reads", async () => {
   assert.ok(!missing("#administrators-title"));
 });
 
+test("the navigation stays open and focused when a pending page appears", async () => {
+  const { api } = await mountAdmin("/sites");
+  const held = hold(api, /^admin-users$/);
+  await routeTo("/administrators");
+  const toggle = "#admin-nav-toggle";
+  $(toggle).focus();
+  await click(toggle);
+  held.release();
+  await settle();
+  assert.ok(!missing("#administrators-title"));
+  assert.equal($(toggle).getAttribute("aria-expanded"), "true");
+  assert.equal(document.activeElement, $(toggle));
+});
+
+test("choosing System status again closes the navigation and focuses its toggle", async () => {
+  await mountAdmin("/system-status", {
+    setup: (api) => api.on("GET", /^system-status$/, { json: {} }),
+  });
+  const toggle = "#admin-nav-toggle";
+  await click(toggle);
+  assert.equal($(toggle).getAttribute("aria-expanded"), "true");
+  const statusLink = $('#admin-nav-links a[href="/system-status"]');
+  statusLink.focus();
+  await click(statusLink);
+  assert.equal($(toggle).getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement?.id, "admin-nav-toggle");
+});
+
 test("the Site list reloads a directory read that skipped Sites", async () => {
   /** @type {any} */
   let held;
@@ -537,6 +567,22 @@ test("leaving a Program with an unsaved name asks first, by link or Back", async
   assert.equal($("#site-unsaved-dialog").open, true);
   await click('#site-unsaved-dialog button[value="discard"]');
   assert.equal(url(), "/sites");
+});
+
+test("keeping unsaved edits leaves the navigation open until a destination is accepted", async () => {
+  await mountAdmin("/programs/p1");
+  await fill('#program-details-form wa-input[name="program-name"]', "Draft");
+  const toggle = "#admin-nav-toggle";
+  const destination = '#admin-nav-links a[href="/sites"]';
+  await click(toggle);
+  await click(destination);
+  await click('#site-unsaved-dialog button[value="keep"]');
+  assert.equal(url(), "/programs/p1");
+  assert.equal($(toggle).getAttribute("aria-expanded"), "true");
+  await click(destination);
+  await click('#site-unsaved-dialog button[value="discard"]');
+  assert.equal(url(), "/sites");
+  assert.equal($(toggle).getAttribute("aria-expanded"), "false");
 });
 
 test("opening a Program or the new Program form focuses its heading", async () => {
