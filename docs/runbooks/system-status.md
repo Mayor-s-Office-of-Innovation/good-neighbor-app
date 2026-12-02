@@ -1,6 +1,6 @@
 # System status reporting
 
-The Compliance dashboard's Settings → System status page is restricted to
+The Compliance dashboard's sidebar link **System → System status** is restricted to
 `compliance-supervisor` in both navigation and every reporting/media API handler.
 All sites, including inactive sites and sites without a check requirement, are
 included. The page refreshes on entry, when the tab becomes visible, and every

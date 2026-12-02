@@ -4,7 +4,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -53,6 +53,8 @@ beforeEach(() => {
   send.mockResolvedValue({});
   vi.stubEnv("DYNAMO_TABLE", "gnp-test-app");
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe("effective-dated Site terms", () => {
   it.each([0, 9, 1.5])(
@@ -110,6 +112,8 @@ describe("effective-dated Site terms", () => {
   it.each([false, true])(
     "creates terms from either manager representation with current contact details (%s)",
     async (membershipOnly) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-11-30T20:00:00.000Z"));
       vi.mocked(ownProfile, { partial: true }).mockResolvedValueOnce({
         profile: {
           firstName: "Fresh",
@@ -236,12 +240,7 @@ describe("effective-dated Site terms", () => {
         ].underEnhancedMonitoring,
       ).toBe(true);
       expect(transaction.input.TransactItems[0].Put.Item.effectiveStart).toBe(
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "America/Los_Angeles",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date()),
+        "2026-11-30",
       );
       expect(
         transaction.input.TransactItems[0].Put.Item.letterInputs,
