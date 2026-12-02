@@ -23,7 +23,7 @@ const pageTitle = (route) =>
   t(
     route.name === "insights-trends"
       ? "admin.insights.trends"
-      : "admin.modes.insights",
+      : "admin.insights.overview",
   );
 
 /** @param {{ name: string, id: string }} route @param {string} search filters included */

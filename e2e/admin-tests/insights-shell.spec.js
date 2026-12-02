@@ -6,7 +6,7 @@ import { typeInto, openSite } from "./site-record-helpers.js";
 const link = (page, mode) =>
   page.locator(
     mode === "manage"
-      ? '.admin-nav__link[href="/sites"]'
+      ? '#admin-nav-links a[href="/sites"]'
       : '#admin-nav-analyze a[href="/insights"], #admin-nav-analyze a[href^="/insights?"]',
   );
 /** @param {import("@playwright/test").Page} page */
@@ -17,7 +17,7 @@ test("an admin moves between Manage and Insights pages and back", async ({
 }) => {
   const api = await mockAdmin(page, { insights: true });
   await page.goto("/insights");
-  await expect(heading(page)).toHaveText(t("admin.modes.insights"));
+  await expect(heading(page)).toHaveText(t("admin.insights.overview"));
   await expect(page.locator("[data-site-row]").first()).toBeVisible();
   // So opening Insights never waits on Manage's Site and record reads; it
   // reads only the account profile and shared lists that name its filters.
@@ -68,7 +68,7 @@ test("an admin moves between Manage and Insights pages and back", async ({
   await expect(page).toHaveURL(/\/insights\/trends$/);
   await expect(heading(page)).toHaveText(t("admin.insights.trends"));
   await link(page, "insights").press("Enter");
-  await expect(heading(page)).toHaveText(t("admin.modes.insights"));
+  await expect(heading(page)).toHaveText(t("admin.insights.overview"));
   await expect(heading(page)).toBeFocused();
 });
 
@@ -86,7 +86,7 @@ test("phone navigation opens by keyboard and closes after choosing a view", asyn
   await expect(nav).toBeHidden();
   expect(
     await page
-      .locator(".admin-nav")
+      .locator("aside:has(> #admin-nav-links)")
       .evaluate((nav) => nav.getBoundingClientRect().height),
   ).toBeLessThan(120);
   await menu.press("Enter");
@@ -117,7 +117,7 @@ test("unsaved Site edits ask first, and once saved Insights opens", async ({
   await page.locator("[data-save-site-details]").click();
   await expect(heading(page)).toHaveText("Example Site Renamed");
   await link(page, "insights").click();
-  await expect(heading(page)).toHaveText(t("admin.modes.insights"));
+  await expect(heading(page)).toHaveText(t("admin.insights.overview"));
 });
 
 test("when Insights can't download, Manage keeps working", async ({ page }) => {
@@ -139,7 +139,7 @@ test("an old Analytics bookmark opens Insights", async ({ page }) => {
   // The CDN serves .html paths as files, not index.html, so the file itself must redirect.
   await page.goto("/analytics.html");
   await expect(page).toHaveURL(/\/insights$/);
-  await expect(heading(page)).toHaveText(t("admin.modes.insights"));
+  await expect(heading(page)).toHaveText(t("admin.insights.overview"));
 });
 
 test("signing in from an Insights page comes back to it", async ({ page }) => {

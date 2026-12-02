@@ -17,7 +17,7 @@ import { gate } from "../../e2e/admin-tests/admin-mock.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
 import { insightsDownload } from "./pages/insights/insights-page.js";
 
-const manageTab = '.admin-nav__link[href="/sites"]';
+const manageTab = '#admin-nav-links a[href="/sites"]';
 const insightsTab =
   '#admin-nav-analyze a[href="/insights"], #admin-nav-analyze a[href^="/insights?"]';
 const leaveDialog = "#site-unsaved-dialog";
@@ -83,7 +83,7 @@ test("My profile clears the primary navigation selection", async () => {
 
 test("opening Insights shows Overview with no Manage Site or record reads", async () => {
   const { api } = await mountAdmin("/insights", { insights: true });
-  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(heading(), t("admin.insights.overview"));
   assert.equal(current(insightsTab), "page");
   assert.ok(missing("#insights-nav"));
   assert.ok(focused("#insights-title"));
@@ -149,7 +149,7 @@ test("Raw data opens Issues, and an unknown Insights page opens Overview", async
   assert.equal(url(), "/insights/raw/issues?period=2026-09");
   await routeTo("/insights/compliance");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(heading(), t("admin.insights.overview"));
 });
 
 test("sidebar links open their landing pages and Analyze keeps the reporting period", async () => {
@@ -198,7 +198,7 @@ test("discarding unsaved Site edits opens Insights", async () => {
   await click(insightsTab);
   await click(`${leaveDialog} button[value="discard"]`);
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(heading(), t("admin.insights.overview"));
 });
 
 test("after discarding edits, the Sites link opens the directory", async () => {
@@ -272,7 +272,7 @@ test("System Status still opens for a Supervisor with Insights on", async () => 
   });
   assert.ok(!missing("system-status-view"));
   assert.equal(current(manageTab), null);
-  assert.equal(current('.admin-nav a[href="/system-status"]'), "page");
+  assert.equal(current('#admin-nav-links a[href="/system-status"]'), "page");
 });
 
 test("a Manage Site link with a return offers a way back to Insights", async () => {
@@ -415,7 +415,7 @@ test("an old Analytics link opens Insights in its place", async () => {
   const entries = window.history.length;
   await routeTo("/analytics");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(heading(), t("admin.insights.overview"));
   // Replaced, so Back skips the old link instead of bouncing to Insights again.
   assert.equal(window.history.length, entries + 1);
 });
@@ -503,7 +503,7 @@ test("signing in from an Insights page comes back to it", async () => {
 test("signing in from an old Analytics link comes back to Insights", async () => {
   await signInFrom("/analytics");
   assert.equal(url(), "/insights");
-  assert.equal(heading(), t("admin.modes.insights"));
+  assert.equal(heading(), t("admin.insights.overview"));
 });
 
 test("signing in from an old Analytics link with Insights off says why", async () => {

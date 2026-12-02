@@ -823,7 +823,7 @@ test("the Analyze links carry the period picked on the page", async () => {
 test("the Overview link reopens it with the choices made on it", async () => {
   await mountAdmin("/insights", { insights: true });
   await click('[data-show="all"]');
-  await click('.admin-nav__link[href="/sites"]');
+  await click('#admin-nav-links a[href="/sites"]');
   await click('#admin-nav-analyze a[href^="/insights?"]');
   assert.equal(url(), "/insights?show=all");
 });
