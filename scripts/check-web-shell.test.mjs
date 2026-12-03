@@ -133,7 +133,7 @@ test("fails when the served page is an older build", async () => {
     ...site(good),
   });
   assert.deepEqual(problems, [
-    "https://app.example/: the served page is not the one just built; not referenced: /assets/index-NEW.js; unexpected: /assets/index-AAA.js",
+    "https://app.example/: the served page is not the expected one; not referenced: /assets/index-NEW.js; unexpected: /assets/index-AAA.js",
   ]);
 });
 

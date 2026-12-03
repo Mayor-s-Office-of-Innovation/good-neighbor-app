@@ -68,38 +68,46 @@ The worker also reads the application table's DynamoDB stream. That mapping
 forwards revocation, compliance-letter and 311 outbox rows to the queues,
 queues thumbnail jobs for new media, and updates the System status projection.
 
-A record that fails is retried 10 times, which takes minutes, and is then
-skipped so the records behind it keep moving. Nothing re-sends a skipped
-record on its own.
+A record that fails is retried until it succeeds or is 23 hours old. There is
+no retry cap, so a worker or queue outage heals on its own: once the fault is
+fixed, the waiting records are dispatched in order. Nothing is lost while
+records are only waiting.
 
-- Each skip puts a message in `<prefix>-submissions-dlq`, so
-  `submissions-dlq-not-empty` fires. The message has a `DDBStreamBatchInfo`
-  block (stream ARN, shard id, start and end sequence numbers) and no job body.
-  It is a pointer, not a job: **do not redrive it**; the worker cannot process
-  it and it will return to the DLQ. Exclude it from any managed move task.
-- Many of these messages at once means the worker itself is failing (usually
-  a bad release), not one bad record. Fix or roll back the worker first; every
-  record that arrived while it was broken needs the steps below.
+While a record keeps failing, the records behind it on the same shard wait.
+
+- `<prefix>-worker-stream-age` is the first signal: the worker is more than 5
+  minutes behind the stream. Read the worker log group for the error
+  (`level = "ERROR"`, `messageId`).
+  - The worker is throttled or cannot keep up: nothing is failing. Wait, or
+    remove the cause of the throttling.
+  - Many records fail (usually a bad release, or a queue the worker cannot
+    reach): fix or roll back the worker. The waiting records then go through.
+    No re-send is needed.
+  - One record fails every time and the rest would succeed: fix the worker so
+    it can process that record and deploy. If a fix cannot ship soon, a
+    reviewed, temporary change of `maximum_retry_attempts` on the stream
+    mapping (`infra/modules/app/lambda.tf`) skips the record. Set it back to
+    `-1` in the next release. Then follow the skipped-record steps below.
+- A record is skipped only when it reaches 23 hours old, or after the
+  temporary change above. Each skip puts a message in
+  `<prefix>-submissions-dlq`, so `submissions-dlq-not-empty` fires. The
+  message has a `DDBStreamBatchInfo` block (stream ARN, shard id, start and end
+  sequence numbers) and no job body. It is a pointer, not a job: **do not
+  redrive it**; the worker cannot process it and it will return to the DLQ.
+  Exclude it from any managed move task.
 - To find what was skipped, read the record from the stream. The stream keeps
   a record for 24 hours from when it was **written**, not from when it was
-  skipped. A record skipped after 10 retries is minutes old, so most of the
-  day is left. A record given up at the 23-hour age limit has about one hour.
-  Get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER`
-  and the start sequence number, then get records up to the end sequence
-  number. Each record's keys name the row. The worker log group has the error
-  for the same sequence number (`level = "ERROR"`, `messageId`). Once the
-  stream no longer has the record, look instead for outbox rows
-  still `pending` from that period.
+  skipped. A record given up at the 23-hour age limit has about one hour left.
+  Get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER` and the
+  start sequence number, then get records up to the end sequence number. Each
+  record's keys name the row. Once the stream no longer has the record, look
+  instead for outbox rows still `pending` from that period.
 - A skipped outbox row stays `pending` in the table. For a revocation or
   a compliance letter, re-create the request through the app (revoke again,
   re-issue the letter). For a 311 filing, tapping "File 311 ticket" again does
   **not** help: the task is already marked `queued`, so the app returns it
   unchanged and writes no new job. Prepare a reviewed targeted operation that
   sends the pending job. There is no tool that re-sends a pending row yet.
-- `<prefix>-worker-stream-age` is a separate signal: the worker is more than 5
-  minutes behind the stream without having given up on anything, usually
-  because it is throttled or cannot keep up. Nothing is lost while that alarm
-  is the only symptom.
 
 ### SF311 closure recovery
 

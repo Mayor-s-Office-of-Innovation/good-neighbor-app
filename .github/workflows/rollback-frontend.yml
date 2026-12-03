@@ -181,24 +181,38 @@ jobs:
           ADMIN_BUCKET: ${{ steps.tf.outputs.admin_bucket }}
         run: node scripts/restore-web-assets.mjs --bucket "$ADMIN_BUCKET" --as-of "$AS_OF" --apply
 
-      - name: Invalidate CloudFront
+      # Each invalidation is waited for, so the check below reads the restored
+      # files and not a cached copy of the release being rolled back. The
+      # waiter gives up after 10 minutes; by then the buckets are already
+      # restored, so re-run the workflow to invalidate and check again.
+      - name: Invalidate CloudFront and wait
         if: ${{ inputs.apply }}
-        run: aws cloudfront create-invalidation --distribution-id "${{ steps.tf.outputs.dist_id }}" --paths "/*"
+        env:
+          DIST_ID: ${{ steps.tf.outputs.dist_id }}
+          ADMIN_DIST_ID: ${{ steps.tf.outputs.admin_dist_id }}
+        run: |
+          set -euo pipefail
+          app_id="$(aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*" --query Invalidation.Id --output text)"
+          admin_id="$(aws cloudfront create-invalidation --distribution-id "$ADMIN_DIST_ID" --paths "/*" --query Invalidation.Id --output text)"
+          aws cloudfront wait invalidation-completed --distribution-id "$DIST_ID" --id "$app_id"
+          aws cloudfront wait invalidation-completed --distribution-id "$ADMIN_DIST_ID" --id "$admin_id"
 
-      - name: Invalidate admin CloudFront
-        if: ${{ inputs.apply }}
-        run: aws cloudfront create-invalidation --distribution-id "${{ steps.tf.outputs.admin_dist_id }}" --paths "/*"
-
-      # Confirms each restored page and every script, stylesheet and manifest
-      # it references are served correctly. It does not run the page's
-      # JavaScript; also check on a phone as the rollback runbook describes.
+      # Confirms each served page is the restored one (it references the same
+      # files as the index.html now in the bucket) and that every script,
+      # stylesheet and manifest it references is served correctly. It does not
+      # run the page's JavaScript; also check on a phone as the rollback
+      # runbook describes.
       - name: Check both restored pages are complete
         if: ${{ inputs.apply }}
         working-directory: ${{ github.workspace }}
         env:
+          FRONTEND_BUCKET: ${{ steps.tf.outputs.bucket }}
+          ADMIN_BUCKET: ${{ steps.tf.outputs.admin_bucket }}
           FRONTEND_DOMAIN: ${{ steps.tf.outputs.domain }}
           ADMIN_DOMAIN: ${{ steps.tf.outputs.admin_domain }}
         run: |
           set -euo pipefail
-          node scripts/check-web-shell.mjs --url "https://$FRONTEND_DOMAIN/" --require-script /sw.js
-          node scripts/check-web-shell.mjs --url "https://$ADMIN_DOMAIN/"
+          aws s3 cp "s3://$FRONTEND_BUCKET/index.html" "$RUNNER_TEMP/restored-app-index.html" --only-show-errors
+          aws s3 cp "s3://$ADMIN_BUCKET/index.html" "$RUNNER_TEMP/restored-admin-index.html" --only-show-errors
+          node scripts/check-web-shell.mjs --url "https://$FRONTEND_DOMAIN/" --expect-index "$RUNNER_TEMP/restored-app-index.html" --require-script /sw.js
+          node scripts/check-web-shell.mjs --url "https://$ADMIN_DOMAIN/" --expect-index "$RUNNER_TEMP/restored-admin-index.html"

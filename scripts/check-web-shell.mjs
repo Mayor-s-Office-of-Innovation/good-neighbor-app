@@ -13,8 +13,9 @@ import { pathToFileURL } from "node:url";
   type.
 
   With --expect-index it also requires the served page to reference the same
-  files as the page that was just built, which proves the new release (not a
-  cached older one) is what viewers get.
+  files as the given page (the one just built, or the one a rollback just
+  restored), which proves that release (not a cached older one) is what
+  viewers get.
 
   It does not run the page's JavaScript, so it cannot catch a script that
   loads and then throws. Node built-ins only: no install step can block it.
@@ -144,7 +145,7 @@ export async function inspectShell({
       const missing = expected.filter((path) => !served.includes(path));
       const extra = served.filter((path) => !expected.includes(path));
       problems.push(
-        `${url}: the served page is not the one just built` +
+        `${url}: the served page is not the expected one` +
           (missing.length ? `; not referenced: ${missing.join(", ")}` : "") +
           (extra.length ? `; unexpected: ${extra.join(", ")}` : ""),
       );

@@ -157,11 +157,11 @@ run "storage_and_transport_hardening" {
   assert {
     condition = (
       aws_lambda_event_source_mapping.revocation_outbox.bisect_batch_on_function_error == true
-      && aws_lambda_event_source_mapping.revocation_outbox.maximum_retry_attempts == 10
+      && aws_lambda_event_source_mapping.revocation_outbox.maximum_retry_attempts == -1
       && aws_lambda_event_source_mapping.revocation_outbox.maximum_record_age_in_seconds == 82800
       && one(one(aws_lambda_event_source_mapping.revocation_outbox.destination_config).on_failure).destination_arn == aws_sqs_queue.submissions_dlq.arn
     )
-    error_message = "The outbox stream mapping must bisect failed batches, skip a record after 10 retries, and leave a dead-letter message for every record it gives up on."
+    error_message = "The outbox stream mapping must bisect failed batches, keep retrying with no retry cap so an outage heals on its own, and leave a dead-letter message for a record it gives up on at 23 hours."
   }
 
   assert {

@@ -437,16 +437,16 @@ resource "aws_lambda_event_source_mapping" "revocation_outbox" {
   # hold back the records around it.
   bisect_batch_on_function_error = true
 
-  # A record that still fails after 10 retries is skipped so the records
-  # behind it on the shard keep moving (decided 2026-12-02). The cost: nothing
-  # re-sends a skipped outbox row automatically, so its revocation, compliance
-  # letter or 311 job stays "pending" until a person re-sends it. The skip
-  # leaves a message in the dead-letter queue, whose alarm is what tells
-  # someone. See docs/runbooks/recovery.md.
-  maximum_retry_attempts = 10
+  # No retry cap (-1 = keep retrying). A worker or queue outage then heals on
+  # its own: the waiting records are dispatched once the fault is fixed. A cap
+  # would skip every record written during the outage, and nothing re-sends a
+  # skipped outbox row, so its revocation, compliance letter or 311 job would
+  # stay "pending". The cost: one record that can never succeed holds back the
+  # records behind it on its shard until a person acts. The stream-age alarm
+  # announces that. See docs/runbooks/recovery.md.
+  maximum_retry_attempts = -1
 
-  # Backstop for a record that is never attempted 10 times (for example while
-  # the function is throttled). DynamoDB Streams keeps records for 24 hours;
+  # The only automatic give-up. DynamoDB Streams keeps records for 24 hours;
   # giving up at 23 leaves a trace in the dead-letter queue instead of the
   # record silently ageing out of the stream.
   maximum_record_age_in_seconds = 82800
