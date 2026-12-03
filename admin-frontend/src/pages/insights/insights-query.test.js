@@ -311,7 +311,7 @@ test("Overview asks the API for the shown filters, never the selection", () => {
       period: "month",
       month: "2026-10",
       q: "pier",
-      show: "unknown",
+      show: "all",
       providerId: "v1",
       sort: "maxSeverity",
     },

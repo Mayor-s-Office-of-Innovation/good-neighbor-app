@@ -120,6 +120,18 @@ LEFT JOIN issue_roots r ON r.siteId = t.siteId AND r.startId = t.primaryId;
 -- still proves a response.
 CREATE OR REPLACE TEMP TABLE issue_events AS
 SELECT m.siteId, m.rootId, m.taskId, u.type,
+  CASE
+    WHEN coalesce(u.actionSourceTaskId, '') <> '' THEN NULL
+    WHEN u.type = '311_ticket_filed' THEN 'file311'
+    WHEN u.type IN ('custom_action_taken', 'action_taken') OR (u.type = 'task_completed' AND u.hasText) THEN 'otherAction'
+    WHEN u.type IN ('task_completed', 'escalation_action_taken') THEN
+      CASE WHEN regexp_replace(coalesce(m.phoneNumber, ''), '[^0-9]', '', 'g') = '911' THEN 'call911'
+        WHEN right(regexp_replace(coalesce(m.phoneNumber, ''), '[^0-9]', '', 'g'), 10) = '4155549400' THEN 'callSfacc'
+        WHEN right(regexp_replace(coalesce(m.phoneNumber, ''), '[^0-9]', '', 'g'), 10) = '4155530123' THEN 'callSfpd'
+        WHEN coalesce(m.phoneNumber, '') <> '' THEN 'otherCall'
+        WHEN m.kind = 'action' OR m.type = 'onsite' THEN 'onsite'
+        ELSE 'otherAction' END
+  END AS actionType,
   parse_time(u.occurredAt) AS occurredTs
 FROM issue_members m
 JOIN in_updates u ON u.siteId = m.siteId AND u.taskId = m.taskId
@@ -206,11 +218,15 @@ LEFT JOIN rule_hours h ON h.ruleId = t.ruleId;
 -- Rule 7: response state as of the snapshot. 0 hours turns the overdue
 -- check off, as the app does for "Call 911" rules (domain/task-updates.js).
 CREATE OR REPLACE TEMP TABLE p_issues AS
-WITH deadlines AS (
+WITH actions AS (
+  SELECT siteId, rootId, to_json(list(struct_pack(occurredAt := iso_time(occurredTs), actionType := actionType))) AS firstTierActions
+  FROM issue_events WHERE actionType IS NOT NULL AND occurredTs IS NOT NULL
+  GROUP BY siteId, rootId
+), deadlines AS (
   SELECT *, CASE WHEN hours > 0 THEN createdTs
     + to_milliseconds(CAST(trunc(hours * 3600000) AS BIGINT)) END AS deadlineTs
   FROM issue_facts)
-SELECT issueId, siteId, checkId, source, createdAt, createdTs, createdDay,
+SELECT issueId, deadlines.siteId, checkId, source, createdAt, createdTs, createdDay,
   category, severity, severityBand, kind, type, status,
   iso_time(deadlineTs) AS deadlineAt,
   iso_time(firstResponseTs) AS firstResponseAt,
@@ -227,8 +243,9 @@ SELECT issueId, siteId, checkId, source, createdAt, createdTs, createdDay,
   CASE WHEN by_snapshot(parse_time(resolvedCandidate)) IS NOT NULL
     THEN resolvedCandidate END AS resolvedAt,
   reopened, sightings, followUpTasks,
-  iso_time(latestActivityTs) AS latestActivityAt
-FROM deadlines;
+  iso_time(latestActivityTs) AS latestActivityAt,
+  actions.firstTierActions
+FROM deadlines LEFT JOIN actions ON actions.siteId = deadlines.siteId AND actions.rootId = deadlines.issueId;
 
 -- Rule 8: a Check counts on the Pacific day it finished, or started if it
 -- was unfinished at the snapshot. Older headers may lack completedAt, and

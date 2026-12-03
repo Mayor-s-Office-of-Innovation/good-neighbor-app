@@ -2,7 +2,14 @@
 
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isRequestError, queryHash, requestError } from "./requests.js";
+import {
+  LIMITS,
+  isRequestError,
+  parseIdList,
+  parsePeriodParams,
+  queryHash,
+  requestError,
+} from "./requests.js";
 
 export const JOB_LIMITS = Object.freeze({
   ttlMs: 24 * 3_600_000,
@@ -33,12 +40,14 @@ export const JOB_LIMITS = Object.freeze({
  * @property {"queued" | "running" | null} [timedOutIn] the state a status poll timed it out from
  * @property {{ filename: string, contentType: string, rows: number, bytes: number } | null} result
  * @property {Record<string, any> | null} dataQuality
+ * @property {{siteId: string, name: string}[]} [reportSites]
  */
 
 /** @typedef {{ record: JobRecord, version: string }} VersionedJob */
 
 /**
  * @typedef {object} JobStore
+ * @property {(owner: string, since: number) => Promise<JobRecord[]>} list
  * @property {(owner: string, jobId: string, record: JobRecord) => Promise<boolean>} create false if it already exists
  * @property {(owner: string, jobId: string) => Promise<JobRecord | null>} get
  * @property {(owner: string, jobId: string) => Promise<VersionedJob | null>} read
@@ -49,7 +58,7 @@ export const JOB_LIMITS = Object.freeze({
  */
 
 /**
- * @typedef {{ body: string, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any> }} JobOutput
+ * @typedef {{ body: string, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[] }} JobOutput
  */
 
 /** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string> }} */
@@ -79,6 +88,11 @@ export function memoryJobStore() {
   return {
     records,
     results,
+    async list(owner) {
+      return [...records]
+        .filter(([key]) => key.startsWith(`${owner}/`))
+        .map(([, record]) => copy(record));
+    },
     async create(owner, jobId, record) {
       if (records.has(k(owner, jobId))) return false;
       save(k(owner, jobId), record);
@@ -330,6 +344,46 @@ export function createJobs({
   return {
     create,
 
+    /** @param {string} ownerKey */
+    async listReports(ownerKey) {
+      const time = now();
+      const records = (await store.list(ownerKey, time - JOB_LIMITS.ttlMs))
+        .filter(
+          (record) =>
+            record.kind === "report" &&
+            record.state === "succeeded" &&
+            record.result &&
+            Date.parse(record.expiresAt) > time,
+        )
+        .sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) ||
+            a.jobId.localeCompare(b.jobId),
+        );
+      const fallback = records.some((record) => !record.reportSites)
+        ? await snapshots.current().catch(() => null)
+        : null;
+      return records.map((record) => {
+        const { startDay, endDay } = parsePeriodParams(
+          record.params,
+          record.updatedAt,
+        );
+        return {
+          period: { startDay, endDay },
+          jobId: record.jobId,
+          generatedAt: record.updatedAt,
+          sites:
+            record.reportSites ??
+            parseIdList(record.params.siteIds, LIMITS.maxReportSites).map(
+              (siteId) => ({
+                siteId,
+                name: fallback?.sitesById.get(siteId)?.name ?? siteId,
+              }),
+            ),
+        };
+      });
+    },
+
     /**
      * @param {string} ownerKey
      * @param {string} jobId
@@ -405,6 +459,7 @@ export function createJobs({
                 error: null,
                 updatedAt: iso(),
                 dataQuality: out.dataQuality ?? null,
+                ...(out.reportSites && { reportSites: out.reportSites }),
                 result: {
                   filename: out.filename,
                   contentType: out.contentType,

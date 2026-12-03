@@ -607,6 +607,13 @@ export const adminApi = {
   /** @param {Record<string, string>} [params] `include: "sites"` adds each Site's name */
   reportingScopeOptions: (params = {}) =>
     adminFetch(`/admin/v1/reporting/scope-options${queryOf(params)}`),
+  /** @param {Record<string, unknown>} body @param {AbortSignal} signal */
+  reportingTrends: (body, signal) =>
+    adminFetch("/admin/v1/reporting/trends", {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal,
+    }),
   /** @param {Record<string, unknown>} body from exportBody @param {string} idempotencyKey the server makes one export per key */
   createReportingExport: (body, idempotencyKey) =>
     adminFetch("/admin/v1/reporting/exports", {
@@ -621,6 +628,9 @@ export const adminApi = {
       body: JSON.stringify(body),
       headers: { "idempotency-key": idempotencyKey },
     }),
+  /** @param {AbortSignal} [signal] */
+  listInsightsReports: (signal) =>
+    adminFetch("/admin/v1/reports/insights", { signal, cache: "no-store" }),
   /** @param {string} jobId */
   getReportJob: (jobId) =>
     adminFetch(`/admin/v1/reports/${encodeURIComponent(jobId)}`, {

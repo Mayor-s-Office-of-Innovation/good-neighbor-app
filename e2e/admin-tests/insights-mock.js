@@ -814,6 +814,7 @@ export const insightsReplies = {
       },
     },
   },
+  "GET reports/insights": { json: { reports: [] } },
   "GET reports/{jobId}": { json: { job: job("succeeded") } },
   "DELETE reports/{jobId}": { json: { job: job("cancelled") } },
 };

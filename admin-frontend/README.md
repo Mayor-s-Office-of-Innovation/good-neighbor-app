@@ -63,6 +63,30 @@ environments switch it on with the `ADMIN_INSIGHTS_ENABLED` GitHub
 environment variable set to `true`; `.github/workflows/deploy.yml` writes it
 into their `config.js`.
 
+### Trend analysis
+
+Trend analysis uses the Raw data period selector and reports by Pacific calendar
+day. Scope combines values within each group, narrows across groups, and adds
+individually selected sites. The neighborhood comes from the site's current
+saved location and the [DataSF Analysis Neighborhood boundaries](https://data.sfgov.org/d/p5b7-5n3h).
+Sites whose locations do not match a boundary remain available for individual
+selection.
+
+Checks and issues use the same reporting records as Raw data. First-tier
+actions come from dated timeline events that record staff taking an action.
+Bulk-generated and routine follow-up events are excluded. Resolution time
+uses elapsed hours for issues resolved that day. The action filter limits
+that average to issues with a matching first-tier action by resolution.
+Issue type shows every category tied for the most reported that day. Severity
+averages the recorded 1–5 scores. Days with no resolutions or scored issues
+have no average.
+
+Local review uses the synthetic Insights projection described in
+[Developer commands](../docs/dev-commands.md#insights-test-data-a-synthetic-year).
+Older projections can still serve existing Insights views. The neighborhood
+group and first-tier action metrics use columns available in refreshed
+projections.
+
 ### Local role switch
 
 On loopback hosts with `localDebugAdmin: true` and a loopback API, the header

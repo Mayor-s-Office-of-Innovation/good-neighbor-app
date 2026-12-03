@@ -17,7 +17,7 @@ import { pacificDateKey } from "../../../../frontend/src/i18n/dates.js";
 export const MAX_REPORT_SITES = 2000;
 
 // In the order the Show control lists them.
-export const SHOW = ["all", "top", "unknown"];
+export const SHOW = ["all", "top"];
 // One list, so Clear filters and the empty-state check reset the same ones.
 export const OVERVIEW_FILTERS = /** @type {const} */ ([
   "managerId",
@@ -248,7 +248,10 @@ export function readOverview(search) {
   return {
     q: pick(params, "q", null, "", MAX_SEARCH),
     // Top concerns opens first, so Sites needing attention lead; "all" must be asked for.
-    show: pick(params, "show", SHOW, "top"),
+    show:
+      params.get("show") === "unknown"
+        ? "all"
+        : pick(params, "show", SHOW, "top"),
     managerId: pick(params, "managerId", null),
     providerId: pick(params, "providerId", null),
     department: pick(params, "department", null),

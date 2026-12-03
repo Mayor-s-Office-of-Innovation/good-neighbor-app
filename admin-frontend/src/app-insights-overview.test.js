@@ -139,30 +139,40 @@ test("Overview says when its data was updated and that a running period is still
   assert.ok(missing("[data-insights-quality]"));
 });
 
-test("each Site row shows late responses, worst Issue and Issues per 30 days", async () => {
+test("each Site row shows late responses, highest severity and average checks", async () => {
   await mountAdmin("/insights?period=2026-10", {
     insights: true,
     setup: overviewReply((json) => {
-      for (const row of json.sites) row.issuesPer30Days = 4.9;
+      for (const row of json.sites) {
+        row.issuesPer30Days = 4.9;
+        if (row.siteId === "s1") {
+          row.activity.issuesCreated = 8;
+          row.response = { overdue: 2, late: 1, notTimed: 0 };
+        }
+      }
     }),
   });
-  assert.equal(cell("s1", "[data-late-count]"), "2");
+  assert.equal(
+    cell("s1", "[data-overdue-percent]"),
+    t("admin.insights.overduePercent", { value: "25" }),
+  );
   assert.equal(
     cell("s4", "[data-issues]"),
     t("admin.insights.severity.severe"),
   );
   assert.ok(missing("[data-site-row] [data-concerns]"));
-  // The server's rate, so the column matches its Many Issues flag.
-  assert.equal(cell("s4", "[data-issues-per-30d]"), "4.9");
+  assert.ok(missing("[data-issues-rate]"));
   // Shows the number Few Checks is judged on, not only the total.
   assert.equal(cell("s4", "[data-checks-per-day]"), "0.4");
   // Contacts aren't columns; a missing public contact is a chip under the name.
   assert.ok(missing("[data-site-row] [data-contact]"));
   assert.equal(
-    cell("s4", "[data-no-public]"),
+    cell("s4", '[data-missing-reason="noPublicContact"]'),
     t("admin.insights.noPublicContact"),
   );
-  assert.ok(missing('[data-site-row="s1"] [data-no-public]'));
+  assert.ok(
+    missing('[data-site-row="s1"] [data-missing-reason="noPublicContact"]'),
+  );
 });
 
 test("a column header's ? explains it", async () => {
@@ -195,10 +205,12 @@ test("All Sites lists every Site and keeps the choice in the URL", async () => {
   assert.deepEqual(rows(), ["s1", "s3", "s4", "s2"]);
 });
 
-test("Unknown data lists only Sites with unknown evidence", async () => {
-  await mountAdmin("/insights", { insights: true });
-  await click('[data-show="unknown"]');
-  assert.deepEqual(rows(), ["s4"]);
+test("a legacy Unknown data link opens All sites with missing data pills", async () => {
+  await mountAdmin("/insights?show=unknown", { insights: true });
+  assert.ok(missing('[data-show="unknown"]'));
+  assert.equal($('[data-show="all"]').getAttribute("aria-pressed"), "true");
+  assert.deepEqual(rows(), ["s1", "s3", "s4", "s2"]);
+  assert.ok(missing('[data-missing-reason="response"]'));
 });
 
 test("a filter narrows the table, goes in the URL and clears the selection", async () => {
@@ -280,49 +292,11 @@ test("a filter list that fails for another reason leaves the error line empty", 
   assert.equal(pageError(), "");
 });
 
-test("Overview names the exact interval under the count, and no version", async () => {
+test("Overview keeps the results count for announcements and omits the toolbar date range", async () => {
   await mountAdmin("/insights?period=2026-10", { insights: true });
-  assert.equal(
-    text("[data-insights-interval]"),
-    t("admin.insights.interval", {
-      from: formatDay("2026-10-01"),
-      to: formatDay("2026-11-01"),
-    }),
-  );
+  assert.ok($("#insights-count").classList.contains("visually-hidden"));
+  assert.ok(missing("[data-insights-interval]"));
   assert.doesNotMatch(text("insights-overview"), /version|rulebook/i);
-});
-
-test("a running period's footer ends at the data time, as its period pill does", async () => {
-  await mountAdmin("/insights?period=2026-11", {
-    insights: true,
-    setup: runningToSnapshot,
-  });
-  assert.equal(
-    text("[data-insights-interval]"),
-    t("admin.insights.intervalSoFar", {
-      from: formatDay("2026-11-01"),
-      // 18:00 UTC; the footer drops ":00" and the space before AM.
-      to: "Nov 4, 10AM",
-    }),
-  );
-});
-
-test("a new period drops the old interval while it loads", async () => {
-  const held = gate();
-  await mountAdmin("/insights?period=2026-10", {
-    insights: true,
-    setup: (api) =>
-      api.on("GET", /^reporting\/overview/, async (/** @type {any} */ r) => {
-        if (new URLSearchParams(r.search).get("month") === "2026-09")
-          await held.promise;
-        return api.reply(r);
-      }),
-  });
-  assert.ok(text("[data-insights-interval]"));
-  await click('[data-period-step="-1"]');
-  assert.equal(text("[data-insights-interval]"), "");
-  held.release();
-  await settle();
 });
 
 test("a new sort keeps the picks, since every Site is still listed", async () => {
@@ -330,8 +304,8 @@ test("a new sort keeps the picks, since every Site is still listed", async () =>
     insights: true,
   });
   await fill('[data-select-site="s1"]', true);
-  await click('[data-sort-key="issuesPer30Days"]');
-  assert.equal(lastOverviewCall(api).sort, "issuesPer30Days");
+  await click('[data-sort-key="maxSeverity"]');
+  assert.equal(lastOverviewCall(api).sort, "maxSeverity");
   assert.ok($('[data-select-site="s1"]').checked);
 });
 
@@ -372,7 +346,7 @@ test("the controls read Search, Period, Site status, then Filter", async () => {
   );
   assert.deepEqual(
     $$("[data-region='filters'] [data-show]").map((b) => b.dataset.show),
-    ["all", "top", "unknown"],
+    ["all", "top"],
   );
   // Responses and contacts show on each row, so they have no filter.
   assert.deepEqual(
@@ -703,28 +677,40 @@ test("Close shuts the ready dialog, and a return to Overview doesn't show it aga
   assert.ok(missing("#insights-report-done"));
 });
 
-test("Close keeps a finished report, so its download stays beside the button", async () => {
-  await mountAdmin("/insights?period=2026-10", { insights: true });
-  await fill('[data-select-site="s1"]', true);
-  await click("#insights-report");
-  await click("#insights-report-confirm");
-  await tick(2000);
-  await click('#insights-report-done button[value="close"]');
-  assert.ok(missing("#insights-report-done"));
+test("Past reports replaces the inline download and lists each report with its Sites", async () => {
+  await mountAdmin("/insights?period=2026-10", {
+    insights: true,
+    setup: (api) =>
+      api.on("GET", /^reports\/insights$/, {
+        json: {
+          reports: [
+            {
+              jobId: "abcdef1234567890",
+              period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+              generatedAt: "2026-11-04T20:00:00.000Z",
+              sites: [{ siteId: "s1", name: "Example Site" }],
+            },
+          ],
+        },
+      }),
+  });
+  assert.ok(!$("#insights-past-reports").hidden);
+  assert.ok(missing("#insights-report-download"));
+  await click("#insights-past-reports");
+  assert.ok($("[data-past-reports]").open);
+  assert.ok(!$('insights-overview > [data-region="results"]').hidden);
+  assert.ok(text("[data-past-list]").includes("ABCDEF12"));
   assert.equal(
-    $("#insights-report-download").getAttribute("href"),
-    "/mock-downloads/insights-issues.csv",
+    text("[data-report-period]"),
+    t("admin.insights.period.range", {
+      from: formatDay("2026-10-01"),
+      to: formatDay("2026-10-31"),
+    }),
   );
-  const page = $("insights-overview");
-  const parent = page.parentNode;
-  parent.removeChild(page);
-  parent.appendChild(page);
-  await settle();
-  assert.ok(missing("#insights-report-done"));
-  assert.equal(
-    text("#insights-report-download"),
-    t("admin.insights.job.download"),
-  );
+  assert.ok(text("[data-past-list] details").includes("Example Site"));
+  assert.ok(!missing('[data-past-download="abcdef1234567890"]'));
+  await click("#insights-close-past-reports");
+  assert.ok(!$("[data-past-reports]").open);
 });
 
 test("a report that can't start says why in the dialog, and Try again asks again", async () => {
@@ -768,11 +754,11 @@ test("the Sites-to-show buttons mark only the one chosen as on", async () => {
       .filter((b) => b.getAttribute("aria-pressed") === "true")
       .map((b) => b.dataset.show);
   const seen = [];
-  for (const show of ["unknown", "all", "top"]) {
+  for (const show of ["all", "top"]) {
     await click(`[data-region='filters'] [data-show="${show}"]`);
     seen.push(pressed());
   }
-  assert.deepEqual(seen, [["unknown"], ["all"], ["top"]]);
+  assert.deepEqual(seen, [["all"], ["top"]]);
 });
 
 test("Clear filters also clears the search box and the filter choices", async () => {
@@ -1310,8 +1296,8 @@ test("every column but the open arrow sorts the table", async () => {
   const options = $$("[data-sort-key]").map((b) =>
     b.textContent.replace(/[↑↓↕]/g, "").trim(),
   );
-  const heads = ["site", "checks", "response", "severity", "issuesPer30d"].map(
-    (col) => t(`admin.insights.col.${col}`),
+  const heads = ["site", "checks", "response", "severity"].map((col) =>
+    t(`admin.insights.col.${col}`),
   );
   assert.deepEqual(options, heads);
 });

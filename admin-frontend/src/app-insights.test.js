@@ -99,6 +99,7 @@ test("opening Insights shows Overview with no Manage Site or record reads", asyn
       "program-managers",
       "programs",
       "providers",
+      "reports/insights",
     ],
   );
 });

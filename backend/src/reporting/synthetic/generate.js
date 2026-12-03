@@ -967,7 +967,9 @@ export function generateYear(opts = {}) {
           profile.resolves && rand() < (profile.resolveShare ?? 0.7);
         const updateId = `${taskId}-u1`;
         const type = escalation
-          ? "311_ticket_filed"
+          ? task.phoneNumber
+            ? "escalation_action_taken"
+            : "311_ticket_filed"
           : resolved
             ? "task_completed"
             : "escalation_action_taken";

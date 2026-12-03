@@ -171,11 +171,21 @@ export function contactWord(contact) {
  * "?" help, opened by click so touch screens can read it too.
  * @param {string} id unique on the page; also names the anchor
  * @param {string} topic what it explains, for its button's name
- * @param {string} text already translated
+ * @param {string | { title: string, body: string }[]} text already translated
+ * @param {boolean} [compact] use the dashboard info icon
  */
-export function helpTip(id, topic, text) {
+export function helpTip(id, topic, text, compact = false) {
+  const content =
+    typeof text === "string"
+      ? escapeHtml(text)
+      : text
+          .map(
+            ({ title, body }) =>
+              `<span class="insights__tip-section"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(body)}</span></span>`,
+          )
+          .join("");
   // Anchor positioning keeps the bubble by its "?"; elsewhere it centres.
-  return `<button type="button" class="btn-plain insights__tip" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">?</button><span id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${escapeHtml(text)}</span>`;
+  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><span id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}</span>`;
 }
 
 /** Says how old the data is and why counts may be short, so no one reads a gap as zero. @param {ReplyMeta | null} meta */

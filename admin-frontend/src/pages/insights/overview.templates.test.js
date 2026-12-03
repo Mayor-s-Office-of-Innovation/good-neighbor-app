@@ -29,7 +29,7 @@ const row = (change) => ({
 });
 
 /** @param {Record<string, unknown>[]} sites */
-function table(sites) {
+function table(sites, search = "") {
   const html = resultsView({
     reply: {
       sites,
@@ -39,7 +39,7 @@ function table(sites) {
         dataQuality: { reasons: [], coverageStart: "2026-01-01" },
       },
     },
-    state: readOverview(""),
+    state: readOverview(search),
     siteHref: (id) => `/insights/sites/${id}`,
     names: { managerId: new Map(), providerId: new Map() },
   });
@@ -48,17 +48,14 @@ function table(sites) {
   return box;
 }
 
-test("Issues per 30 days shows the server's rate, with one decimal", () => {
-  const box = table([row({ issuesPer30Days: 4.93 })]);
-  assert.equal(box.querySelector("[data-issues-per-30d]")?.textContent, "4.9");
-});
-
-test("a Site with no rate from the server shows None, not zero", () => {
-  const box = table([row({ issuesPer30Days: null })]);
-  assert.ok(!box.querySelector("[data-issues-per-30d]"));
-  assert.equal(
-    box.querySelector("[data-issues-rate]")?.textContent,
-    t("admin.insights.none"),
+test("the Overview omits the issue-rate column and names the severity column", () => {
+  const box = table([row({})]);
+  assert.ok(
+    !box.querySelector("[data-issues-rate], [data-sort-key=issuesPer30Days]"),
+  );
+  assert.match(
+    box.querySelector("[data-sort-key=maxSeverity]")?.textContent ?? "",
+    new RegExp(t("admin.insights.col.severity")),
   );
 });
 
@@ -74,27 +71,28 @@ test("a Site that owes Checks gets a bar against its own daily number", () => {
   const box = table([row({})]);
   assert.equal(
     box.querySelector("[data-checks-meter]")?.getAttribute("aria-label"),
-    t("admin.insights.checksMeter", { value: "2.0", owed: 4 }),
+    t("admin.insights.checksMeter", { value: "2.0", owed: 4, completed: "50" }),
   );
 });
 
-test("Overdue or late says how many Issues have an unknown response, so 0 isn't read as all on time", () => {
-  const box = table([row({ response: { overdue: 0, late: 0, unknown: 5 } })]);
-  assert.equal(box.querySelector("[data-late-count]")?.textContent, "0");
-  assert.equal(
-    box.querySelector("[data-response-unknown]")?.textContent,
-    "5 unknown",
-  );
-  assert.ok(!table([row({})]).querySelector("[data-response-unknown]"));
-});
-
-test("a Site with no compliance terms says so under its Checks a day", () => {
-  const box = table([row({ unknownEvidence: ["terms"] })]);
-  assert.equal(
-    box.querySelector("[data-no-terms]")?.textContent,
-    t("admin.insights.noTerms"),
-  );
-  assert.ok(!table([row({})]).querySelector("[data-no-terms]"));
+test("completion bands cover the threshold boundaries and cap the bar at 100%", () => {
+  for (const [percent, band] of [
+    [25, "red"],
+    [26, "orange"],
+    [50, "orange"],
+    [51, "yellow"],
+    [75, "yellow"],
+    [76, "green"],
+    [105, "green"],
+  ]) {
+    const box = table([row({ checksPerDay: percent, checksOwedPerDay: 100 })]);
+    const meter = box.querySelector("[data-checks-meter]");
+    assert.equal(meter?.getAttribute("data-checks-meter"), band);
+    assert.equal(
+      meter?.querySelector("span")?.style.inlineSize,
+      `${Math.min(Number(percent), 100)}%`,
+    );
+  }
 });
 
 test("a manager's line carries their ID, so a late name fills in place", () => {
@@ -102,18 +100,28 @@ test("a manager's line carries their ID, so a late name fills in place", () => {
   assert.equal(box.querySelector('[data-manager="pm1"]')?.textContent, "pm1");
 });
 
-test("the view of Unknown Sites is named for the Unknown state the Site page shows, not Missing", () => {
-  // Missing is a known gap, such as No public contact; this view lists unknowns only.
-  assert.ok(
-    t("admin.insights.show.unknown").startsWith(
-      t("admin.insights.response.unknown"),
-    ),
+test("the response column uses only overdue issues and excludes issues without a deadline", () => {
+  const box = table([
+    row({
+      activity: { issuesCreated: 8 },
+      response: { overdue: 1, late: 2, unknown: 1, notTimed: 4 },
+    }),
+  ]);
+  assert.equal(
+    box.querySelector("[data-overdue-percent]")?.textContent,
+    t("admin.insights.overduePercent", { value: "25" }),
   );
-});
-
-test("a large late count is grouped, as Raw data's counts are", () => {
-  const box = table([row({ response: { overdue: 1200, late: 34 } })]);
-  assert.equal(box.querySelector("[data-late-count]")?.textContent, "1,234");
+  assert.equal(
+    box.querySelector("[data-response-cell] .insights__meter"),
+    null,
+  );
+  const empty = table([
+    row({ activity: { issuesCreated: 1 }, response: { notTimed: 1 } }),
+  ]);
+  assert.equal(
+    empty.querySelector("[data-response-cell]")?.textContent,
+    t("admin.insights.none"),
+  );
 });
 
 test("each filter is named by its field, so a picked value still says what it filters", () => {
@@ -128,4 +136,27 @@ test("each filter is named by its field, so a picked value still says what it fi
       box.querySelector(`[data-filter="${name}"]`)?.getAttribute("aria-label"),
       t(`admin.insights.field.${name}`),
     );
+});
+
+test("Missing data shows applicable reasons in both site status views", () => {
+  const sites = [
+    row({
+      unknownEvidence: ["response", "publicContact", "siteContact", "terms"],
+    }),
+  ];
+  for (const show of ["all", "top"]) {
+    const box = table(sites, `?show=${show}`);
+    const cell = box.querySelector("[data-missing-data]");
+    assert.deepEqual(
+      [...(cell?.querySelectorAll("[data-missing-reason]") ?? [])].map(
+        (pill) => pill.textContent,
+      ),
+      [
+        t("admin.insights.unknownReason.publicContact"),
+        t("admin.insights.unknownReason.siteContact"),
+        t("admin.insights.noTerms"),
+      ],
+    );
+    assert.equal(cell?.querySelectorAll("wa-tooltip").length, 3);
+  }
 });

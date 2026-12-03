@@ -84,13 +84,14 @@ export function jobDoneView(id, job, words) {
 export class JobAction {
   /**
    * @param {HTMLElement} host
-   * @param {{ id: string, jobs: ReportJobs, words: JobWords }} options
+   * @param {{ id: string, jobs: ReportJobs, words: JobWords, keepDownload?: boolean }} options
    */
-  constructor(host, { id, jobs, words }) {
+  constructor(host, { id, jobs, words, keepDownload = true }) {
     this.host = host;
     this.id = id;
     this.jobs = jobs;
     this.words = words;
+    this.keepDownload = keepDownload;
     this.dialogMarkup = "";
     // Capture runs before the page's own click handlers on the same host.
     host.addEventListener("click", this.blocked, true);
@@ -157,7 +158,7 @@ export class JobAction {
     const said = stuck ? busyWords : "";
     if (status && status.textContent !== said) status.textContent = said;
     this.drawDialog(job);
-    this.drawKept(job);
+    if (this.keepDownload) this.drawKept(job);
   }
 
   /** @param {ReportState | null} job */

@@ -368,7 +368,7 @@ async function jobCase(route, body, key) {
   const result = jobStore.results.get(`${ref.ownerKey}/${ref.jobId}`) ?? "";
   return {
     statusCode: job.statusCode,
-    body: `${created.body}\n${job.body}\n${result}`,
+    body: `${created.body}\n${job.body}\n${route === "postReport" ? result.replaceAll("\r\n", "\n") : result}`,
   };
 }
 

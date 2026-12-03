@@ -500,6 +500,17 @@ async function handlersOverFolder(env) {
   };
 }
 
+/** Read fixture site summaries, whose values contain no commas or line breaks. @param {string} csv */
+function reportSummaryRows(csv) {
+  const [headers, ...rows] = csv.slice(1).split("\r\n");
+  const columns = headers.split(",");
+  return rows
+    .filter((row) => row.startsWith("Site summary,"))
+    .map((row) =>
+      Object.fromEntries(row.split(",").map((value, i) => [columns[i], value])),
+    );
+}
+
 describe("export and report jobs", () => {
   const key = { "idempotency-key": "click-0001" };
 
@@ -700,6 +711,45 @@ describe("export and report jobs", () => {
     expect(json(res).error).toBe("unknown_site");
   });
 
+  it("lists only the requester's completed, unexpired reports with their Sites", async () => {
+    const { h, started, jobStore } = setup();
+    /** @param {string} sub @param {string} id */
+    const create = (sub, id) =>
+      h.postReport(
+        event({
+          sub,
+          headers: { "idempotency-key": id },
+          body: { siteIds: ["s1"], period: "month", month: "2026-10" },
+        }),
+      );
+    const own = json(await create("manager-1", "history-own")).job;
+    await h.runJob(started[started.length - 1]);
+    await create("manager-2", "history-other");
+    await h.runJob(started[started.length - 1]);
+    await create("manager-1", "history-queued");
+    const expired = json(await create("manager-1", "history-expired")).job;
+    await h.runJob(started[started.length - 1]);
+    const expiredRef = started[started.length - 1];
+    const record = await jobStore.get(expiredRef.ownerKey, expired.jobId);
+    await jobStore.put(expiredRef.ownerKey, expired.jobId, {
+      ...record,
+      expiresAt: new Date(NOW - 1).toISOString(),
+    });
+
+    const result = json(await h.listReports(event()));
+    expect(result.reports).toEqual([
+      {
+        jobId: own.jobId,
+        period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+        generatedAt: new Date(NOW).toISOString(),
+        sites: [{ siteId: "s1", name: "Synthetic Site 1" }],
+      },
+    ]);
+    expect(
+      (await h.listReports(event({ groups: "site-manager" }))).statusCode,
+    ).toBe(403);
+  });
+
   it("builds a report for a quarter, as the dialog asked", async () => {
     const { h, started, jobStore } = setup();
     const res = await h.postReport(
@@ -714,19 +764,30 @@ describe("export and report jobs", () => {
       }),
     );
     await h.runJob(started[0]);
-    const report = JSON.parse([...jobStore.results.values()][0]);
+    const csv = [...jobStore.results.values()][0];
     expect(res.statusCode).toBe(202);
-    expect(report.meta.interval).toMatchObject({
-      kind: "quarter",
-      startDay: "2026-10-01",
-      endDay: "2027-01-01",
-    });
-    // s1's November Issue falls inside the quarter, s2's September one outside.
-    expect(
-      report.sites.map(
-        (/** @type {any} */ s) => s.totals.activity.issuesCreated,
+    const done = json(
+      await h.getJob(event({ path: { jobId: json(res).job.jobId } })),
+    ).job;
+    expect(done.result).toMatchObject({
+      filename: expect.stringMatching(
+        /^insights-report-2026-10-01-to-2026-12-31-.*\.csv$/,
       ),
-    ).toEqual([4, 1]);
+      contentType: "text/csv; charset=utf-8",
+    });
+    expect(csv.startsWith("\uFEFFRow type,")).toBe(true);
+    expect(csv).toContain("\r\nSevere issue,");
+    expect(
+      reportSummaryRows(csv).map((site) => [
+        site["Period type"],
+        site["Period start"],
+        site["Period end"],
+        site["Reported issues"],
+      ]),
+    ).toEqual([
+      ["quarter", "2026-10-01", "2026-12-31", "4"],
+      ["quarter", "2026-10-01", "2026-12-31", "1"],
+    ]);
   });
 
   it("lists only Site IDs and names in scope options, and only when asked", async () => {
@@ -750,7 +811,7 @@ describe("export and report jobs", () => {
       }),
     );
     await h.runJob(started[0]);
-    const report = JSON.parse([...jobStore.results.values()][0]);
+    const [summary] = reportSummaryRows([...jobStore.results.values()][0]);
     const detail = json(
       await h.getSite(
         event({
@@ -759,7 +820,13 @@ describe("export and report jobs", () => {
         }),
       ),
     );
-    expect(report.sites[0].totals).toEqual(detail.totals);
+    expect(Number(summary["Completed perimeter checks"])).toBe(
+      detail.totals.activity.completedPerimeterChecks,
+    );
+    expect(Number(summary["Reported issues"])).toBe(
+      detail.totals.activity.issuesCreated,
+    );
+    expect(Number(summary.Overdue)).toBe(detail.totals.response.overdue);
   });
 
   it("answers 503 for jobs, and still serves reads, with no job storage", async () => {

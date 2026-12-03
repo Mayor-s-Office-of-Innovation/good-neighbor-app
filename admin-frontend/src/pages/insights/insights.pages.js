@@ -7,7 +7,7 @@ import "./site.view.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { returnPathTo } from "./insights-routes.js";
-import { freshnessView } from "./insights.templates.js";
+import "./trends.view.js";
 
 /** @param {string} segment a route id, still percent-encoded */
 function decodeSegment(segment) {
@@ -41,7 +41,6 @@ export function insightsPageView(route, search) {
         ? ""
         : `<div class="page-head"><h1 id="insights-title" tabindex="-1">${escapeHtml(pageTitle(route))}</h1></div>`
     }
-    ${route.name === "insights-trends" ? freshnessView(null) : ""}
     ${
       route.name === "insights"
         ? "<insights-overview></insights-overview>"
@@ -51,7 +50,7 @@ export function insightsPageView(route, search) {
             ? `<insights-record data-kind="${checks ? "check" : "issue"}" data-id="${escapeHtml(decodeSegment(route.id))}"></insights-record>`
             : raw
               ? `<insights-raw-list data-kind="${checks ? "checks" : "issues"}"></insights-raw-list>`
-              : `<p class="empty-state">${escapeHtml(t("admin.insights.notReady"))}</p>`
+              : `<insights-trends></insights-trends>`
     }
   </section>`;
 }

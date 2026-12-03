@@ -20,6 +20,7 @@ import {
 import { confirmFirst } from "./confirm-dialog.js";
 import { carriedQuery } from "./insights-routes.js";
 import { reportSignInError, sessionOf } from "./insights-session.js";
+import { PastReports } from "./past-reports.js";
 import { JobAction } from "./job-action.js";
 import { LatestLoad, superseded } from "./latest-load.js";
 import {
@@ -28,7 +29,6 @@ import {
   failedView,
   failureText,
   freshnessView,
-  drawInterval,
   monthOfToday,
   showLoaded,
   showLoading,
@@ -99,10 +99,13 @@ class InsightsOverview extends HTMLElement {
       <div data-region="filters">${filtersView(this.state, NO_OPTIONS, this.me)}</div>
       <div data-region="bar">${overviewBarView()}</div>
       <div data-region="results"></div>
+      <dialog class="places-modal insights__history-modal" data-past-reports aria-labelledby="insights-past-title" aria-describedby="insights-past-retention"></dialog>
 `;
+    this.pastReports = new PastReports(this);
     this.report = new JobAction(this, {
       id: "insights-report",
       jobs: this.session.reportJobs,
+      keepDownload: false,
       words: {
         busy: "admin.insights.report.generating",
         done: "admin.insights.report.done",
@@ -115,8 +118,18 @@ class InsightsOverview extends HTMLElement {
     this.addEventListener("input", this.typed);
     this.addEventListener("change", this.changed);
     this.jobSnapshotSynced = "";
+    this.historySynced = "";
     this.unsubscribe = this.session.reportJobs.subscribe(() => {
       this.drawReport();
+      const current = this.session.reportJobs.current;
+      if (
+        current?.phase === "succeeded" &&
+        current.job?.jobId &&
+        current.job.jobId !== this.historySynced
+      ) {
+        this.historySynced = current.job.jobId;
+        this.pastReports.markReady();
+      }
       const jobSnap = this.session.reportJobs.current?.job?.snapshotId;
       const screenSnap = this.reply?.meta?.snapshotId;
       if (
@@ -131,6 +144,7 @@ class InsightsOverview extends HTMLElement {
     });
     this.drawPeriod();
     this.drawReport();
+    void this.pastReports.load();
     void this.loadOptions();
     void this.loadSiteTotal();
     void this.load();
@@ -141,6 +155,7 @@ class InsightsOverview extends HTMLElement {
     this.search?.cancel();
     this.unsubscribe?.();
     this.report?.destroy();
+    this.pastReports?.destroy();
     this.removeEventListener("click", this.clicked);
     this.removeEventListener("input", this.typed);
     this.removeEventListener("change", this.changed);
@@ -200,7 +215,6 @@ class InsightsOverview extends HTMLElement {
     const { signal, current } = this.loads.start();
     // An old table and interval would claim to match the new filters, so they go now.
     showLoading(this.region("results"));
-    drawInterval(this, null);
     this.setAttribute("aria-busy", "true");
     // Select all and Generate report would act on the old reply's Sites.
     this.drawBar();
@@ -254,7 +268,6 @@ class InsightsOverview extends HTMLElement {
       siteToFocus(this.session.overview, this.currentPath()),
     );
     this.region("freshness").innerHTML = freshnessView(reply.meta);
-    drawInterval(this, reply.meta.interval);
     this.drawPeriod();
     this.drawResults();
     this.drawReport();
@@ -469,9 +482,19 @@ class InsightsOverview extends HTMLElement {
   /** @param {Event} event */
   clicked = (event) => {
     const target = /** @type {Element} */ (event.target);
+    if (target.closest("[data-missing-reason], wa-tooltip")) return;
     const button = target.closest("button, a");
     if (!button) return this.rowClicked(/** @type {MouseEvent} */ (event));
     if (!this.contains(button)) return;
+    if (button.id === "insights-past-reports") return this.pastReports.open();
+    if (button.id === "insights-close-past-reports")
+      return this.pastReports.close();
+    if (button.id === "insights-history-retry")
+      return void this.pastReports.load();
+    if (button.hasAttribute("data-past-download"))
+      return void this.pastReports.download(
+        /** @type {HTMLButtonElement} */ (button),
+      );
     // A button in the table goes with the reload's redraw; focus then goes to the count.
     const inTable = this.region("results").contains(button);
     const show = button.getAttribute("data-show");
@@ -538,7 +561,7 @@ class InsightsOverview extends HTMLElement {
     this.drawPeriod();
   }
 
-  /** The control the user pressed was redrawn; the count is next to it. */
+  /** Restore focus after the source control was redrawn. */
   restoreFocus() {
     if (!this.refocus) return;
     this.refocus = false;
@@ -550,7 +573,7 @@ class InsightsOverview extends HTMLElement {
     if (header instanceof HTMLElement) return header.focus();
     if (!this.contains(document.activeElement))
       /** @type {HTMLElement | null} */ (
-        this.querySelector("#insights-count")
+        this.querySelector("#insights-report")
       )?.focus();
   }
 

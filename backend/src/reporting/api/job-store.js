@@ -3,6 +3,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
 import { SendMessageCommand } from "@aws-sdk/client-sqs";
@@ -74,6 +75,42 @@ export function s3JobStore({
     }
   };
   return {
+    async list(owner, since) {
+      const ownerPrefix = `${prefix}/${owner}/`;
+      /** @type {import("./jobs.js").JobRecord[]} */
+      const records = [];
+      let token;
+      do {
+        const page = await s3.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: ownerPrefix,
+            ContinuationToken: token,
+          }),
+        );
+        const ids = (page.Contents ?? [])
+          .filter(
+            (/** @type {any} */ item) => item.LastModified?.getTime() >= since,
+          )
+          .map(
+            (/** @type {any} */ item) =>
+              item.Key?.slice(ownerPrefix.length).match(
+                /^([a-f0-9]{32})\.json$/,
+              )?.[1],
+          )
+          .filter(Boolean);
+        for (let start = 0; start < ids.length; start += 8) {
+          const batch = await Promise.all(
+            ids
+              .slice(start, start + 8)
+              .map((/** @type {string} */ id) => read(owner, id)),
+          );
+          for (const found of batch) if (found) records.push(found.record);
+        }
+        token = page.NextContinuationToken;
+      } while (token);
+      return records;
+    },
     async create(owner, jobId, record) {
       try {
         // A double click sends two creates; only the first may win.

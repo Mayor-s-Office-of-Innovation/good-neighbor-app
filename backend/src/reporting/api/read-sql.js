@@ -20,7 +20,9 @@ const DAY_MS = 86_400_000;
  */
 export function columnsOf(table, alias, only) {
   return Object.entries(TABLE_SCHEMAS[table])
-    .filter(([column]) => !only || only.includes(column))
+    .filter(([column]) =>
+      only ? only.includes(column) : column !== "firstTierActions",
+    )
     .map(([column, type]) =>
       type === "DATE"
         ? `CAST(${alias}."${column}" AS VARCHAR) AS "${column}"`
@@ -36,10 +38,16 @@ const DATED = { site_days: "day", checks: "day", issues: "createdDay" };
 /**
  * The statements that open a snapshot: its macros, a view per table and the
  * Site name ranks' table. The only text spliced in is the reader's own paths.
- * @param {{ schema: string, pathOf: (table: string) => string, evaluatedAt: string, unresolvedDays: number }} opts
+ * @param {{ schema: string, pathOf: (table: string) => string, evaluatedAt: string, hasTrendColumns: boolean, unresolvedDays: number }} opts
  * @returns {string[]}
  */
-export function openSql({ schema, pathOf, evaluatedAt, unresolvedDays }) {
+export function openSql({
+  schema,
+  pathOf,
+  evaluatedAt,
+  hasTrendColumns,
+  unresolvedDays,
+}) {
   /** @param {string} table */
   const file = (table) => `read_parquet(${sqlString(pathOf(table))})`;
   return [
@@ -52,11 +60,15 @@ export function openSql({ schema, pathOf, evaluatedAt, unresolvedDays }) {
     ),
     ...Object.keys(TABLE_SCHEMAS)
       .filter((table) => !DATED[table])
-      .map((table) => `CREATE VIEW ${table} AS SELECT * FROM ${file(table)}`),
+      .map(
+        (table) =>
+          `CREATE VIEW ${table} AS SELECT *${table === "sites" && !hasTrendColumns ? ", NULL::VARCHAR AS neighborhood" : ""} FROM ${file(table)}`,
+      ),
     `CREATE VIEW all_site_days AS SELECT * FROM ${file("site_days")}`,
     `CREATE VIEW all_checks AS SELECT * FROM ${file("checks")}`,
     // As isLongUnresolved judges it, at the snapshot's evaluation time.
     `CREATE VIEW all_issues AS SELECT *,
+       ${hasTrendColumns ? "" : "NULL::VARCHAR AS firstTierActions,"}
        parse_time(createdAt) AS createdTs,
        CASE WHEN responseState IN ('overdue', 'late') THEN false
          ELSE coalesce(epoch_ms(CASE WHEN coalesce(resolvedAt, '') <> ''
@@ -479,5 +491,66 @@ export function severeIssues(ids, period) {
         AND ${within("i", "createdDay", "start", "end")}
       ORDER BY i.siteId, i.createdTs, i.issueId`,
     params: { ids, start: period.startDay, end: period.endDay },
+  };
+}
+
+/** @param {string[] | null} ids @param {import("../periods.js").Interval} interval @returns {Statement} */
+export function dailyTrendRows(ids, interval) {
+  return {
+    params: {
+      start: interval.startDay,
+      end: interval.endDay,
+      ...(ids ? { ids } : {}),
+    },
+    sql: `WITH scoped AS (
+      SELECT i.*, parse_time(i.resolvedAt) AS resolvedTs
+      FROM issues i WHERE ${siteScope("i", ids)}
+    ), check_days AS (
+      SELECT c.day, count(*) AS checks
+      FROM checks c WHERE ${siteScope("c", ids)} AND ${within("c", "day", "start", "end")}
+      GROUP BY c.day
+    ), issue_days AS (
+      SELECT i.createdDay AS day, count(*) AS issues,
+        avg(i.severity) FILTER (WHERE i.severity BETWEEN 1 AND 5) AS severity
+      FROM scoped i WHERE ${within("i", "createdDay", "start", "end")} GROUP BY day
+    ), category_counts AS (
+      SELECT i.createdDay AS day, i.category, count(*) AS n
+      FROM scoped i WHERE ${within("i", "createdDay", "start", "end")}
+        AND coalesce(i.category, '') <> '' GROUP BY ALL
+    ), modes AS (
+      SELECT day, list(category ORDER BY category) AS categories
+      FROM (SELECT * FROM category_counts QUALIFY n = max(n) OVER (PARTITION BY day))
+      GROUP BY day
+    ), resolutions AS (
+      SELECT siteId, issueId, pacific_day(resolvedTs) AS day, resolvedTs,
+        (epoch_ms(resolvedTs) - epoch_ms(createdTs)) / 3600000.0 AS hours
+      FROM scoped WHERE resolvedTs >= createdTs
+    ), resolution_days AS (
+      SELECT day, avg(hours) AS resolutionHours
+      FROM resolutions r WHERE ${within("r", "day", "start", "end")} GROUP BY day
+    ), events AS (
+      SELECT siteId, issueId, action.actionType, parse_time(action.occurredAt) AS at,
+        pacific_day(parse_time(action.occurredAt)) AS day
+      FROM scoped, unnest(from_json(firstTierActions, '[{"occurredAt":"VARCHAR","actionType":"VARCHAR"}]')) AS t(action)
+    ), action_counts AS (
+      SELECT e.day, e.actionType, count(*) AS n FROM events e
+      WHERE ${within("e", "day", "start", "end")} GROUP BY ALL
+    ), action_days AS (
+      SELECT day, to_json(map(list(actionType), list(n))) AS actions FROM action_counts GROUP BY day
+    ), resolution_means AS (
+      SELECT day, actionType, avg(hours) AS hours FROM (
+        SELECT DISTINCT r.siteId, r.issueId, r.day, r.hours, e.actionType
+        FROM resolutions r JOIN events e USING (siteId, issueId)
+        WHERE ${within("r", "day", "start", "end")} AND e.at <= r.resolvedTs
+      ) GROUP BY day, actionType
+    ), resolution_action_days AS (
+      SELECT day, to_json(map(list(actionType), list(hours))) AS resolutionByAction
+      FROM resolution_means GROUP BY day
+    )
+    SELECT CAST(day AS VARCHAR) AS day, checks, issues, severity, categories,
+      actions, resolutionHours, resolutionByAction
+    FROM check_days FULL JOIN issue_days USING (day)
+    FULL JOIN modes USING (day) FULL JOIN resolution_days USING (day)
+    FULL JOIN action_days USING (day) FULL JOIN resolution_action_days USING (day)`,
   };
 }
