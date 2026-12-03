@@ -1452,6 +1452,10 @@ insights-trends {
   stroke: var(--line);
 }
 
+.trends__partial-day {
+  fill: var(--line);
+}
+
 .trends__marks {
   fill: var(--text);
 }

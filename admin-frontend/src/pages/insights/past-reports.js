@@ -4,6 +4,7 @@ import { escapeHtml } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
 import {
   countWords,
+  formatInstant,
   rangeLabel,
   failedView,
   showLoading,
@@ -11,7 +12,7 @@ import {
 } from "./insights.templates.js";
 import { reportSignInError } from "./insights-session.js";
 
-/** @typedef {{jobId: string, generatedAt: string, period?: {startDay: string, endDay: string}, exportDataset?: "issues" | "checks" | "sites", sites: {siteId: string, name: string}[] | null}} PastReport */
+/** @typedef {{jobId: string, generatedAt: string, period?: {startDay: string, endDay: string, observedTo?: string, incomplete?: boolean} | null, exportDataset?: "issues" | "checks" | "sites" | "unknown", sites: {siteId: string, name: string}[] | null}} PastReport */
 /** @param {string} key */
 const label = (key) => escapeHtml(t(`admin.insights.report.history.${key}`));
 
@@ -150,12 +151,14 @@ function historyView(reports, filtered) {
           minute: "2-digit",
         }),
       )}</time></td>
-      <td data-label="${label("period")}" data-report-period>${period ? escapeHtml(rangeLabel(period)) : escapeHtml(t("admin.insights.unavailable"))}</td>
+      <td data-label="${label("period")}" data-report-period>${period ? escapeHtml(rangeLabel(period)) : escapeHtml(t("admin.insights.unavailable"))}${period?.incomplete && period.observedTo ? `<div class="muted">${escapeHtml(t("admin.insights.report.history.dataThrough", { time: formatInstant(period.observedTo) }))}</div>` : ""}</td>
       <td data-label="${label("siteCount")}">${
         sites
           ? `<details><summary>${escapeHtml(countWords("admin.insights.report.history.sites", sites.length))}</summary>
         <ul>${sites.map(({ name }) => `<li>${escapeHtml(name)}</li>`).join("")}</ul></details>`
-          : label("filteredSites")
+          : exportDataset
+            ? label("filteredSites")
+            : escapeHtml(t("admin.insights.unavailable"))
       }</td>
       <td><button type="button" class="btn-icon" data-past-download="${escapeHtml(jobId)}" aria-label="${escapeHtml(t("admin.insights.job.download"))}" title="${escapeHtml(t("admin.insights.job.download"))}"><wa-icon name="download" aria-hidden="true"></wa-icon></button></td>
     </tr>`,

@@ -2040,7 +2040,7 @@ describe("daily trends", () => {
         occurredAt: "2026-10-22T03:00:00.000Z",
       },
       { ...update, type: "note_photo_update" },
-      { ...update, type: "task_completed", actionSourceTaskId: "duplicate" },
+      { ...update, type: "task_completed", propagatedAction: true },
       { ...update, type: "issue_resolved" },
     );
     const projection = await buildFromRows(inputs, TEST_EVALUATED_AT);
@@ -2057,7 +2057,7 @@ describe("daily trends", () => {
     expect(res.days).toMatchObject([
       {
         day: "2026-10-20",
-        checks: 1,
+        checks: 0,
         issues: 2,
         severity: 3.5,
         categories: ["Debris", "Unsecured gate"],
@@ -2079,6 +2079,22 @@ describe("daily trends", () => {
         resolutionHours: 264,
         resolutionByAction: { onsite: 48, file311: 480 },
       },
+    ]);
+  });
+
+  it("counts only completed perimeter checks and marks the observed partial day", async () => {
+    const interval = parsePeriodParams(
+      { period: "month", month: "2026-11" },
+      TEST_EVALUATED_AT,
+    );
+    const { days } = await dailyTrends(snap, {
+      interval,
+      scope: { siteIds: ["s1"] },
+      now: NOW,
+    });
+    expect(days.slice(-2)).toMatchObject([
+      { day: "2026-11-03", checks: 1, partial: false },
+      { day: "2026-11-04", checks: 0, partial: true },
     ]);
   });
 

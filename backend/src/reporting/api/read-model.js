@@ -1142,7 +1142,8 @@ export function dailyTrends(snap, { interval, scope, now }) {
     const sites = scopeSites(snap, scope);
     const { sql, params } = dailyTrendRows(idsOf(snap, sites), interval);
     const rows = new Map((await q(sql, params)).map((row) => [row.day, row]));
-    const observedEnd = addDays(pacificDateKey(snap.manifest.evaluatedAt), 1);
+    const snapshotDay = pacificDateKey(snap.manifest.evaluatedAt);
+    const observedEnd = addDays(snapshotDay, 1);
     const end = interval.endDay < observedEnd ? interval.endDay : observedEnd;
     return {
       meta: meta(snap, interval, now),
@@ -1157,6 +1158,7 @@ export function dailyTrends(snap, { interval, scope, now }) {
           snap.coverageStart !== null && day >= snap.coverageStart;
         return {
           day,
+          partial: interval.incomplete && day === snapshotDay,
           checks: covered ? Number(row?.checks ?? 0) : null,
           issues: covered ? Number(row?.issues ?? 0) : null,
           severity: row?.severity ?? null,

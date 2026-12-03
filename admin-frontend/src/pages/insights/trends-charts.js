@@ -4,8 +4,8 @@ import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { formatCount, formatDay } from "./insights.templates.js";
 
-/** @typedef {{day: string, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>}} TrendDay */
-/** @typedef {{ day: string, value: number | string[] | null }} Point */
+/** @typedef {{day: string, partial?: boolean, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>}} TrendDay */
+/** @typedef {{ day: string, partial?: boolean, value: number | string[] | null }} Point */
 /** @typedef {{ metric: string, kind: "bar" | "line" | "category", points: Point[], unavailable?: boolean }} Chart */
 
 const word = (/** @type {string} */ key) =>
@@ -20,8 +20,8 @@ const TOP = 16;
  * @param {Point[]} points
  */
 function linearTrend(points) {
-  const observations = points.flatMap(({ value }, index) =>
-    typeof value === "number" ? [{ index, value }] : [],
+  const observations = points.flatMap(({ value, partial }, index) =>
+    !partial && typeof value === "number" ? [{ index, value }] : [],
   );
   if (observations.length < 2) return [];
   const count = observations.length;
@@ -106,8 +106,9 @@ function plot(points, kind, metric) {
     })
     .join("");
   const trend = categorical ? [] : linearTrend(points);
+  const partialIndex = points.findIndex(({ partial }) => partial);
   const hoverDays = points
-    .map(({ day, value }, index) => {
+    .map(({ day, value, partial }, index) => {
       const date = formatDay(day);
       const formattedNumber =
         typeof value === "number"
@@ -122,9 +123,10 @@ function plot(points, kind, metric) {
                 ? t("admin.insights.trend.hours", { value: formattedNumber })
                 : formattedNumber,
             ];
-      const labels = values.length
-        ? values
-        : [t("admin.insights.trend.noValue")];
+      const labels = [
+        ...(values.length ? values : [t("admin.insights.trend.noValue")]),
+        ...(partial ? [t("admin.insights.trend.partialDay")] : []),
+      ];
       const tooltipWidth = categorical ? 320 : 150;
       const tooltipX = Math.max(
         8,
@@ -155,6 +157,7 @@ function plot(points, kind, metric) {
   return `<div class="trends__plot">
     <svg viewBox="0 0 ${W} ${height + 30}" role="group" aria-labelledby="trend-${metric}" aria-description="${word("keyboardDays")}">
       <g aria-hidden="true">
+      ${partialIndex < 0 ? "" : `<rect class="trends__partial-day" x="${left + partialIndex * step}" y="${TOP}" width="${step}" height="${height - TOP}"/>`}
       ${
         categorical
           ? ""
@@ -188,7 +191,8 @@ function plot(points, kind, metric) {
       </g>
       ${hoverDays}
     </svg></div>
-    ${trend.length ? `<p class="trends__legend"><span aria-hidden="true"></span>${word("linearTrend")}</p>` : ""}`;
+    ${trend.length ? `<p class="trends__legend"><span aria-hidden="true"></span>${word("linearTrend")}</p>` : ""}
+    ${partialIndex < 0 ? "" : `<p class="trends__muted">${word("partialDayNote")}</p>`}`;
 }
 
 /** @param {Chart} chart */
@@ -209,19 +213,28 @@ export function trendCharts(days, action, resolutionAction, actionsAvailable) {
     {
       metric: "checks",
       kind: "bar",
-      points: days.map(({ day, checks }) => ({ day, value: checks })),
+      points: days.map(({ day, partial, checks }) => ({
+        day,
+        partial,
+        value: checks,
+      })),
     },
     {
       metric: "issues",
       kind: "bar",
-      points: days.map(({ day, issues }) => ({ day, value: issues })),
+      points: days.map(({ day, partial, issues }) => ({
+        day,
+        partial,
+        value: issues,
+      })),
     },
     {
       metric: "actions",
       kind: "bar",
       unavailable: !actionsAvailable,
-      points: days.map(({ day, checks, actions }) => ({
+      points: days.map(({ day, partial, checks, actions }) => ({
         day,
+        partial,
         value:
           checks === null
             ? null
@@ -234,22 +247,33 @@ export function trendCharts(days, action, resolutionAction, actionsAvailable) {
       metric: "resolution",
       kind: "line",
       unavailable: Boolean(resolutionAction) && !actionsAvailable,
-      points: days.map(({ day, resolutionHours, resolutionByAction }) => ({
-        day,
-        value: resolutionAction
-          ? (resolutionByAction[resolutionAction] ?? null)
-          : resolutionHours,
-      })),
+      points: days.map(
+        ({ day, partial, resolutionHours, resolutionByAction }) => ({
+          day,
+          partial,
+          value: resolutionAction
+            ? (resolutionByAction[resolutionAction] ?? null)
+            : resolutionHours,
+        }),
+      ),
     },
     {
       metric: "category",
       kind: "category",
-      points: days.map(({ day, categories }) => ({ day, value: categories })),
+      points: days.map(({ day, partial, categories }) => ({
+        day,
+        partial,
+        value: categories,
+      })),
     },
     {
       metric: "severity",
       kind: "line",
-      points: days.map(({ day, severity }) => ({ day, value: severity })),
+      points: days.map(({ day, partial, severity }) => ({
+        day,
+        partial,
+        value: severity,
+      })),
     },
   ];
 }

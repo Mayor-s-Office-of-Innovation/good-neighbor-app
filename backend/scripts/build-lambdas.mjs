@@ -201,24 +201,6 @@ for (const target of ["worker", "analytics-query"]) {
   ]);
 }
 
-// Ship only the weights used by the report renderer, plus their licenses.
-const tcPackage = "@expo-google-fonts/noto-sans-tc";
-const tcSource = findPkg(tcPackage);
-if (!tcSource) throw new Error(`[build-lambdas] ${tcPackage} not found`);
-const tcDest = join(distDir, "analytics-query", "node_modules", tcPackage);
-const tcWeights = ["400Regular", "700Bold"];
-await Promise.all(
-  tcWeights.map((weight) => mkdir(join(tcDest, weight), { recursive: true })),
-);
-await Promise.all(
-  [
-    "package.json",
-    "LICENSE",
-    "LICENSE_FONT",
-    ...tcWeights.map((weight) => `${weight}/NotoSansTC_${weight}.ttf`),
-  ].map((file) => cp(join(tcSource, file), join(tcDest, file))),
-);
-
 const sharpSrc = findPkg("sharp");
 if (!sharpSrc) {
   throw new Error(

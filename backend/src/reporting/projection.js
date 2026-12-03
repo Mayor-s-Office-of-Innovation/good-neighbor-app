@@ -42,8 +42,8 @@ const LAKE_INPUT_SQL = {
     CASE WHEN json_type(raw->'$.taskIds') = 'ARRAY'
       THEN from_json(raw->'$.taskIds', '["VARCHAR"]') END AS taskIds
     FROM conditions`,
-  in_updates: `SELECT siteId, taskId, updateType AS type, occurredAt, raw->>'$.actionSourceTaskId' AS actionSourceTaskId,
-    coalesce(raw->>'$.text', '') <> '' AS hasText FROM task_updates`,
+  in_updates: `SELECT siteId, taskId, updateType AS type, occurredAt, coalesce(TRY_CAST(raw->>'$.propagatedAction' AS BOOLEAN), false) AS propagatedAction,
+    coalesce(TRY_CAST(raw->>'$.hasText' AS BOOLEAN), false) AS hasText FROM task_updates`,
   in_links: `SELECT siteId, taskId, originalTaskId FROM duplicate_links`,
   in_overrides: `SELECT siteId, taskId FROM duplicate_overrides`,
   in_checks: `SELECT siteId, checkId, status, raw->>'$.flowType' AS flowType,
@@ -275,7 +275,7 @@ const INPUT_SCHEMAS = {
     taskId: V,
     type: V,
     occurredAt: V,
-    actionSourceTaskId: V,
+    propagatedAction: B,
     hasText: B,
   },
   in_links: { siteId: V, taskId: V, originalTaskId: V },

@@ -162,14 +162,26 @@ describe("toRow", () => {
         actorId: "synthetic-device",
         documentationState: "closed",
         text: "SYNTHETIC: spoke with resident",
+        actionSourceTaskId: "synthetic-source",
         photoKeys: ["art-1"],
         addedLater: "any new field",
       },
       "t",
     );
     const raw = JSON.parse(String(row.raw));
-    expect(raw).toMatchObject({ taskId: "t1", type: "additional_action" });
-    for (const field of ["text", "actorId", "photoKeys", "addedLater"])
+    expect(raw).toMatchObject({
+      taskId: "t1",
+      type: "additional_action",
+      hasText: true,
+      propagatedAction: true,
+    });
+    for (const field of [
+      "text",
+      "actionSourceTaskId",
+      "actorId",
+      "photoKeys",
+      "addedLater",
+    ])
       expect(raw).not.toHaveProperty(field);
   });
 

@@ -71,13 +71,20 @@ function missingData(entry) {
   return reasons.join("\n") || copy("none");
 }
 
+// The English PDF has no Chinese font. Keep a stable identifier for such sites.
+const chineseText =
+  /[\p{Script=Han}\p{Script=Bopomofo}\u3000-\u303f\uff01-\uff60]/u;
+/** @param {Site} entry */
+const sitePrintName = ({ site }) =>
+  site.name && !chineseText.test(site.name) ? site.name : site.siteId;
+
 /** @param {Site} entry */
 function summaryRow(entry) {
   const { activity, response } = entry.totals;
   const timed = issuesWithDuePeriods(activity.issuesCreated, response.notTimed);
   const severity = entry.maxSeverity;
   return [
-    entry.site.name ?? entry.site.siteId,
+    sitePrintName(entry),
     [entry.checksPerDay, entry.checksOwedPerDay]
       .map((n) => (n == null ? copy("unavailable") : number.format(n)))
       .join(" / "),
@@ -104,13 +111,7 @@ export async function reportPdf(report, { jobId, generatedAt }) {
   doc.setLanguage("en-US");
   doc.setCreationDate(new Date(generatedAt));
   doc.setModificationDate(new Date(generatedAt));
-  const fonts = await embedFonts(
-    doc,
-    report.sites.flatMap(({ site, severeIssues }) => [
-      site.name ?? site.siteId,
-      ...severeIssues.map((issue) => issue.category ?? ""),
-    ]),
-  );
+  const fonts = await embedFonts(doc);
   const id = jobId.slice(0, 8).toUpperCase();
   const { meta } = report;
   const { interval } = meta;
@@ -280,7 +281,7 @@ export async function reportPdf(report, { jobId, generatedAt }) {
 
   if (sites.length) newPage(copy("report.pdf.details"));
   for (const entry of sites) {
-    const siteName = entry.site.name ?? entry.site.siteId;
+    const siteName = sitePrintName(entry);
     const { activity, response } = entry.totals;
     const concerns = entry.concerns.map((reason) => copy(`concern.${reason}`));
     const { comparison } = entry;
@@ -357,7 +358,11 @@ export async function reportPdf(report, { jobId, generatedAt }) {
           : "unknown";
         const row = tableRow(
           [
-            issue.category || copy("issue.categoryUnknown"),
+            issue.category
+              ? chineseText.test(issue.category)
+                ? copy("unavailable")
+                : issue.category
+              : copy("issue.categoryUnknown"),
             instant(issue.createdAt),
             copy(`response.${status}`),
           ],

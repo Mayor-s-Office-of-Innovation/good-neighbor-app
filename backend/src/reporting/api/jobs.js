@@ -21,6 +21,8 @@ export const JOB_LIMITS = Object.freeze({
   downloadSeconds: 300,
 });
 
+/** @typedef {Pick<import("../periods.js").Interval, "startDay" | "endDay" | "observedTo" | "incomplete">} ReportPeriod */
+
 /** @typedef {"queued" | "running" | "succeeded" | "failed" | "cancelled"} JobState */
 
 /**
@@ -41,6 +43,7 @@ export const JOB_LIMITS = Object.freeze({
  * @property {{ filename: string, contentType: string, rows: number, bytes: number } | null} result
  * @property {Record<string, any> | null} dataQuality
  * @property {{siteId: string, name: string}[]} [reportSites]
+ * @property {ReportPeriod} [reportPeriod]
  */
 
 /** @typedef {{ record: JobRecord, version: string }} VersionedJob */
@@ -58,7 +61,7 @@ export const JOB_LIMITS = Object.freeze({
  */
 
 /**
- * @typedef {{ body: string | Buffer, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[] }} JobOutput
+ * @typedef {{ body: string | Buffer, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[], reportPeriod?: ReportPeriod }} JobOutput
  */
 
 /** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string | Buffer> }} */
@@ -350,8 +353,9 @@ export function createJobs({
       const records = (await store.list(ownerKey, time - JOB_LIMITS.ttlMs))
         .filter(
           (record) =>
-            record.state === "succeeded" &&
+            record?.state === "succeeded" &&
             record.result &&
+            typeof record.updatedAt === "string" &&
             Date.parse(record.expiresAt) > time,
         )
         .sort(
@@ -360,31 +364,48 @@ export function createJobs({
             a.jobId.localeCompare(b.jobId),
         );
       const fallback = records.some(
-        (record) => !record.reportSites && record.params.siteIds !== undefined,
+        (record) => !record.reportSites && record.params?.siteIds !== undefined,
       )
         ? await snapshots.current().catch(() => null)
         : null;
       return records.map((record) => {
-        const { startDay, endDay } = parsePeriodParams(
-          record.params,
-          record.updatedAt,
-        );
-        const ids = record.params.siteIds;
+        /** @type {{ startDay: string, endDay: string, observedTo?: string, incomplete?: boolean } | null} */
+        let period = record.reportPeriod ?? null;
+        let sites = record.reportSites ?? null;
+        const params = record.params;
+        // Legacy jobs have their requested dates only. The finish time cannot
+        // reconstruct the data cutoff, so expose it only for new jobs.
+        if (!period && params && (params.period || params.month)) {
+          try {
+            const { startDay, endDay } = parsePeriodParams(
+              params,
+              record.updatedAt,
+            );
+            period = { startDay, endDay };
+          } catch (err) {
+            if (!isRequestError(err)) throw err;
+          }
+        }
+        if (!sites && params?.siteIds !== undefined) {
+          try {
+            sites = parseIdList(params.siteIds, LIMITS.maxReportSites).map(
+              (siteId) => ({
+                siteId,
+                name: fallback?.sitesById.get(siteId)?.name ?? siteId,
+              }),
+            );
+          } catch (err) {
+            if (!isRequestError(err)) throw err;
+          }
+        }
         return {
           ...(record.kind === "export" && {
-            exportDataset: record.params.dataset,
+            exportDataset: params?.dataset ?? "unknown",
           }),
-          period: { startDay, endDay },
+          period,
           jobId: record.jobId,
           generatedAt: record.updatedAt,
-          sites:
-            record.reportSites ??
-            (ids === undefined
-              ? null
-              : parseIdList(ids, LIMITS.maxReportSites).map((siteId) => ({
-                  siteId,
-                  name: fallback?.sitesById.get(siteId)?.name ?? siteId,
-                }))),
+          sites,
         };
       });
     },
@@ -465,6 +486,7 @@ export function createJobs({
                 updatedAt: iso(),
                 dataQuality: out.dataQuality ?? null,
                 ...(out.reportSites && { reportSites: out.reportSites }),
+                ...(out.reportPeriod && { reportPeriod: out.reportPeriod }),
                 result: {
                   filename: out.filename,
                   contentType: out.contentType,

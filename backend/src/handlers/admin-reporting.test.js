@@ -730,7 +730,12 @@ describe("export and report jobs", () => {
     expect(result.reports).toEqual([
       {
         jobId: own.jobId,
-        period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+        period: {
+          startDay: "2026-10-01",
+          endDay: "2026-11-01",
+          observedTo: "2026-11-01T07:00:00.000Z",
+          incomplete: false,
+        },
         generatedAt: new Date(NOW).toISOString(),
         sites: [{ siteId: "s1", name: "Synthetic Site 1" }],
       },
@@ -754,7 +759,12 @@ describe("export and report jobs", () => {
       {
         jobId,
         exportDataset: "issues",
-        period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+        period: {
+          startDay: "2026-10-01",
+          endDay: "2026-11-01",
+          observedTo: "2026-11-01T07:00:00.000Z",
+          incomplete: false,
+        },
         generatedAt: new Date(NOW).toISOString(),
         sites: null,
       },
@@ -765,6 +775,55 @@ describe("export and report jobs", () => {
     expect(
       json(await h.listReports(event({ sub: "another-manager" }))).reports,
     ).toEqual([]);
+  });
+
+  it("keeps the stored coverage and lists files with invalid legacy metadata", async () => {
+    const { h, started, jobStore } = setup();
+    const create = (/** @type {string} */ id) =>
+      h.postReport(
+        event({
+          headers: { "idempotency-key": id },
+          body: { siteIds: ["s1"], period: "month", month: "2026-11" },
+        }),
+      );
+    const valid = json(await create("stored-period")).job;
+    await h.runJob(started[0]);
+    const legacy = json(await create("legacy-period")).job;
+    await h.runJob(started[1]);
+    const { ownerKey } = started[1];
+    const record = await jobStore.get(ownerKey, legacy.jobId);
+    await jobStore.put(ownerKey, legacy.jobId, {
+      ...record,
+      reportPeriod: undefined,
+      reportSites: undefined,
+      params: { period: "bad", siteIds: [123] },
+      result: {
+        ...record.result,
+        filename: "legacy.json",
+        contentType: "application/json",
+      },
+    });
+
+    const rows = json(await h.listReports(event())).reports;
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.find((/** @type {any} */ row) => row.jobId === valid.jobId).period,
+    ).toEqual({
+      startDay: "2026-11-01",
+      endDay: "2026-12-01",
+      observedTo: "2026-11-04T19:00:00.000Z",
+      incomplete: true,
+    });
+    expect(
+      rows.find((/** @type {any} */ row) => row.jobId === legacy.jobId),
+    ).toMatchObject({
+      period: null,
+      sites: null,
+    });
+    expect(
+      json(await h.getJob(event({ path: { jobId: legacy.jobId } }))).job
+        .downloadUrl,
+    ).toContain("legacy.json");
   });
 
   it("builds a report for a quarter, as the dialog asked", async () => {

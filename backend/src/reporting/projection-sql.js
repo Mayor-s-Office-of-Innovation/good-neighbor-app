@@ -121,7 +121,7 @@ LEFT JOIN issue_roots r ON r.siteId = t.siteId AND r.startId = t.primaryId;
 CREATE OR REPLACE TEMP TABLE issue_events AS
 SELECT m.siteId, m.rootId, m.taskId, u.type,
   CASE
-    WHEN coalesce(u.actionSourceTaskId, '') <> '' THEN NULL
+    WHEN u.propagatedAction THEN NULL
     WHEN u.type = '311_ticket_filed' THEN 'file311'
     WHEN u.type IN ('custom_action_taken', 'action_taken') OR (u.type = 'task_completed' AND u.hasText) THEN 'otherAction'
     WHEN u.type IN ('task_completed', 'escalation_action_taken') THEN

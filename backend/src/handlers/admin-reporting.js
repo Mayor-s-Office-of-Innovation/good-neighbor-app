@@ -169,6 +169,12 @@ async function renderJob(kind, params, snap, now, maxExportRows, job) {
   // endDay is exclusive; a name ending on it would claim one day too many.
   const span = (/** @type {{ startDay: string, endDay: string }} */ i) =>
     `${i.startDay}-to-${addDays(i.endDay, -1)}`;
+  const periodMetadata = (
+    /** @type {import("../reporting/periods.js").Interval} */ interval,
+  ) => {
+    const { startDay, endDay, observedTo, incomplete } = interval;
+    return { startDay, endDay, observedTo, incomplete };
+  };
   if (kind === "export") {
     const req = exportRequest(snap, params);
     const { columns, rows } = await exportRows(snap, req);
@@ -179,6 +185,7 @@ async function renderJob(kind, params, snap, now, maxExportRows, job) {
       contentType: "text/csv; charset=utf-8",
       filename: `insights-${req.dataset}-${span(req.interval)}-${stamp}.csv`,
       rows: rows.length,
+      reportPeriod: periodMetadata(req.interval),
     };
   }
   const req = reportRequest(snap, params);
@@ -192,6 +199,7 @@ async function renderJob(kind, params, snap, now, maxExportRows, job) {
       0,
     ),
     dataQuality: dataset.meta.dataQuality,
+    reportPeriod: periodMetadata(req.interval),
     reportSites: dataset.sites.map(({ site }) => ({
       siteId: site.siteId,
       name: site.name ?? site.siteId,

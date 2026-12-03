@@ -508,6 +508,7 @@ export function dailyTrendRows(ids, interval) {
     ), check_days AS (
       SELECT c.day, count(*) AS checks
       FROM checks c WHERE ${siteScope("c", ids)} AND ${within("c", "day", "start", "end")}
+        AND c.source = 'perimeter' AND c.state = 'completed'
       GROUP BY c.day
     ), issue_days AS (
       SELECT i.createdDay AS day, count(*) AS issues,

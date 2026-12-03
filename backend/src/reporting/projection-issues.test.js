@@ -51,6 +51,77 @@ async function facts(rows, evaluatedAt) {
 }
 
 describe("issues in the projection", () => {
+  it("classifies recorded first-tier actions and ignores propagated actions and updates", async () => {
+    const occurredAt = "2026-10-01T18:00:00.000Z";
+    const actions = [
+      {
+        phoneNumber: "911",
+        type: "escalation_action_taken",
+        expected: "call911",
+      },
+      {
+        phoneNumber: "+1 (415) 554-9400",
+        type: "escalation_action_taken",
+        expected: "callSfacc",
+      },
+      {
+        phoneNumber: "415-553-0123",
+        type: "escalation_action_taken",
+        expected: "callSfpd",
+      },
+      {
+        phoneNumber: "(415) 555-0100",
+        type: "escalation_action_taken",
+        expected: "otherCall",
+      },
+      { type: "311_ticket_filed", expected: "file311" },
+      { type: "task_completed", expected: "onsite" },
+      {
+        type: "task_completed",
+        hasText: true,
+        expected: "otherAction",
+      },
+      { type: "custom_action_taken", expected: "otherAction" },
+      {
+        type: "task_completed",
+        propagatedAction: true,
+        expected: null,
+      },
+      { type: "issue_resolved", expected: null },
+      { type: "note_photo_update", expected: null },
+    ];
+    const { issues } = await facts(
+      inputs({
+        tasks: actions.map(({ phoneNumber }, i) =>
+          task({
+            taskId: `task-${i}`,
+            conditionId: `condition-${i}`,
+            phoneNumber,
+          }),
+        ),
+        updates: actions.map(({ type, hasText, propagatedAction }, i) => ({
+          siteId: "s1",
+          taskId: `task-${i}`,
+          occurredAt,
+          type,
+          hasText,
+          propagatedAction,
+        })),
+      }),
+      EVALUATED,
+    );
+    const byId = new Map(
+      issues.map((issue) => [issue.issueId, issue.firstTierActions]),
+    );
+    expect(byId.size).toBe(actions.length);
+    for (const [i, { expected }] of actions.entries()) {
+      const firstTier = byId.get(`task-${i}`);
+      expect(firstTier ? JSON.parse(firstTier) : null).toEqual(
+        expected ? [{ occurredAt, actionType: expected }] : null,
+      );
+    }
+  });
+
   it("counts one Issue per live condition, keeping the first task listed", async () => {
     const { issues, dropped } = await facts(
       inputs({

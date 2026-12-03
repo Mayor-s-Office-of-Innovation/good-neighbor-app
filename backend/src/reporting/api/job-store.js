@@ -101,9 +101,12 @@ export function s3JobStore({
           .filter(Boolean);
         for (let start = 0; start < ids.length; start += 8) {
           const batch = await Promise.all(
-            ids
-              .slice(start, start + 8)
-              .map((/** @type {string} */ id) => read(owner, id)),
+            ids.slice(start, start + 8).map((/** @type {string} */ id) =>
+              read(owner, id).catch((err) => {
+                if (err instanceof SyntaxError) return null;
+                throw err;
+              }),
+            ),
           );
           for (const found of batch) if (found) records.push(found.record);
         }

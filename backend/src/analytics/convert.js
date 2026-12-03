@@ -269,9 +269,14 @@ const TASK_UPDATE_FIELDS = [
  * @returns {Record<string, unknown>}
  */
 function updateOnly(item) {
-  return Object.fromEntries(
-    Object.entries(item).filter(([k]) => TASK_UPDATE_FIELDS.includes(k)),
-  );
+  return {
+    ...Object.fromEntries(
+      Object.entries(item).filter(([k]) => TASK_UPDATE_FIELDS.includes(k)),
+    ),
+    ...(typeof item.text === "string" && item.text.trim() && { hasText: true }),
+    ...(typeof item.actionSourceTaskId === "string" &&
+      item.actionSourceTaskId.trim() && { propagatedAction: true }),
+  };
 }
 
 // The program contact's name, email and phone stay out; the lake keeps rows forever.

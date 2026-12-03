@@ -15,10 +15,8 @@ const FONT_SUBSETS = [
   "cyrillic-ext",
 ];
 
-const cjkCharacter = /[\p{Script=Han}\u3000-\u303f\uff01-\uff60]/u;
-
-/** @param {PDFDocument} document @param {string[]} [documentText] */
-export async function embedFonts(document, documentText = []) {
+/** @param {PDFDocument} document */
+export async function embedFonts(document) {
   document.registerFontkit(fontkit);
   /** @type {Record<string, {regular: import("pdf-lib").PDFFont, bold: import("pdf-lib").PDFFont}>} */
   const fonts = {};
@@ -35,18 +33,6 @@ export async function embedFonts(document, documentText = []) {
       fonts[subset] = { regular, bold };
     }),
   );
-  if (documentText.some((value) => cjkCharacter.test(value))) {
-    const [regular, bold] = await Promise.all(
-      ["400Regular", "700Bold"].map(async (weight) => {
-        const path = require.resolve(
-          `@expo-google-fonts/noto-sans-tc/${weight}/NotoSansTC_${weight}.ttf`,
-        );
-        // Subsetting these font files drops some composite outlines in PDF viewers.
-        return document.embedFont(await readFile(path));
-      }),
-    );
-    fonts.traditionalChinese = { regular, bold };
-  }
   return fonts;
 }
 
@@ -61,22 +47,19 @@ export async function embedFonts(document, documentText = []) {
  */
 export function drawUnicodeText(page, value, x, y, size, fonts, bold) {
   let cursor = x;
-  for (const run of fontRuns(value, Boolean(fonts.traditionalChinese))) {
+  for (const run of fontRuns(value)) {
     const font = fonts[run.subset][bold ? "bold" : "regular"];
     page.drawText(run.text, { x: cursor, y, size, font });
     cursor += font.widthOfTextAtSize(run.text, size);
   }
 }
 
-/** @param {string} value @param {boolean} hasCjkFallback */
-function fontRuns(value, hasCjkFallback) {
+/** @param {string} value */
+function fontRuns(value) {
   /** @type {{subset: string, text: string}[]} */
   const runs = [];
   for (const character of value.normalize("NFC")) {
-    const subset =
-      hasCjkFallback && cjkCharacter.test(character)
-        ? "traditionalChinese"
-        : fontSubset(character.codePointAt(0) ?? 0);
+    const subset = fontSubset(character.codePointAt(0) ?? 0);
     const previous = runs.at(-1);
     if (previous?.subset === subset) previous.text += character;
     else runs.push({ subset, text: character });
@@ -113,7 +96,7 @@ function fontSubset(codePoint) {
 
 /** @param {string} value @param {number} size @param {Awaited<ReturnType<typeof embedFonts>>} fonts @param {boolean} bold */
 export function unicodeTextWidth(value, size, fonts, bold) {
-  return fontRuns(value, Boolean(fonts.traditionalChinese)).reduce(
+  return fontRuns(value).reduce(
     (width, run) =>
       width +
       fonts[run.subset][bold ? "bold" : "regular"].widthOfTextAtSize(
