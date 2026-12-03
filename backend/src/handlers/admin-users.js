@@ -21,7 +21,11 @@ import {
   PutCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { getConfig, getDynamoTableName } from "../config.js";
+import {
+  getConfig,
+  getDynamoTableName,
+  isPolicyEditorEnabled,
+} from "../config.js";
 import { ddb } from "../db.js";
 import { jsonResponse } from "../http.js";
 import { LocalCognitoAdminClient } from "../integrations/local-cognito-admin.js";
@@ -54,7 +58,13 @@ export const getAdminSession = (event) =>
     await verifyAuthenticatedAdminContact(configuredPool(), principal);
     return jsonResponse(200, {
       role: principal.role,
-      capabilities: principal.capabilities,
+      capabilities: {
+        ...principal.capabilities,
+        ...(principal.role === ADMIN_GROUPS.supervisor &&
+        isPolicyEditorEnabled()
+          ? { managePolicies: true }
+          : {}),
+      },
     });
   });
 

@@ -8,7 +8,8 @@ function activeNavSection(routeName) {
   if (routeName === "provider-managers" || routeName === "provider-manager")
     return "provider-managers";
   if (routeName === "site-import") return "sites/import";
-  if (routeName === "system-status") return "system-status";
+  if (routeName === "system-status" || routeName === "policies")
+    return routeName;
   if (routeName.startsWith("administrator")) return "administrators";
   if (/^insights-(raw|(issue|check)s?)$/.test(routeName))
     return "insights/raw/issues";
@@ -31,8 +32,12 @@ export function shellNav(state, routeName, overviewSearch) {
   const reportingPeriod = carriedQuery(overviewSearch ?? "");
   const item = (kind, label, icon, href = `/${kind}`) =>
     `<a class="admin-nav__link" href="${escapeHtml(href)}" data-route ${kind === active ? `aria-current="${current}"` : ""}><wa-icon name="${icon}" aria-hidden="true"></wa-icon><span>${escapeHtml(label)}</span></a>`;
-  const { manageAdminUsers, createEntities, manageProviderManagers } =
-    state.capabilities;
+  const {
+    manageAdminUsers,
+    createEntities,
+    managePolicies,
+    manageProviderManagers,
+  } = state.capabilities;
   const profile = state.profile;
   const name = profile
     ? [profile.firstName, profile.lastName].filter(Boolean).join(" ") ||
@@ -65,11 +70,12 @@ export function shellNav(state, routeName, overviewSearch) {
           : ""
       }
       ${
-        manageAdminUsers || createEntities
+        manageAdminUsers || createEntities || managePolicies
           ? `<div class="admin-nav__group" role="group" aria-labelledby="admin-nav-system">
         <span class="admin-nav__label" id="admin-nav-system">${escapeHtml(t("admin.nav.system"))}</span>
         ${manageAdminUsers ? item("administrators", t("admin.nav.users"), "people-group") : ""}
         ${createEntities ? item("sites/import", t("admin.nav.import"), "file-import") : ""}
+        ${managePolicies ? item("policies", t("admin.policy.title"), "pen-to-square") : ""}
         ${manageAdminUsers ? item("system-status", t("admin.status.menu"), "heart-pulse") : ""}
       </div>`
           : ""

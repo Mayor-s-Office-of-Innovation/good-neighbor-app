@@ -102,6 +102,11 @@ async function parseAdminResponse(path, init) {
     /** @type {any} */ (err).retryAfterMs = parseRetryAfter(
       res.headers?.get?.("retry-after"),
     );
+    // Some routes (analytics) explain the failure; surface it for the UI.
+    if (typeof body?.message === "string") {
+      /** @type {any} */ (err).detail = body.message;
+    }
+    if (body?.report) /** @type {any} */ (err).report = body.report;
     throw err;
   }
   return body;
@@ -113,6 +118,47 @@ export const adminApi = {
     adminFetch("/admin/v1/system-controls", {
       method: "PUT",
       body: JSON.stringify(body),
+    }),
+  getPolicyDraft: () =>
+    adminFetch("/admin/v1/policy/draft", { cache: "no-store" }),
+  savePolicyDraft: (document, revision) =>
+    adminFetch("/admin/v1/policy/draft", {
+      method: "PUT",
+      body: JSON.stringify({ document, revision }),
+    }),
+  validatePolicy: (document, translations = false) =>
+    adminFetch("/admin/v1/policy/validate", {
+      method: "POST",
+      body: JSON.stringify({ document, translations }),
+    }),
+  suggestPolicyTranslations: (locale, texts) =>
+    adminFetch("/admin/v1/policy/translations", {
+      method: "POST",
+      body: JSON.stringify({ locale, texts }),
+    }),
+  previewPolicy: (document, scenario) =>
+    adminFetch("/admin/v1/policy/preview", {
+      method: "POST",
+      body: JSON.stringify({ document, scenario }),
+    }),
+  importPolicy: (categoriesCsv, rulesCsv) =>
+    adminFetch("/admin/v1/policy/import", {
+      method: "POST",
+      body: JSON.stringify({ categoriesCsv, rulesCsv }),
+    }),
+  createPolicyRelease: (revision, reason) =>
+    adminFetch("/admin/v1/policy/releases", {
+      method: "POST",
+      body: JSON.stringify({ revision, reason }),
+    }),
+  listPolicyReleases: (cursor = "") =>
+    adminFetch(
+      `/admin/v1/policy/releases${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+      { cache: "no-store" },
+    ),
+  getPolicyRelease: (id) =>
+    adminFetch(`/admin/v1/policy/releases/${encodeURIComponent(id)}`, {
+      cache: "no-store",
     }),
   getSystemStatus: () => adminFetch("/admin/v1/system-status"),
   getStatusEntries: (site, kind, cursor) =>

@@ -37,6 +37,7 @@ const ROUTE_PAGES = {
   administrators: "admin-users-page",
   "administrator-new": "admin-users-page",
   profile: "admin-users-page",
+  policies: "policy-editor",
   "site-import": "admin-site-import-page",
   "site-new": "admin-new-site-page",
   site: "admin-site-page",
@@ -60,6 +61,7 @@ const ROUTE_PAGES = {
 
 // These page elements are thrown away on leaving, so a later visit can't flash the last record.
 const DROPPED_ON_LEAVE = new Set([
+  "policy-editor",
   "admin-program-page",
   "admin-provider-page",
   "admin-site-manager-page",
@@ -467,6 +469,16 @@ export class AdminApp extends HTMLElement {
           this.querySelector("#status-title")
         )?.focus();
       return;
+    }
+    if (route.name === "policies") {
+      if (!this.session.capabilities.managePolicies)
+        return navigate("/sites", { replace: true });
+      await import("./policy-editor.js");
+      if (
+        location.pathname + location.search !== path ||
+        !this.session.capabilities.managePolicies
+      )
+        return;
     }
     if (!tag) return;
     const page = (this.pages[tag] ||= this.createPage(tag));

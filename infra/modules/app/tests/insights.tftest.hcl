@@ -438,15 +438,20 @@ run "insights_waf" {
             }
           ]
           ]) == jsonencode([
-          for route in ["/v1/assessments:evaluate", "/admin/v1/site-imports/preview", "/admin/v1/reports/insights", "/admin/v1/reporting/trends"] : [
-            { search = route, position = "EXACTLY", field = "path", transforms = ["0:NONE"] },
-            { search = "POST", position = "EXACTLY", field = "method", transforms = ["0:NONE"] },
+          for route in [
+            { path = "/v1/assessments:evaluate", method = "POST" },
+            { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/reports/insights", method = "POST" },
+            { path = "/admin/v1/reporting/trends", method = "POST" },
+            ] : [
+            { search = route.path, position = "EXACTLY", field = "path", transforms = ["0:NONE"] },
+            { search = route.method, position = "EXACTLY", field = "method", transforms = ["0:NONE"] },
           ]
         ]), false)
       )
       if rule.name == "BodySizeRestrictionsOutsideAssessmentEvaluation"
     ])
-    error_message = "The 8 KiB body rule must exempt exactly the evaluate, site-import preview, Insights report and trends POSTs, by exact, untransformed path and method, or a report of about 200 Sites is blocked or another route skips the check."
+    error_message = "With policy authoring disabled, the 8 KiB body rule must exempt only the expected assessment, site import, and reporting method/path pairs."
   }
 
   assert {
@@ -488,5 +493,53 @@ run "insights_waf" {
       if rule.name == "QueryStringSizeRestrictionsOutsideInsightsReads"
     ])
     error_message = "The Insights GET read routes must be exempt from the 2 KB query-string rule by raw path with no % or .., or a filter of 100 Sites is blocked or another route skips the check."
+  }
+}
+
+run "policy_editor_waf_enabled" {
+  command = plan
+
+  variables {
+    enable_policy_editor = true
+  }
+
+  plan_options {
+    target = [aws_wafv2_web_acl.web]
+  }
+
+  assert {
+    condition = anytrue([
+      for rule in aws_wafv2_web_acl.web.rule : (
+        length(rule.action[0].block) == 1
+        && rule.statement[0].and_statement[0].statement[0].label_match_statement[0].key == "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"
+        && try(jsonencode([
+          for s in slice(rule.statement[0].and_statement[0].statement, 1, length(rule.statement[0].and_statement[0].statement)) : [
+            for m in s.not_statement[0].statement[0].and_statement[0].statement : {
+              search     = m.byte_match_statement[0].search_string
+              position   = m.byte_match_statement[0].positional_constraint
+              field      = length(m.byte_match_statement[0].field_to_match[0].uri_path) == 1 ? "path" : length(m.byte_match_statement[0].field_to_match[0].method) == 1 ? "method" : "other"
+              transforms = sort([for t in m.byte_match_statement[0].text_transformation : "${t.priority}:${t.type}"])
+            }
+          ]
+          ]) == jsonencode([
+          for route in [
+            { path = "/v1/assessments:evaluate", method = "POST" },
+            { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/reports/insights", method = "POST" },
+            { path = "/admin/v1/reporting/trends", method = "POST" },
+            { path = "/admin/v1/policy/draft", method = "PUT" },
+            { path = "/admin/v1/policy/validate", method = "POST" },
+            { path = "/admin/v1/policy/preview", method = "POST" },
+            { path = "/admin/v1/policy/import", method = "POST" },
+            { path = "/admin/v1/policy/translations", method = "POST" },
+            ] : [
+            { search = route.path, position = "EXACTLY", field = "path", transforms = ["0:NONE"] },
+            { search = route.method, position = "EXACTLY", field = "method", transforms = ["0:NONE"] },
+          ]
+        ]), false)
+      )
+      if rule.name == "BodySizeRestrictionsOutsideAssessmentEvaluation"
+    ])
+    error_message = "Enabling policy authoring must add exactly the five policy method/path pairs to the body-size exceptions."
   }
 }

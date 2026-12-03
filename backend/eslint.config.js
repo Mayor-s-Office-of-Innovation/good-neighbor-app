@@ -20,6 +20,7 @@ export default [
         setTimeout: "readonly",
         clearTimeout: "readonly",
         AbortController: "readonly",
+        structuredClone: "readonly",
       },
     },
     settings: {

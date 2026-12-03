@@ -319,6 +319,30 @@ describe("My profile", () => {
 });
 
 describe("Compliance administrator lifecycle", () => {
+  it.each([
+    { role: "compliance-supervisor", flag: undefined, expected: undefined },
+    { role: "compliance-supervisor", flag: "true", expected: true },
+    { role: "compliance-manager", flag: "true", expected: undefined },
+  ])(
+    "advertises policy authoring to $role only when enabled ($flag)",
+    async ({ role, flag, expected }) => {
+      const original = process.env.POLICY_EDITOR_ENABLED;
+      vi.stubEnv("POLICY_EDITOR_ENABLED", flag);
+      try {
+        cognitoSend.mockResolvedValue(user("caller@example.org", "caller-sub"));
+        const request = event();
+        request.requestContext.authorizer.jwt.claims["cognito:groups"] = role;
+        const response = await call(getAdminSession, request);
+        expect(response.statusCode).toBe(200);
+        expect(
+          JSON.parse(String(response.body)).capabilities.managePolicies,
+        ).toBe(expected);
+      } finally {
+        vi.stubEnv("POLICY_EDITOR_ENABLED", original);
+      }
+    },
+  );
+
   it("records email verification after an invited administrator authenticates", async () => {
     cognitoSend
       .mockResolvedValueOnce(

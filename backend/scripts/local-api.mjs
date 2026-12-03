@@ -1,4 +1,15 @@
 import {
+  getPolicyDraft,
+  savePolicyDraft,
+  validatePolicyDraft,
+  suggestPolicyTranslations,
+  previewPolicyScenario,
+  importPolicyDraft,
+  createPolicyRelease,
+  listPolicyReleases,
+  getPolicyRelease,
+} from "../src/handlers/admin-policies.js";
+import {
   getSystemControls,
   putSystemControls,
 } from "../src/handlers/system-controls.js";
@@ -465,6 +476,15 @@ const routes = [
   ),
   route("GET", "/admin/v1/profile", getMyProfile),
   route("PUT", "/admin/v1/profile", updateMyProfile),
+  route("GET", "/admin/v1/policy/draft", getPolicyDraft),
+  route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
+  route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
+  route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
+  route("POST", "/admin/v1/policy/preview", previewPolicyScenario),
+  route("POST", "/admin/v1/policy/import", importPolicyDraft),
+  route("POST", "/admin/v1/policy/releases", createPolicyRelease),
+  route("GET", "/admin/v1/policy/releases", listPolicyReleases),
+  route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
   route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),

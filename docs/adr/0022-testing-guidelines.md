@@ -14,7 +14,7 @@ We added this ADR as part of #722 to split up `admin-frontend/src/main.js`, and 
 
 ## Decision
 
-- **Encourage increasing coverage on code that changes, but no hard gates** Coverage is a blunt instrument that's not a great proxy for test quality, but still, having some coverage target gives AI agents a goal to go after. 
+- **Encourage increasing coverage on code that changes, but no hard gates** Coverage is a blunt instrument that's not a great proxy for test quality, but still, having some coverage target gives AI agents a goal to go after.
   - Aim for 80% unit test coverage on all changed lines and branches in every PR
   - Every new workflow should be covered by a Playwright E2E test
   - There are no hard gates based on these targets.  Humans decide if each PR is good enough or not.
@@ -25,7 +25,7 @@ We added this ADR as part of #722 to split up `admin-frontend/src/main.js`, and 
 - **Tests SHOULD follow good habits for high quality tests (and avoid bad habits)**
   - Tests SHOULD check specific outcome a user or caller sees, not text in source code
   - Tests SHOULD break when the code it covers has a bug
-  - Tests SHOULD find elements by role, id or data attribute and read copy through `t()` 
+  - Tests SHOULD find elements by role, id or data attribute and read copy through `t()`
   - Tests SHOULD NOT look for elements by text that may be localized
   - Tests SHOULD be deterministic. Waits on conditions, uses a fake clock, uses deterministic synthetic data.
 - **Tests SHOULD test behavior at the lowest layer that can catch the bug**
