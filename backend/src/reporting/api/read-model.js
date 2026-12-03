@@ -1,3 +1,4 @@
+import { issuesWithDuePeriods } from "../../../../frontend/src/domain/reporting-metrics.js";
 // Counts come as the projection built them, so screens, CSVs and reports can't disagree.
 
 import {
@@ -398,7 +399,7 @@ function siteDims(site) {
   };
 }
 
-// One builder for Overview and its CSV, so the two always agree.
+// One builder for Overview and its report, so the two always agree.
 /**
  * @param {Query} q
  * @param {Snapshot} snap
@@ -703,7 +704,7 @@ export const SITE_ROW_FILTERS = {
 };
 
 /**
- * Overview and its CSV keep the same Sites, with totals over only those.
+ * Overview and its report keep the same Sites, with totals over only those.
  * @param {Query} q
  * @param {Snapshot} snap
  * @param {Interval} interval
@@ -736,7 +737,10 @@ const SITE_SORT_VALUE = {
   /** @param {any} r */ name: (r) => r.name ?? r.siteId,
   // Each column sorts by the number it shows, so none ranks by a hidden total.
   /** @param {any} r */ overdueLate: (r) => {
-    const timed = r.activity.issuesCreated - (r.response.notTimed ?? 0);
+    const timed = issuesWithDuePeriods(
+      r.activity.issuesCreated,
+      r.response.notTimed,
+    );
     return timed > 0 ? r.response.overdue / timed : null;
   },
   /** @param {any} r */ maxSeverity: (r) => r.maxSeverity,
@@ -1519,10 +1523,11 @@ export function reportDataset(snap, { siteIds: asked, interval, now }) {
     return {
       meta: meta(snap, interval, now),
       sites: sites.map((site) => {
+        const siteFacts = /** @type {SiteFacts} */ (facts.get(site.siteId));
         const detail = siteSummary(
           snap,
           site,
-          /** @type {SiteFacts} */ (facts.get(site.siteId)),
+          siteFacts,
           comparisonFrom(snap, cmp, bySite?.get(site.siteId) ?? null),
           { interval, now },
         );
@@ -1535,6 +1540,8 @@ export function reportDataset(snap, { siteIds: asked, interval, now }) {
             detail.publicContact.state === "missing",
           siteContact: detail.siteContact,
           totals: detail.totals,
+          maxSeverity: siteFacts.maxSeverity,
+          hasTerms: site.hasTerms,
           checksPerDay: detail.checksPerDay,
           checksOwedPerDay: detail.checksOwedPerDay,
           checksPerOwedDay: detail.checksPerOwedDay,

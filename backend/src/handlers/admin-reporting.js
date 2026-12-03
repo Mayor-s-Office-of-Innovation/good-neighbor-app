@@ -9,7 +9,7 @@ import { addDays } from "../lib/pacific-dates.js";
 import { adminPrincipal } from "../lib/admin-auth.js";
 import { logServerError } from "../lib/log-server-error.js";
 import { toCsv } from "../reporting/api/csv.js";
-import { reportCsv } from "../reporting/api/report-csv.js";
+import { reportPdf } from "../reporting/api/report-pdf.js";
 import {
   inProcessStarter,
   s3JobStore,
@@ -161,9 +161,10 @@ function reportRequest(snap, params) {
  * @param {Snapshot} snap
  * @param {number} now
  * @param {number} maxExportRows
+ * @param {{ jobId: string }} job
  * @returns {Promise<import("../reporting/api/jobs.js").JobOutput>}
  */
-async function renderJob(kind, params, snap, now, maxExportRows) {
+async function renderJob(kind, params, snap, now, maxExportRows, job) {
   const stamp = snap.snapshotId.replace(/[^A-Za-z0-9-]/g, "-");
   // endDay is exclusive; a name ending on it would claim one day too many.
   const span = (/** @type {{ startDay: string, endDay: string }} */ i) =>
@@ -183,9 +184,13 @@ async function renderJob(kind, params, snap, now, maxExportRows) {
   const req = reportRequest(snap, params);
   const dataset = await reportDataset(snap, { ...req, now });
   return {
-    ...reportCsv(dataset),
-    contentType: "text/csv; charset=utf-8",
-    filename: `insights-report-${span(req.interval)}-${stamp}.csv`,
+    body: await reportPdf(dataset, { jobId: job.jobId, generatedAt: now }),
+    contentType: "application/pdf",
+    filename: `insights-report-${span(req.interval)}-${stamp}-${job.jobId.slice(0, 8)}.pdf`,
+    rows: dataset.sites.reduce(
+      (total, site) => total + 1 + site.severeIssues.length,
+      0,
+    ),
     dataQuality: dataset.meta.dataQuality,
     reportSites: dataset.sites.map(({ site }) => ({
       siteId: site.siteId,
@@ -217,8 +222,8 @@ export function createReportingHandlers({
       snapshots,
       starter,
       now,
-      render: async (kind, params, snap) =>
-        renderJob(kind, params, snap, now(), maxExportRows),
+      render: async (kind, params, snap, job) =>
+        renderJob(kind, params, snap, now(), maxExportRows, job),
       onError: (err, ref) =>
         logServerError("admin-reporting", /** @type {Error} */ (err), {
           extra: { jobId: ref.jobId },

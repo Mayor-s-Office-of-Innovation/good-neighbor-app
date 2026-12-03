@@ -69,6 +69,28 @@
   color: var(--muted);
 }
 
+.insights__period-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.insights__period-warning {
+  color: var(--insights-warn);
+  padding: 4px;
+}
+
+.insights__period-alerts:not([hidden]) {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.insights__period-alerts .insights__quality {
+  margin: 0;
+}
+
 .insights__cbody,
 .insights__period,
 .insights__stepper,
@@ -187,8 +209,7 @@
   padding-block: 0;
 }
 
-.insights .insights__table--overview,
-.insights__table--overview :is(th, td) {
+.insights table:not(.insights__cal) :is(th, td) {
   background: var(--surface);
 }
 
@@ -207,12 +228,18 @@
   position-try-fallbacks: flip-block, flip-inline;
 }
 
-/* Equal outer columns keep the count centred as its words change. */
+/* Separate grouping from the result summary and its export action. */
+.insights__bar-start {
+  padding-block-end: 12px;
+  border-bottom: 1px solid var(--line);
+  margin-block-end: 12px;
+}
+
 .insights__resultbar {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px 12px;
+  gap: 12px;
 }
 
 .insights__report-actions {
@@ -224,40 +251,13 @@
   gap: 8px;
 }
 
-.insights__report-actions #insights-count {
-  min-height: 0;
-}
-
-.insights__bar-end {
-  justify-self: end;
-}
-
 #insights-count {
   margin: 0;
-  /* Kept while the count is blank during a load, so the bar doesn't jump. */
+  /* Reserve space while the count is blank during a load. */
   min-height: 1lh;
   color: var(--muted);
   font-size: 0.875rem;
-  text-align: center;
-}
-
-@media (max-width: 640px) {
-  .insights__resultbar {
-    grid-template-columns: 1fr;
-    justify-items: start;
-  }
-
-  .insights__bar-start:empty {
-    display: none;
-  }
-
-  #insights-count {
-    text-align: start;
-  }
-
-  .insights__bar-end {
-    justify-self: start;
-  }
+  text-align: start;
 }
 
 /* aria-disabled buttons still get hover and focus, so they can say why they're off. */
@@ -327,7 +327,8 @@
 }
 
 /* Keep wa-select's internal accessible label out of sight where the inline label stands beside it. */
-#insights-group::part(form-control-label) {
+#insights-group::part(form-control-label),
+#insights-history-type::part(form-control-label) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -494,23 +495,12 @@
   vertical-align: middle;
 }
 
-/* A tint under the pointer or keyboard focus shows the whole row opens. */
-.insights__table
-  tbody
-  tr:is([data-issue-row], [data-check-row]):is(:hover, :focus-within) {
-  background: var(--surface-subtle, #f2f3f5);
-}
-
-/* The row's name cell paints its own white, so it takes the tint too. */
-.insights__table
-  tbody
-  tr:is([data-issue-row], [data-check-row]):is(:hover, :focus-within)
-  > * {
-  background: inherit;
-}
-
 .insights__chev wa-icon {
   color: var(--muted);
+}
+
+insights-site .insights__tile {
+  background: var(--surface);
 }
 
 /* Site insights */
@@ -716,7 +706,7 @@
 }
 
 .insights__cal-0 {
-  background: var(--line);
+  background: var(--surface);
   color: var(--muted);
   font-weight: 400;
 }
@@ -840,7 +830,6 @@
 .insights__table th.insights__grouphead {
   padding-top: 16px;
   font-weight: 600;
-  background: none;
 }
 
 .insights__timeline {
@@ -1261,19 +1250,9 @@ insights-record h2 > .insights__tip-body {
   --completion-color: light-dark(#18794e, #69d7a4);
 }
 
-.insights__bar-mid {
-  text-align: center;
-}
-
 .insights__interval {
   margin: 0;
   font-size: 0.8125rem;
-}
-
-@media (max-width: 640px) {
-  .insights__bar-mid {
-    text-align: start;
-  }
 }
 
 .insights .insights__table--overview :is(th, td) {
@@ -1367,7 +1346,6 @@ insights-trends {
 
 .trends__scope-bar,
 .trends__pills,
-.trends__groups,
 .trends__editor-actions,
 .trends__list-head {
   display: flex;
@@ -1401,33 +1379,25 @@ insights-trends {
   margin-block-start: 12px;
 }
 
-.trends__editor-columns,
 .trends__charts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   gap: 16px;
 }
 
-.trends__editor-columns > div {
-  min-width: 0;
-}
-
-.trends__editor h2,
 .trends__chart h2 {
   margin: 0;
   font-size: 1.125rem;
 }
 
-.trends__groups,
 .trends__list-head,
 .trends__editor wa-input,
 .trends__editor-actions {
   margin-block-start: 12px;
 }
 
-.trends__groups button[aria-pressed="true"] {
-  color: var(--text);
-  box-shadow: inset 0 -2px currentColor;
+.trends__scope-panel {
+  margin-block-start: 12px;
 }
 
 .trends__list-head {
@@ -1555,38 +1525,24 @@ insights-trends {
   overflow-wrap: anywhere;
 }
 
-insights-overview > [hidden],
-#insights-past-reports[hidden] {
-  display: none;
-}
-
-.places-modal.insights__history-modal {
-  width: min(56rem, calc(100vw - 32px));
-  block-size: min(36rem, calc(100dvh - 32px));
-  overflow: hidden;
-}
-
-.insights__history-card {
-  block-size: 100%;
+insights-past-reports {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
-.insights__history-card > :not([data-past-list]) {
-  flex: none;
+#insights-history-type {
+  justify-self: start;
+  inline-size: 12rem;
+  max-inline-size: 100%;
 }
 
-.insights__history-card [data-past-list] {
-  flex: 1;
-  min-block-size: 0;
-  overflow: auto;
-}
-
-.insights__history-card .insights__history-wrap {
-  overflow: visible;
-}
-
-.insights__history-card > :is(p, .page-head) {
+insights-past-reports > p {
   margin: 0;
+}
+
+insights-past-reports > p:empty {
+  position: absolute;
 }
 
 .insights__table--history th,
@@ -1606,6 +1562,10 @@ insights-overview > [hidden],
 
   .insights__table--history {
     inline-size: max-content;
+  }
+
+  .insights__table--history tbody th {
+    min-inline-size: 0;
   }
 
   .insights__table--history

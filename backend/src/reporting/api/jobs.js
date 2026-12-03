@@ -52,20 +52,20 @@ export const JOB_LIMITS = Object.freeze({
  * @property {(owner: string, jobId: string) => Promise<JobRecord | null>} get
  * @property {(owner: string, jobId: string) => Promise<VersionedJob | null>} read
  * @property {(owner: string, jobId: string, record: JobRecord, version?: string) => Promise<string | null>} put the new version, or null if `version` is no longer current
- * @property {(owner: string, jobId: string, body: string, contentType: string) => Promise<void>} putResult
+ * @property {(owner: string, jobId: string, body: string | Buffer, contentType: string) => Promise<void>} putResult
  * @property {(owner: string, jobId: string) => Promise<void>} deleteResult
  * @property {(owner: string, jobId: string, filename: string, seconds: number) => Promise<string>} resultUrl
  */
 
 /**
- * @typedef {{ body: string, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[] }} JobOutput
+ * @typedef {{ body: string | Buffer, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[] }} JobOutput
  */
 
-/** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string> }} */
+/** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string | Buffer> }} */
 export function memoryJobStore() {
   /** @type {Map<string, JobRecord>} */
   const records = new Map();
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, string | Buffer>} */
   const results = new Map();
   /** @type {Map<string, string>} */
   const versions = new Map();
@@ -131,7 +131,7 @@ export function memoryJobStore() {
  * @param {{
  *   store: JobStore,
  *   snapshots: { current: () => Promise<import("./snapshot.js").Snapshot>, byPrefix: (prefix: string, snapshotId: string) => Promise<import("./snapshot.js").Snapshot> },
- *   render: (kind: JobRecord["kind"], params: Record<string, any>, snap: import("./snapshot.js").Snapshot) => Promise<JobOutput>,
+ *   render: (kind: JobRecord["kind"], params: Record<string, any>, snap: import("./snapshot.js").Snapshot, job: JobRecord) => Promise<JobOutput>,
  *   starter: (ref: { ownerKey: string, jobId: string }) => Promise<void>,
  *   now?: () => number,
  *   onError?: (err: unknown, ref: { jobId: string }) => void,
@@ -350,7 +350,6 @@ export function createJobs({
       const records = (await store.list(ownerKey, time - JOB_LIMITS.ttlMs))
         .filter(
           (record) =>
-            record.kind === "report" &&
             record.state === "succeeded" &&
             record.result &&
             Date.parse(record.expiresAt) > time,
@@ -360,7 +359,9 @@ export function createJobs({
             b.updatedAt.localeCompare(a.updatedAt) ||
             a.jobId.localeCompare(b.jobId),
         );
-      const fallback = records.some((record) => !record.reportSites)
+      const fallback = records.some(
+        (record) => !record.reportSites && record.params.siteIds !== undefined,
+      )
         ? await snapshots.current().catch(() => null)
         : null;
       return records.map((record) => {
@@ -368,18 +369,22 @@ export function createJobs({
           record.params,
           record.updatedAt,
         );
+        const ids = record.params.siteIds;
         return {
+          ...(record.kind === "export" && {
+            exportDataset: record.params.dataset,
+          }),
           period: { startDay, endDay },
           jobId: record.jobId,
           generatedAt: record.updatedAt,
           sites:
             record.reportSites ??
-            parseIdList(record.params.siteIds, LIMITS.maxReportSites).map(
-              (siteId) => ({
-                siteId,
-                name: fallback?.sitesById.get(siteId)?.name ?? siteId,
-              }),
-            ),
+            (ids === undefined
+              ? null
+              : parseIdList(ids, LIMITS.maxReportSites).map((siteId) => ({
+                  siteId,
+                  name: fallback?.sitesById.get(siteId)?.name ?? siteId,
+                }))),
         };
       });
     },
@@ -448,7 +453,7 @@ export function createJobs({
           record.snapshotPrefix,
           record.snapshotId,
         );
-        const out = await render(record.kind, record.params, snap);
+        const out = await render(record.kind, record.params, snap, record);
         await store.putResult(ownerKey, jobId, out.body, out.contentType);
         latest = await update(ownerKey, claim, (r) =>
           r.state === "cancelled"

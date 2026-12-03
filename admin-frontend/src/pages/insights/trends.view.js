@@ -7,8 +7,10 @@ import {
   drawPeriodControl,
   failedView,
   failureText,
+  focusSoon,
   formatCount,
   freshnessView,
+  periodAlertRow,
   periodClicked,
   showLoaded,
   showLoading,
@@ -60,6 +62,8 @@ class InsightsTrends extends HTMLElement {
   /** @type {AbortController | undefined} */
   request;
   group = GROUPS[0];
+  scopeMode = "group";
+  optionsLoading = false;
   search = "";
   action = "";
   resolutionAction = "";
@@ -70,7 +74,7 @@ class InsightsTrends extends HTMLElement {
     this.periodError = "";
     this.innerHTML = `
       <div data-region="freshness">${freshnessView(null)}</div>
-      <div data-region="period"></div>
+      ${periodAlertRow()}
       <section class="trends__scope" aria-label="${word("scope")}">
         <div class="trends__scope-bar">
           <span>${word("scope")}</span>
@@ -80,27 +84,29 @@ class InsightsTrends extends HTMLElement {
             aria-controls="trend-editor">${word("edit")}</button>
         </div>
         <div id="trend-editor" class="trends__editor" hidden>
-          <div class="trends__editor-columns">
-            <div>
-              <h2>${word("byGroup")}</h2>
-              <div class="trends__groups" role="group" aria-label="${word("byGroup")}">
+          <div class="insights__ptabs" role="group" aria-label="${word("scope")}">
+            <button type="button" class="btn-plain" data-scope-mode="group" aria-controls="trend-by-group" aria-pressed="${this.scopeMode === "group"}">${word("byGroup")}</button>
+            <button type="button" class="btn-plain" data-scope-mode="site" aria-controls="trend-by-site" aria-pressed="${this.scopeMode === "site"}">${word("bySite")}</button>
+          </div>
+          <div data-region="scope-status"></div>
+          <div id="trend-by-group" class="trends__scope-panel" hidden>
+              <div class="insights__ptabs" role="group" aria-label="${word("byGroup")}">
                 ${GROUPS.map(
                   (group) => `<button type="button" data-trend-group="${group}"
-                  class="btn-secondary" aria-pressed="${group === this.group}">${groupLabel(group)}</button>`,
+                  class="btn-plain" aria-pressed="${group === this.group}">${groupLabel(group)}</button>`,
                 ).join("")}
               </div>
               <p class="trends__muted">${word("groupHelp")}</p>
               <div class="trends__options" data-region="group-list"></div>
-            </div>
-            <div>
-              <h2>${word("bySite")} <span class="trends__muted" data-region="picked"></span></h2>
+          </div>
+          <div id="trend-by-site" class="trends__scope-panel" hidden>
+              <p class="trends__muted" data-region="picked"></p>
               <wa-input type="search" id="trend-site-search" maxlength="100" label="${word("search")}" ></wa-input>
               <div class="trends__list-head">
                 <span data-region="showing"></span>
                 <button type="button" class="btn-secondary" id="trend-add-shown"></button>
               </div>
               <div class="trends__options" data-region="site-list"></div>
-            </div>
           </div>
           <div class="trends__editor-actions">
             <button type="button" class="btn-primary" id="trend-done">${word("done")}</button>
@@ -135,12 +141,18 @@ class InsightsTrends extends HTMLElement {
   }
 
   async loadOptions() {
+    if (this.optionsLoading) return;
+    this.optionsLoading = true;
+    const status = this.region("scope-status");
+    const restoreRetryFocus = status.contains(document.activeElement);
+    showLoading(status);
     const session = sessionOf(this);
     const [scope, names, programs] = await Promise.allSettled([
       adminApi.reportingScopeOptions({ include: "trend" }),
       session.names(),
       session.programOptions(),
     ]);
+    this.optionsLoading = false;
     if (!this.isConnected) return;
     if (scope.status === "fulfilled") {
       const { sites = [], groups = {} } = scope.value;
@@ -150,7 +162,17 @@ class InsightsTrends extends HTMLElement {
           (a.name || a.siteId).localeCompare(b.name || b.siteId),
         ),
       };
-    } else reportSignInError(this, scope.reason);
+      showLoaded(status, "");
+    } else {
+      reportSignInError(this, scope.reason);
+      showLoaded(
+        status,
+        failedView(
+          failureText(scope.reason, t("admin.insights.trend.scopeLoadError")),
+          "trend-scope-retry",
+        ),
+      );
+    }
     if (names.status === "fulfilled") Object.assign(this.names, names.value);
     if (programs.status === "fulfilled")
       this.names.programId = new Map(
@@ -158,6 +180,21 @@ class InsightsTrends extends HTMLElement {
       );
     this.drawScope();
     this.drawLists();
+    this.drawScopeMode();
+    if (restoreRetryFocus && document.activeElement === document.body)
+      focusSoon(
+        this.querySelector('button[data-scope-mode][aria-pressed="true"]'),
+      );
+  }
+
+  drawScopeMode() {
+    for (const button of this.querySelectorAll("button[data-scope-mode]")) {
+      const active = button.getAttribute("data-scope-mode") === this.scopeMode;
+      button.setAttribute("aria-pressed", String(active));
+      this.querySelector(
+        `#${button.getAttribute("aria-controls")}`,
+      )?.toggleAttribute("hidden", !active || !this.options);
+    }
   }
 
   async load() {
@@ -180,7 +217,7 @@ class InsightsTrends extends HTMLElement {
       );
       if (request.signal.aborted || !this.isConnected) return;
       this.reply = reply;
-      this.region("freshness").innerHTML = freshnessView(reply.meta);
+      this.region("freshness").innerHTML = freshnessView(reply.meta, false);
       drawPeriodControl(this, this.region("period"));
       if (!this.options) this.drawScope();
       this.drawCharts();
@@ -390,8 +427,8 @@ class InsightsTrends extends HTMLElement {
     toggle.setAttribute("aria-expanded", String(open));
     toggle.innerHTML = word(open ? "close" : "edit");
     if (open) {
-      if (!this.options) void this.loadOptions();
       this.drawLists();
+      this.drawScopeMode();
       /** @type {HTMLElement | null} */ (
         editor.querySelector('[aria-pressed="true"]')
       )?.focus();
@@ -429,6 +466,12 @@ class InsightsTrends extends HTMLElement {
     if (button.id === "insights-retry") {
       if (!this.options) void this.loadOptions();
       return void this.load();
+    }
+    if (button.id === "trend-scope-retry") return void this.loadOptions();
+    if (button.dataset.scopeMode) {
+      this.scopeMode = button.dataset.scopeMode;
+      this.drawScopeMode();
+      return;
     }
     if (button.id === "trend-edit")
       return this.toggleEditor(button.getAttribute("aria-expanded") !== "true");

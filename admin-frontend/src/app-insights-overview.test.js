@@ -108,6 +108,7 @@ test("Overview opens on Top concerns for the last full month", async () => {
   const { api } = await mountAdmin("/insights", { insights: true });
   assert.deepEqual(lastOverviewCall(api), { show: "top", sort: "name" });
   assert.deepEqual(rows(), ["s1", "s4"]);
+  assert.equal($("#insights-period-warning").hidden, true);
   // A finished month, so the page never opens on part of one.
   assert.ok(missing("[data-period-incomplete]"));
   assert.equal($('[data-show="top"]').getAttribute("aria-pressed"), "true");
@@ -129,7 +130,9 @@ test("Overview says when its data was updated and that a running period is still
       time: formatInstant("2026-11-04T18:00:00.000Z"),
     }),
   );
-  // A running period is marked on the period control, not as a data problem.
+  assert.equal($("#insights-period-alerts").hidden, true);
+  await click("#insights-period-warning");
+  assert.equal($("#insights-period-alerts").hidden, false);
   assert.equal(
     text("[data-period-incomplete]"),
     t("admin.insights.period.incomplete", {
@@ -137,6 +140,8 @@ test("Overview says when its data was updated and that a running period is still
     }),
   );
   assert.ok(missing("[data-insights-quality]"));
+  await click("#insights-period-warning");
+  assert.equal($("#insights-period-alerts").hidden, true);
 });
 
 test("each Site row shows late responses, highest severity and average checks", async () => {
@@ -650,7 +655,7 @@ test("a report in progress shows on its button, then a dialog offers the downloa
   );
   assert.equal(
     $("#insights-report-download").getAttribute("href"),
-    "/mock-downloads/insights-issues.csv",
+    "/mock-downloads/insights-report.pdf",
   );
   assert.equal(
     text("#insights-report"),
@@ -677,7 +682,7 @@ test("Close shuts the ready dialog, and a return to Overview doesn't show it aga
   assert.ok(missing("#insights-report-done"));
 });
 
-test("Past reports replaces the inline download and lists each report with its Sites", async () => {
+test("Past reports opens from Analyze and labels reports by source", async () => {
   await mountAdmin("/insights?period=2026-10", {
     insights: true,
     setup: (api) =>
@@ -690,15 +695,36 @@ test("Past reports replaces the inline download and lists each report with its S
               generatedAt: "2026-11-04T20:00:00.000Z",
               sites: [{ siteId: "s1", name: "Example Site" }],
             },
+            {
+              jobId: "0111111111111111",
+              exportDataset: "issues",
+              period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+              generatedAt: "2026-11-04T19:00:00.000Z",
+              sites: null,
+            },
           ],
         },
       }),
   });
-  assert.ok(!$("#insights-past-reports").hidden);
+  assert.ok(missing("#insights-past-reports"));
   assert.ok(missing("#insights-report-download"));
-  await click("#insights-past-reports");
-  assert.ok($("[data-past-reports]").open);
-  assert.ok(!$('insights-overview > [data-region="results"]').hidden);
+  await click('#admin-nav-analyze a[href^="/insights/reports"]');
+  assert.equal(url(), "/insights/reports?period=2026-10");
+  assert.equal(
+    text("#insights-title"),
+    t("admin.insights.report.history.title"),
+  );
+  assert.ok(missing("insights-overview"));
+  assert.ok(
+    text("[data-past-list]").includes(
+      t("admin.insights.report.history.type.report"),
+    ),
+  );
+  assert.ok(
+    text("[data-past-list]").includes(
+      t("admin.insights.report.history.type.export"),
+    ),
+  );
   assert.ok(text("[data-past-list]").includes("ABCDEF12"));
   assert.equal(
     text("[data-report-period]"),
@@ -709,8 +735,14 @@ test("Past reports replaces the inline download and lists each report with its S
   );
   assert.ok(text("[data-past-list] details").includes("Example Site"));
   assert.ok(!missing('[data-past-download="abcdef1234567890"]'));
-  await click("#insights-close-past-reports");
-  assert.ok(!$("[data-past-reports]").open);
+  await fill("#insights-history-type", "export");
+  assert.ok(missing('[data-past-download="abcdef1234567890"]'));
+  assert.ok(!missing('[data-past-download="0111111111111111"]'));
+  await fill("#insights-history-type", "report");
+  assert.ok(!missing('[data-past-download="abcdef1234567890"]'));
+  assert.ok(missing('[data-past-download="0111111111111111"]'));
+  await fill("#insights-history-type", "all");
+  assert.equal($$("[data-past-download]").length, 2);
 });
 
 test("a report that can't start says why in the dialog, and Try again asks again", async () => {
@@ -977,12 +1009,12 @@ test("Download after the link runs out fetches a fresh one first", async () => {
   const reads = statusChecks(api);
   api.on("GET", /^reports\/(?!insights$)/, (/** @type {any} */ r) => {
     const reply = api.reply(r);
-    reply.json.job.downloadUrl = "/mock-downloads/fresh.csv";
+    reply.json.job.downloadUrl = "/mock-downloads/fresh.pdf";
     return reply;
   });
   await click("#insights-report-download");
   assert.equal(statusChecks(api), reads + 1);
-  assert.equal(downloads.at(-1), "/mock-downloads/fresh.csv");
+  assert.equal(downloads.at(-1), "/mock-downloads/fresh.pdf");
   assert.ok(missing("#insights-report-done"));
 });
 

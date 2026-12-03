@@ -7,6 +7,7 @@ export const INSIGHTS_ROUTES = [
   ["insights-issue", /^\/insights\/raw\/issues\/([^/]+)\/?$/],
   ["insights-checks", /^\/insights\/raw\/checks\/?$/],
   ["insights-check", /^\/insights\/raw\/checks\/([^/]+)\/?$/],
+  ["insights-reports", /^\/insights\/reports\/?$/],
   ["insights-trends", /^\/insights\/trends\/?$/],
   // Without this, an old or mistyped link would show the Site list at an Insights URL.
   ["insights-unknown", /^\/insights\//],

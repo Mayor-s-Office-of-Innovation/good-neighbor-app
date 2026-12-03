@@ -1,3 +1,4 @@
+import { issuesWithDuePeriods } from "../../../../frontend/src/domain/reporting-metrics.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 // Kept apart from the element, so its markup can be tested without a page.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
@@ -16,6 +17,7 @@ import {
   helpTip,
   noDataFor,
   oneDecimal,
+  periodAlertRow,
   periodLabel,
   severityBand,
 } from "./insights.templates.js";
@@ -79,7 +81,7 @@ export const controlRow = (key, body) =>
 export function filtersView(state, options, me = "") {
   return `<div class="insights__controls">
     ${controlRow("search", `<wa-input id="insights-search" type="search" value="${escapeHtml(state.q)}" placeholder="${escapeHtml(t("admin.insights.search"))}" aria-label="${escapeHtml(t("admin.insights.search"))}" maxlength="${MAX_SEARCH}" size="s" pill with-clear><wa-icon name="magnifying-glass" slot="start" aria-hidden="true"></wa-icon></wa-input>`)}
-    ${controlRow("period", '<div data-region="period"></div>')}
+    ${periodAlertRow()}
     ${controlRow(
       "status",
       `<div class="insights__seg" role="group" aria-labelledby="insights-label-status">${SHOW.map(
@@ -118,7 +120,10 @@ const unavailable = () =>
 
 /** @param {SiteRow} row */
 function overduePercent(row) {
-  const total = row.activity.issuesCreated - (row.response.notTimed ?? 0);
+  const total = issuesWithDuePeriods(
+    row.activity.issuesCreated,
+    row.response.notTimed,
+  );
   if (total <= 0) return muted("admin.insights.none");
   const count = row.response.overdue;
   const value = formatCount(Math.round((count / total) * 1000) / 10);
@@ -232,7 +237,6 @@ export function overviewBarView() {
   return `<div class="insights__report-actions">
     <p role="status" id="insights-count" class="visually-hidden"></p>
     ${jobButtonView("insights-report", t("admin.insights.report.button"))}
-    <button type="button" id="insights-past-reports" class="btn-outline" hidden>${escapeHtml(t("admin.insights.report.history.title"))}</button>
   </div>`;
 }
 

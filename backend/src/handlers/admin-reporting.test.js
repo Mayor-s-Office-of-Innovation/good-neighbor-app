@@ -1,3 +1,4 @@
+import { PDFDocument } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -500,17 +501,6 @@ async function handlersOverFolder(env) {
   };
 }
 
-/** Read fixture site summaries, whose values contain no commas or line breaks. @param {string} csv */
-function reportSummaryRows(csv) {
-  const [headers, ...rows] = csv.slice(1).split("\r\n");
-  const columns = headers.split(",");
-  return rows
-    .filter((row) => row.startsWith("Site summary,"))
-    .map((row) =>
-      Object.fromEntries(row.split(",").map((value, i) => [columns[i], value])),
-    );
-}
-
 describe("export and report jobs", () => {
   const key = { "idempotency-key": "click-0001" };
 
@@ -588,7 +578,7 @@ describe("export and report jobs", () => {
     const done = json(
       await h.getJob(event({ path: { jobId: created.job.jobId } })),
     ).job;
-    const csv = [...jobStore.results.values()][0];
+    const csv = String([...jobStore.results.values()][0]);
     expect(csv.split("\r\n")[1]).toMatch(/^t3,/);
     expect(done.result).toMatchObject({
       rows: 1,
@@ -641,7 +631,7 @@ describe("export and report jobs", () => {
       state: "succeeded",
       result: { rows: 3 },
     });
-    const csv = [...jobStore.results.values()][0];
+    const csv = String([...jobStore.results.values()][0]);
     expect(csv.split("\r\n")[1]).toMatch(/^s1,'=HYPERLINK\(1\),/);
   });
 
@@ -750,6 +740,33 @@ describe("export and report jobs", () => {
     ).toBe(403);
   });
 
+  it("keeps completed Raw data exports in Past reports for their requester", async () => {
+    const { h, started } = setup();
+    const request = await h.postExport(
+      event({
+        headers: key,
+        body: { dataset: "issues", period: "month", month: "2026-10" },
+      }),
+    );
+    await h.runJob(started[0]);
+    const jobId = json(request).job.jobId;
+    expect(json(await h.listReports(event())).reports).toEqual([
+      {
+        jobId,
+        exportDataset: "issues",
+        period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+        generatedAt: new Date(NOW).toISOString(),
+        sites: null,
+      },
+    ]);
+    expect(
+      json(await h.getJob(event({ path: { jobId } }))).job.downloadUrl,
+    ).toContain(".csv");
+    expect(
+      json(await h.listReports(event({ sub: "another-manager" }))).reports,
+    ).toEqual([]);
+  });
+
   it("builds a report for a quarter, as the dialog asked", async () => {
     const { h, started, jobStore } = setup();
     const res = await h.postReport(
@@ -764,30 +781,28 @@ describe("export and report jobs", () => {
       }),
     );
     await h.runJob(started[0]);
-    const csv = [...jobStore.results.values()][0];
+    const body = [...jobStore.results.values()][0];
     expect(res.statusCode).toBe(202);
-    const done = json(
-      await h.getJob(event({ path: { jobId: json(res).job.jobId } })),
-    ).job;
+    const jobId = json(res).job.jobId;
+    const done = json(await h.getJob(event({ path: { jobId } }))).job;
     expect(done.result).toMatchObject({
       filename: expect.stringMatching(
-        /^insights-report-2026-10-01-to-2026-12-31-.*\.csv$/,
+        /^insights-report-2026-10-01-to-2026-12-31-.*\.pdf$/,
       ),
-      contentType: "text/csv; charset=utf-8",
+      contentType: "application/pdf",
+      bytes: Buffer.byteLength(body),
     });
-    expect(csv.startsWith("\uFEFFRow type,")).toBe(true);
-    expect(csv).toContain("\r\nSevere issue,");
-    expect(
-      reportSummaryRows(csv).map((site) => [
-        site["Period type"],
-        site["Period start"],
-        site["Period end"],
-        site["Reported issues"],
-      ]),
-    ).toEqual([
-      ["quarter", "2026-10-01", "2026-12-31", "4"],
-      ["quarter", "2026-10-01", "2026-12-31", "1"],
+    expect(done.downloadUrl).toContain(done.result.filename);
+    expect(Buffer.isBuffer(body)).toBe(true);
+    const pdf = await PDFDocument.load(body);
+    expect(pdf.getTitle()).toBe("Good Neighbor Compliance Summary");
+    expect(pdf.getPages().map((page) => page.getSize())).toEqual([
+      { width: 612, height: 792 },
+      { width: 612, height: 792 },
     ]);
+    expect(json(await h.listReports(event())).reports[0]).toMatchObject({
+      jobId,
+    });
   });
 
   it("lists only Site IDs and names in scope options, and only when asked", async () => {
@@ -802,16 +817,18 @@ describe("export and report jobs", () => {
     ]);
   });
 
-  it("builds a report dataset with the same counts as Site detail", async () => {
-    const { h, started, jobStore } = setup();
-    await h.postReport(
+  it("includes one detail row per severe issue in the selected site's period", async () => {
+    const { h, started } = setup();
+    const res = await h.postReport(
       event({
         headers: key,
         body: { siteIds: ["s1"], period: "month", month: "2026-10" },
       }),
     );
     await h.runJob(started[0]);
-    const [summary] = reportSummaryRows([...jobStore.results.values()][0]);
+    const done = json(
+      await h.getJob(event({ path: { jobId: json(res).job.jobId } })),
+    ).job;
     const detail = json(
       await h.getSite(
         event({
@@ -820,13 +837,7 @@ describe("export and report jobs", () => {
         }),
       ),
     );
-    expect(Number(summary["Completed perimeter checks"])).toBe(
-      detail.totals.activity.completedPerimeterChecks,
-    );
-    expect(Number(summary["Reported issues"])).toBe(
-      detail.totals.activity.issuesCreated,
-    );
-    expect(Number(summary.Overdue)).toBe(detail.totals.response.overdue);
+    expect(done.result.rows).toBe(1 + detail.totals.activity.severeIssues);
   });
 
   it("answers 503 for jobs, and still serves reads, with no job storage", async () => {

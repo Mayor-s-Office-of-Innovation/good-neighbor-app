@@ -172,34 +172,51 @@ if (!fontSrc) {
     "[build-lambdas] @fontsource/noto-sans not found — compliance letters would fail to render",
   );
 }
-const fontDist = join(
-  distDir,
-  "worker",
-  "node_modules",
-  "@fontsource",
-  "noto-sans",
+for (const target of ["worker", "analytics-query"]) {
+  const fontDist = join(
+    distDir,
+    target,
+    "node_modules",
+    "@fontsource",
+    "noto-sans",
+  );
+  await mkdir(join(fontDist, "files"), { recursive: true });
+  await Promise.all([
+    cp(join(fontSrc, "package.json"), join(fontDist, "package.json")),
+    cp(join(fontSrc, "LICENSE"), join(fontDist, "LICENSE")),
+    ...[
+      "latin",
+      "latin-ext",
+      "vietnamese",
+      "greek",
+      "greek-ext",
+      "cyrillic",
+      "cyrillic-ext",
+    ].flatMap((subset) =>
+      [400, 700].map((weight) => {
+        const file = `noto-sans-${subset}-${weight}-normal.woff`;
+        return cp(join(fontSrc, "files", file), join(fontDist, "files", file));
+      }),
+    ),
+  ]);
+}
+
+// Ship only the weights used by the report renderer, plus their licenses.
+const tcPackage = "@expo-google-fonts/noto-sans-tc";
+const tcSource = findPkg(tcPackage);
+if (!tcSource) throw new Error(`[build-lambdas] ${tcPackage} not found`);
+const tcDest = join(distDir, "analytics-query", "node_modules", tcPackage);
+const tcWeights = ["400Regular", "700Bold"];
+await Promise.all(
+  tcWeights.map((weight) => mkdir(join(tcDest, weight), { recursive: true })),
 );
-await mkdir(join(fontDist, "files"), { recursive: true });
-await Promise.all([
-  cp(join(fontSrc, "package.json"), join(fontDist, "package.json")),
-  cp(join(fontSrc, "LICENSE"), join(fontDist, "LICENSE")),
-  ...[
-    "latin",
-    "latin-ext",
-    "vietnamese",
-    "greek",
-    "greek-ext",
-    "cyrillic",
-    "cyrillic-ext",
-  ].flatMap((subset) =>
-    [400, 700].map((weight) => {
-      const file = `noto-sans-${subset}-${weight}-normal.woff`;
-      return cp(join(fontSrc, "files", file), join(fontDist, "files", file));
-    }),
-  ),
-]);
-console.log(
-  "[build-lambdas] copied @fontsource/noto-sans into dist/worker/node_modules/",
+await Promise.all(
+  [
+    "package.json",
+    "LICENSE",
+    "LICENSE_FONT",
+    ...tcWeights.map((weight) => `${weight}/NotoSansTC_${weight}.ttf`),
+  ].map((file) => cp(join(tcSource, file), join(tcDest, file))),
 );
 
 const sharpSrc = findPkg("sharp");

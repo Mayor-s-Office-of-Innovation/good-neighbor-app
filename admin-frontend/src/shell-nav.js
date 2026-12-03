@@ -12,6 +12,7 @@ function activeNavSection(routeName) {
   if (routeName.startsWith("administrator")) return "administrators";
   if (/^insights-(raw|(issue|check)s?)$/.test(routeName))
     return "insights/raw/issues";
+  if (routeName === "insights-reports") return "insights/reports";
   if (routeName === "insights-trends") return "insights/trends";
   if (routeName.startsWith("insights")) return "insights";
   if (routeName.startsWith("manager")) return "managers";
@@ -61,6 +62,7 @@ export function shellNav(state, routeName, overviewSearch) {
         ${item("insights", t("admin.insights.overview"), "chart-pie", `${MODE_HOME.insights}${overviewSearch}`)}
         ${item("insights/raw/issues", t("admin.insights.raw"), "table", `/insights/raw/issues${reportingPeriod}`)}
         ${item("insights/trends", t("admin.insights.trends"), "chart-line", `/insights/trends${reportingPeriod}`)}
+        ${item("insights/reports", t("admin.insights.report.history.title"), "file-lines", `/insights/reports${reportingPeriod}`)}
       </div>`
           : ""
       }
