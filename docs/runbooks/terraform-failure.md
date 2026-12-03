@@ -113,6 +113,9 @@ one. If only one resource is missing from the state, import that resource in a r
    Both are plan-only workflows. Each prints the action and address of every
    changed resource, without values, and never takes the state lock. Terraform
    plans run in CI, not from a workstation.
+
+   The plan reads the checksum you set in step 5. If it fails at "Plan" before
+   listing any resource, check the checksum first.
 7. When the plan shows only what you expect, run the deploy.
 
 The checksum step is how Terraform's S3 backend is documented to behave. It has

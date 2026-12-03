@@ -136,10 +136,11 @@ jobs:
             -backend-config="encrypt=true"
 
       # No lock: it would fail a deploy that starts meanwhile, and the role can't write it.
-      # The same two names deploy.yml passes, or the plan would show the plan
-      # role itself being removed.
+      # The same three names deploy.yml passes, or the plan would show the plan
+      # role itself being changed or removed.
       - name: Plan
         env:
+          TF_VAR_terraform_lock_table: ${{ vars.TF_LOCK_TABLE }}
           TF_VAR_terraform_state_bucket: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_terraform_state_kms_key_alias: ${{ vars.TF_STATE_KMS_KEY_ALIAS }}
         run: bash "$GITHUB_WORKSPACE/infra/scripts/run-filtered.sh" "$RUNNER_TEMP/plan.log" terraform plan -input=false -lock=false -out=tfplan -json

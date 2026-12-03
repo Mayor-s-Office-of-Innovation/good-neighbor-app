@@ -150,6 +150,7 @@ run "plan_role_is_read_only_and_tied_to_one_github_environment" {
   variables {
     plan_role_github_subject = "repo:example/app:environment:dev-plan"
     plan_role_state_object   = "state-bucket/dev/terraform.tfstate"
+    plan_role_lock_table     = "state-locks"
     # The account part is written as a number, like the mock account ID above,
     # so no literal account identifier appears in the repo.
     plan_role_state_kms_key_arn = format("arn:aws:kms:us-west-2:%d:key/00000000-0000-0000-0000-000000000000", 1e11)
@@ -202,7 +203,6 @@ run "plan_role_is_read_only_and_tied_to_one_github_environment" {
         "cognito-idp:ListUsers",
         "cognito-idp:ListUsersInGroup",
         "dynamodb:BatchGetItem",
-        "dynamodb:GetItem",
         "dynamodb:GetRecords",
         "dynamodb:PartiQLSelect",
         "dynamodb:Query",
@@ -221,6 +221,25 @@ run "plan_role_is_read_only_and_tied_to_one_github_environment" {
       ])
     ])
     error_message = "A plan never needs these reads, and each returns residents' or staff data."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.plan[0].statement :
+      statement.sid == "DenyItemReads" && statement.effect == "Deny" && toset(statement.actions) == toset(["dynamodb:GetItem"]) && can(regex(":table/state-locks$", one(statement.not_resources)))
+    ])
+    error_message = "The plan role may read items from the state lock table only."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.plan[0].statement :
+      statement.sid == "DenyOtherLockTableItems" && statement.effect == "Deny" && toset(statement.actions) == toset(["dynamodb:GetItem"]) && can(regex(":table/state-locks$", one(statement.resources))) && anytrue([
+        for condition in statement.condition :
+        condition.test == "ForAnyValue:StringNotEquals" && condition.variable == "dynamodb:LeadingKeys" && condition.values == tolist(["state-bucket/dev/terraform.tfstate-md5"])
+      ])
+    ])
+    error_message = "In the lock table, the plan role may read only this state's checksum item."
   }
 
   assert {

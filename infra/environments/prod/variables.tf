@@ -143,11 +143,18 @@ variable "posthog_digest_route_confirmed" {
   default     = false
 }
 
-# The production state bucket and key are named in the GitHub Environment, not in
-# this repository. The deploy and plan workflows pass both in. Left empty (a
-# local validate, a test), no plan role is created.
+# The production state bucket, key and lock table are named in the GitHub
+# Environment, not in this repository. The deploy and plan workflows pass them
+# in. With the bucket or key left empty (a local validate, a test), no plan role
+# is created.
 variable "terraform_state_bucket" {
   description = "Name of the bucket holding this environment's Terraform state. Set with terraform_state_kms_key_alias to create the read-only plan role for plan-prod.yml."
+  type        = string
+  default     = ""
+}
+
+variable "terraform_lock_table" {
+  description = "Name of the DynamoDB table that locks this environment's Terraform state. The plan role reads the state's checksum from it, so a plan checks the same checksum a deploy does."
   type        = string
   default     = ""
 }

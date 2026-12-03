@@ -131,8 +131,10 @@ It needs a `prod-plan` GitHub Environment, set up once:
 2. Give it the variables `AWS_REGION`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE` and
    `TF_STATE_KMS_KEY_ALIAS`, with the same values as the `prod` Environment, and the secret
    `AWS_ACCOUNT_ID`.
-3. Deploy to production once. `deploy.yml` passes the state bucket and key alias to Terraform,
-   which creates the read-only role and lets it decrypt the state through S3 only.
+3. Deploy to production once. `deploy.yml` passes the state bucket, key alias and lock table to
+   Terraform, which creates the read-only role and lets it decrypt the state through S3 only.
+   The role can read one item in the lock table: the state's checksum. So a plan refuses a
+   state whose checksum is wrong, as a deploy does.
 4. Set the secret `AWS_PLAN_ROLE_ARN` to the `terraform_plan_role_arn` output of that deploy.
 
 The first run has the same risks as the first Plan dev: an AccessDenied while refreshing a

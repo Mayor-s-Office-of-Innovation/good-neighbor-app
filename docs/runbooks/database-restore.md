@@ -48,7 +48,9 @@ There is no alarm for wrong data. The signals are:
 2. **Find the time.** Work out the last moment the data was good. Use the
    deploy run times, the API access log and the function logs. Write it down
    in UTC.
-3. **Confirm the copy exists** for that time:
+3. **Confirm the copy exists** for that time. If the table itself was deleted,
+   this command fails: skip it and go to
+   [If the table was deleted](#if-the-table-was-deleted).
 
    ```sh
    aws sts get-caller-identity
@@ -60,6 +62,43 @@ There is no alarm for wrong data. The signals are:
    and latest restorable times.
 
 4. **Tell the team lead.** Replacing the live table is a level 1 decision.
+
+## If the table was deleted
+
+A deleted table cannot be restored to a time you choose. DynamoDB keeps one
+backup of it, taken at the moment it was deleted, for 35 days. That backup is
+the only copy.
+
+1. Find it. Its name starts with the table's name and it is the newest one:
+
+   ```sh
+   aws dynamodb list-backups --region us-west-2 --backup-type SYSTEM \
+     --table-name good-neighbor-app-<env>-app
+   ```
+
+2. Restore it to a side table, not to the original name. Use the same
+   encryption setting as step 1 below:
+
+   ```sh
+   aws dynamodb restore-table-from-backup --region us-west-2 \
+     --backup-arn <BackupArn from the list> \
+     --target-table-name good-neighbor-app-<env>-restore-<yyyymmdd> \
+     --sse-specification-override \
+       Enabled=true,SSEType=KMS,KMSMasterKeyId=alias/good-neighbor-app-<env>-app
+   ```
+
+   Wait until the table and every index are `ACTIVE`, as in step 1.
+
+3. Carry on from step 2, then replace (step 6). In step 6:
+   - Still do 6.1. The app is already failing, but queued work must wait.
+   - Skip 6.2. The backup is the table's last state, so its access records
+     are current. If the data was also damaged before the delete, do the
+     "block every device" part of 6.2.
+   - Skip 6.4 and 6.5. There is no damaged table left.
+
+If the data was already wrong when the table was deleted, this backup holds
+the wrong data. There is no earlier copy to go back to. Repair what you can by
+hand after the replace.
 
 ## Steps
 
@@ -129,7 +168,8 @@ the copy has to end up under the original name. DynamoDB cannot rename a table,
 which makes this a second restore.
 
 There is no maintenance mode. The app is down from step 6.1 until the deploy in
-step 6.7 finishes.
+step 6.7 finishes. 311 filing stays off for longer, until step 7 turns it back
+on.
 
 1. **Stop everything that uses the table.** Do both of these for every function
    whose name starts with `good-neighbor-app-<env>-`, not for a chosen few.
@@ -203,14 +243,31 @@ step 6.7 finishes.
 6. **Restore the backup from 6.3** to the original name,
    `good-neighbor-app-<env>-app`. Use the same encryption setting as step 1.
    Wait until it is `ACTIVE`.
-7. **Run the deploy again** (re-run the latest release's deploy run). This is
-   the step that reopens the app. Terraform finds the table under its usual
-   name and puts back what the restore dropped: tags, expiry, the stream,
-   point-in-time recovery and deletion protection. The new table has a new
-   stream, so Terraform re-creates the two stream readers. It also turns the
-   other mappings back on and resets each function's concurrency.
+7. **Deploy with 311 filing turned off.** This is the step that reopens the
+   app. Do not re-run the last deploy as it is: it would turn the 311 worker
+   back on, and jobs still waiting in its queue would run against the older
+   data. The older data has lost the record of any ticket filed after the
+   restore time, so the worker would file that ticket a second time.
+
+   In `infra/environments/<env>/main.tf`, set `enable_311_submission = false`.
+   Have the change reviewed, then deploy it: merge to `dev` for DEV, publish a
+   release for PROD. Change nothing else in it.
+
+   Terraform finds the table under its usual name and puts back what the
+   restore dropped: tags, expiry, the stream, point-in-time recovery and
+   deletion protection. The new table has a new stream, so Terraform
+   re-creates the two stream readers. It also turns the other mappings back on
+   and resets each function's concurrency.
+
+   While 311 filing is off:
+   - No ticket is sent to 311, by any path.
+   - New issues get no automatic ticket, and none is sent for them later.
+   - Resolving an issue that has a City ticket fails with an error.
+   - Jobs waiting in the 311 queue fail. After five tries each one moves to
+     the dead-letter queue. The 311 alarms will fire. This is expected.
+
 8. **Read what the apply changed.** It should touch the table's settings, the
-   mappings and the function concurrency, and nothing else.
+   mappings, the function concurrency and the 311 setting, and nothing else.
 9. **Check nothing is still stopped.** List the mappings and functions again.
    Every mapping should be `Enabled`. No function should be left at 0 unless
    Terraform sets it so.
@@ -238,9 +295,21 @@ affected records, or after any replace, work through this list:
   and fail. Expect some messages in the dead-letter queues. Do not redrive
   them.
 - **311 tickets filed after the restore time still exist** at 311, but the
-  table has no record of them. Do not let them be filed again. Work through
-  them with the 311 team; see [sf311.md](sf311.md). `CreateSR` is never safe
-  to repeat.
+  table has no record of them. `CreateSR` is never safe to repeat. After a
+  replace, 311 filing is off (step 6.7). Keep it off until both of these are
+  true:
+  - The 311 queue is empty. Its waiting jobs have moved to the dead-letter
+    queue. Leave them there.
+  - You have a list from the 311 team of every ticket this app filed after
+    the restore time, and each one is dealt with: its issue is closed by
+    hand, or the ticket is recorded on it. See [sf311.md](sf311.md).
+
+  Then set `enable_311_submission` back to `true` in a second reviewed change
+  and deploy it. Tell program staff which issues got no ticket while filing
+  was off, so they can file those by hand.
+
+  In a repair, 311 filing stays on. Do not restore a 311 job or outbox record
+  without checking its ticket with the 311 team first.
 - **Emails already sent are not unsent.** Do not replay them.
 - **Outbox rows** that were `pending` at the restore time stay `pending`. A
   restore does not pass through the change stream, so nothing sends them.
@@ -258,6 +327,8 @@ affected records, or after any replace, work through this list:
 - The live table shows point-in-time recovery `ENABLED`, deletion protection
   on, the stream on, and expiry on `expiresAt`.
 - Both stream readers are enabled and `worker-stream-age` is OK.
+- After a replace: `enable_311_submission` is back to `true` and the 311
+  alarms are OK.
 - All alarms are back to OK.
 - The restore copy is deleted on the date you set.
 
@@ -273,11 +344,11 @@ affected records, or after any replace, work through this list:
 
 - The team lead, before a replace.
 - Program staff: the app will be down during a replace, and sites may need to
-  re-enter work.
+  re-enter work. 311 filing stays off for a while after the app is back.
 - The 311 team, if tickets were filed after the restore time.
 - Whoever handles privacy for the program, if the cause exposed or lost
   personal data.
 
 ## Last drill
 
-Not yet run. Planned drill in DEV, in three parts. First, restore to a new table and time it. Second, repair three records from the copy. Third, run the full replace in step 6. Record how long the app was down and what the deploy changed.
+Not yet run. Planned drill in DEV, in three parts. First, restore to a new table and time it. Second, repair three records from the copy. Third, run the full replace in step 6, with 311 filing off through the deploy. Record how long the app was down and what the deploy changed. Also restore a deleted DEV table's system backup once, to prove the deleted-table steps.

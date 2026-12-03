@@ -375,6 +375,17 @@ variable "plan_role_state_object" {
   }
 }
 
+variable "plan_role_lock_table" {
+  description = "Name of the DynamoDB table that locks this environment's Terraform state. The plan role may then read the state's checksum item from it, and nothing else. Empty leaves every item read denied, and a plan cannot check the checksum."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.plan_role_lock_table == "" || can(regex("^[A-Za-z0-9_.-]{3,255}$", var.plan_role_lock_table))
+    error_message = "plan_role_lock_table must be empty or a DynamoDB table name, not an ARN."
+  }
+}
+
 variable "plan_role_state_kms_key_arn" {
   description = "ARN of the customer KMS key that encrypts this environment's Terraform state, which the plan role may then decrypt through S3. Empty when the state uses S3's own encryption."
   type        = string

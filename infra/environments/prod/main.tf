@@ -61,6 +61,7 @@ module "app" {
   # Read-only role for plan-prod.yml; see infra/README.md.
   plan_role_github_subject    = local.plan_role_enabled ? "repo:Mayor-s-Office-of-Innovation/good-neighbor-app:environment:prod-plan" : ""
   plan_role_state_object      = local.plan_role_enabled ? "${var.terraform_state_bucket}/app/terraform.tfstate" : ""
+  plan_role_lock_table        = local.plan_role_enabled ? var.terraform_lock_table : ""
   plan_role_state_kms_key_arn = local.plan_role_enabled ? data.aws_kms_alias.terraform_state[0].target_key_arn : ""
 
   # PROD is a linked account; cost-tag activation belongs to the billing payer.
