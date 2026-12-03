@@ -531,17 +531,23 @@ class InsightsTrends extends HTMLElement {
   changed = (event) => {
     const control = /** @type {Control} */ (event.target);
     const metric = control.dataset.trendFilter;
-    if (metric && this.reply) {
-      const action = control.value === "all" ? "" : control.value;
-      if (metric === "actions") this.action = action;
-      else this.resolutionAction = action;
+    if ((metric === "actions" || metric === "resolution") && this.reply) {
+      // Resolve a DOM value to a predefined action before rendering markup.
+      const action = ACTIONS.find((option) => option === control.value);
+      if (!action && control.value !== "all") return;
+      if (metric === "actions") this.action = action ?? "";
+      else this.resolutionAction = action ?? "";
       const chart = trendCharts(
         this.reply.days,
         this.action,
         this.resolutionAction,
         this.reply.actionsAvailable,
       ).find((item) => item.metric === metric);
-      const region = this.querySelector(`[data-trend-chart="${metric}"]`);
+      const region = this.querySelector(
+        metric === "actions"
+          ? '[data-trend-chart="actions"]'
+          : '[data-trend-chart="resolution"]',
+      );
       if (region && chart) region.innerHTML = chartData(chart);
       return;
     }

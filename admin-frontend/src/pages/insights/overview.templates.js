@@ -299,7 +299,10 @@ function columnHead(key, num, state) {
       : "descending"
     : "none";
   const arrow = sorted ? (dir === "asc" ? "↑" : "↓") : "↕";
-  return `<th role="columnheader" scope="col" ${cls} aria-sort="${ariaSort}"><span class="insights__column-heading"><button type="button" class="btn-plain insights__sort${sorted ? " is-sorted" : ""}" data-sort-key="${sortKey}">${escapeHtml(words.join(" "))} <span class="insights__nowrap" data-sort-last>${escapeHtml(last ?? "")}<span class="insights__sort-arrow" aria-hidden="true">${arrow}</span></span></button>${tip}</span></th>`;
+  const prefix = words.length
+    ? `<span data-sort-prefix>${escapeHtml(words.join(" "))}</span> `
+    : "";
+  return `<th role="columnheader" scope="col" ${cls} aria-sort="${ariaSort}"><span class="insights__column-heading"><button type="button" class="btn-plain insights__sort${sorted ? " is-sorted" : ""}" data-sort-key="${sortKey}">${prefix}<span class="insights__nowrap" data-sort-last>${escapeHtml(last ?? "")}<span class="insights__sort-arrow" aria-hidden="true">${arrow}</span></span></button>${tip}</span></th>`;
 }
 
 /**

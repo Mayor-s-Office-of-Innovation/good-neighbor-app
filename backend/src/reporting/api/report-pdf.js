@@ -12,11 +12,43 @@ import { formatDateTime } from "../../../../frontend/src/i18n/dates.js";
 /** @typedef {Awaited<ReturnType<typeof import("./read-model.js").reportDataset>>} Report */
 /** @typedef {Report["sites"][number]} Site */
 
+// PDF summaries are generated in English independently of the browser locale.
+/** @type {Record<string, string>} */
+const reportCopy = {
+  "report.pdf.activity":
+    "Completed perimeter checks: {checks}  |  Reported issues: {issues}  |  Severe: {severe}",
+  "report.pdf.category": "Category",
+  "report.pdf.checkRate": "Avg. checks/day / required",
+  "report.pdf.comparison": "Comparison: {current} vs. {prior}",
+  "report.pdf.comparisonCounts":
+    "Completed checks: {checks} vs. {priorChecks}  |  Reported issues: {issues} vs. {priorIssues}",
+  "report.pdf.concerns": "Concerns: {concerns}",
+  "report.pdf.coverage": "Data through {time}  |  Last updated {asOf}",
+  "report.pdf.details": "Site details",
+  "report.pdf.footerId": "Report ID {id}",
+  "report.pdf.generated": "Generated {time}  |  Report ID {id}",
+  "report.pdf.overdue": "{percent}% ({count} of {total})",
+  "report.pdf.overdueNote":
+    "Overdue percentage includes only issues with known due periods.",
+  "report.pdf.page": "Page {page} of {total}",
+  "report.pdf.period": "Reporting period: {range}",
+  "report.pdf.range": "{start} to {end}",
+  "report.pdf.reported": "Reported at",
+  "report.pdf.response":
+    "Overdue: {overdue}  |  Responded late: {late}  |  Long unresolved: {unresolved}",
+  "report.pdf.responseStatus": "Response status",
+  "report.pdf.severeIssues": "Severe issues",
+  "report.pdf.siteCount":
+    "Selected sites: {count}  |  Sites with concerns: {concerns}",
+  "report.pdf.summary": "Selected-site summary",
+  "report.pdf.title": "Good Neighbor Compliance Summary",
+};
+
 /** @param {string} key @param {Record<string, string | number>} [values] */
 function copy(key, values = {}) {
-  const template = /** @type {Record<string, string>} */ (catalog)[
-    `admin.insights.${key}`
-  ];
+  const template =
+    reportCopy[key] ??
+    /** @type {Record<string, string>} */ (catalog)[`admin.insights.${key}`];
   return template.replace(/\{(\w+)\}/g, (token, name) =>
     String(values[name] ?? token),
   );

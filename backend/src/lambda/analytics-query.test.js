@@ -16,6 +16,7 @@ const { reporting } = vi.hoisted(() => {
       postReportingTrends: reply("trends"),
       postReportingExport: reply("export"),
       postInsightsReport: reply("report"),
+      listInsightsReports: reply("reports"),
       getReportJob: reply("job"),
       cancelReportJob: reply("cancel"),
       runReportJob: vi.fn(async () => {}),
@@ -35,6 +36,7 @@ vi.mock("../handlers/admin-reporting.js", () => ({
     "POST /admin/v1/reporting/trends": reporting.postReportingTrends,
     "POST /admin/v1/reporting/exports": reporting.postReportingExport,
     "POST /admin/v1/reports/insights": reporting.postInsightsReport,
+    "GET /admin/v1/reports/insights": reporting.listInsightsReports,
     "GET /admin/v1/reports/{jobId}": reporting.getReportJob,
     "DELETE /admin/v1/reports/{jobId}": reporting.cancelReportJob,
   },
@@ -69,6 +71,7 @@ describe("analytics-query lambda", () => {
     ["POST /admin/v1/reporting/trends", "postReportingTrends"],
     ["POST /admin/v1/reporting/exports", "postReportingExport"],
     ["POST /admin/v1/reports/insights", "postInsightsReport"],
+    ["GET /admin/v1/reports/insights", "listInsightsReports"],
     ["GET /admin/v1/reports/{jobId}", "getReportJob"],
     ["DELETE /admin/v1/reports/{jobId}", "cancelReportJob"],
   ])("dispatches Insights route %s", async (routeKey, name) => {

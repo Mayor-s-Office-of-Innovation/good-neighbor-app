@@ -303,7 +303,8 @@
 
 @media (max-width: 640px) {
   .insights__why {
-    inset-inline: 0 auto;
+    box-sizing: border-box;
+    max-inline-size: min(260px, calc(100vw - 48px));
   }
 }
 

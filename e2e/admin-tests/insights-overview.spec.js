@@ -171,10 +171,12 @@ test("at 1280px, Overview column heads keep their spaces and a Site's month labe
   // The gap between a head's last two words, measured where the browser drew them.
   const gaps = await page.locator("[data-sort-key]").evaluateAll((heads) =>
     heads
-      .filter((head) => head.firstChild?.textContent?.trim())
+      .filter((head) => head.querySelector("[data-sort-prefix]"))
       .map((head) => {
         const words = document.createRange();
-        words.selectNodeContents(/** @type {Node} */ (head.firstChild));
+        words.selectNodeContents(
+          /** @type {Element} */ (head.querySelector("[data-sort-prefix]")),
+        );
         const before = [...words.getClientRects()].at(-1);
         const last = /** @type {Element} */ (
           head.querySelector("[data-sort-last]")
