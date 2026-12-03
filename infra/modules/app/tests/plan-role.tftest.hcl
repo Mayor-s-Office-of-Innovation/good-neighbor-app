@@ -148,8 +148,9 @@ run "plan_role_is_read_only_and_tied_to_one_github_environment" {
   command = apply
 
   variables {
-    plan_role_github_subject = "repo:example/app:environment:dev-plan"
-    plan_role_state_object   = "state-bucket/dev/terraform.tfstate"
+    plan_role_github_subject    = "repo:example/app:environment:dev-plan"
+    plan_role_state_object      = "state-bucket/dev/terraform.tfstate"
+    plan_role_state_kms_key_arn = "arn:aws:kms:us-west-2:100000000000:key/00000000-0000-0000-0000-000000000000"
   }
 
   plan_options {
@@ -160,6 +161,17 @@ run "plan_role_is_read_only_and_tied_to_one_github_environment" {
       aws_iam_role_policy.plan,
       aws_iam_role_policy_attachment.plan_read_only,
     ]
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.plan[0].statement :
+      statement.sid == "DecryptTerraformState" && statement.effect == "Allow" && toset(statement.actions) == toset(["kms:Decrypt"]) && statement.resources == toset(["arn:aws:kms:us-west-2:100000000000:key/00000000-0000-0000-0000-000000000000"]) && anytrue([
+        for condition in statement.condition :
+        condition.variable == "kms:ViaService" && condition.test == "StringEquals"
+      ])
+    ])
+    error_message = "With a state key named, the plan role may decrypt with that one key, and only through S3."
   }
 
   assert {

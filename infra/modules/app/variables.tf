@@ -374,3 +374,14 @@ variable "plan_role_state_object" {
     error_message = "With plan_role_github_subject set, plan_role_state_object must be <bucket>/<key>, or the plan role's deny would also block the state file."
   }
 }
+
+variable "plan_role_state_kms_key_arn" {
+  description = "ARN of the customer KMS key that encrypts this environment's Terraform state, which the plan role may then decrypt through S3. Empty when the state uses S3's own encryption."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.plan_role_state_kms_key_arn == "" || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.plan_role_state_kms_key_arn))
+    error_message = "plan_role_state_kms_key_arn must be empty or a full KMS key ARN, not an alias."
+  }
+}

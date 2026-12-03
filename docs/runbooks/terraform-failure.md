@@ -94,12 +94,25 @@ one. If only one resource is missing from the state, import that resource in a r
 3. Download the current version and keep it as evidence. State files contain
    secrets: do not attach one to an issue or paste it anywhere.
 4. Copy the chosen version over the current object, so it becomes the newest.
-5. Run a plan. Terraform will stop with a checksum error and print the value
-   it calculated. In the lock table, set the `Digest` attribute of the item
-   whose key is `<bucket>/<key>-md5` to that value.
-6. Run a plan again and read all of it before any apply.
-   - DEV has a plan-only workflow, **Plan dev**.
-   - PROD has none. The deploy workflow plans and applies in one job. You have two choices. Plan from a workstation that can read the production state. Or accept that the next deploy applies what it plans.
+5. Fix the checksum. Terraform keeps an MD5 of the state in the lock table and
+   refuses a state that does not match it. Download the version you restored
+   and compute its MD5:
+
+   ```sh
+   md5sum terraform.tfstate
+   ```
+
+   In the lock table, set the `Digest` attribute of the item whose key is
+   `<bucket>/<key>-md5` to that value. Then delete the downloaded file. Do not
+   wait for an error message to tell you the value: the plan-only workflows
+   keep Terraform's error text off the public log.
+6. Run a plan and read all of it before any apply.
+   - In DEV, run **Plan dev**.
+   - In PROD, run **Plan prod**.
+
+   Both are plan-only workflows. Each prints the action and address of every
+   changed resource, without values, and never takes the state lock. Terraform
+   plans run in CI, not from a workstation.
 7. When the plan shows only what you expect, run the deploy.
 
 The checksum step is how Terraform's S3 backend is documented to behave. It has

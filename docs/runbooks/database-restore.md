@@ -128,46 +128,105 @@ Every function finds the table by its name, and Terraform manages that name. So
 the copy has to end up under the original name. DynamoDB cannot rename a table,
 which makes this a second restore.
 
-There is no maintenance mode. The app is down from step 6.1 until step 6.8.
+There is no maintenance mode. The app is down from step 6.1 until the deploy in
+step 6.7 finishes.
 
-1. **Stop writes.** Set reserved concurrency to 0 on the `api`, `intake`,
-   `analysis`, `worker` and `311-worker` functions. Users will see errors and
-   the API alarms will fire. Phones hold work that has not been sent.
-2. **Back up the copy.** Take an on-demand backup of the restored table.
-3. **Back up the damaged table** as well, in case something on it is needed.
-4. **Remove the damaged table.** Turn off deletion protection on it, then
+1. **Stop everything that uses the table.** Do both of these for every function
+   whose name starts with `good-neighbor-app-<env>-`, not for a chosen few.
+   Several background functions write the table too.
+
+   First turn off every event source mapping, so queued work waits where it is:
+
+   ```sh
+   aws lambda list-event-source-mappings --region us-west-2 \
+     --query 'EventSourceMappings[].[UUID,FunctionArn,State]' --output text
+   aws lambda update-event-source-mapping --region us-west-2 \
+     --uuid <uuid> --no-enabled
+   ```
+
+   Then set each function's reserved concurrency to 0:
+
+   ```sh
+   aws lambda list-functions --region us-west-2 --output text \
+     --query "Functions[?starts_with(FunctionName,'good-neighbor-app-<env>-')].FunctionName"
+   aws lambda put-function-concurrency --region us-west-2 \
+     --function-name <name> --reserved-concurrent-executions 0
+   ```
+
+   The order matters. A queue message that Lambda cannot deliver because of
+   the concurrency limit still counts as a receive. After five receives it
+   moves to the dead-letter queue. Turning the mapping off first avoids that.
+
+   Users will see errors and the API alarms will fire. Phones hold work that
+   has not been sent.
+
+2. **Bring access records forward onto the copy.** Do this before the swap, not
+   after. The copy is older, so access that was removed after the restore time
+   is valid again in it. If the app reopened on the copy as it is, a revoked
+   device could sign in.
+
+   With writes stopped, the damaged table is frozen. Write a script that copies
+   the access records from it onto the copy, and have a second person review
+   it. The record types are in
+   [dynamodb-data-model.md](../dynamodb-data-model.md): devices, device
+   bindings, physical devices, manager memberships, provider manager
+   memberships and enrollments, enrollment grants, and each Site's credential
+   generation.
+
+   The rule for every one of them: the copy must never end with a lower
+   generation, or a more open status, than the damaged table had.
+
+   - If the table was deleted, restore its final system backup to a side table
+     and read the access records from that.
+   - If the damage reached the access records themselves, you cannot trust
+     them. Tell the team lead. Plan to revoke every Site's devices as the first
+     act after the app reopens, and say so in the incident issue.
+
+3. **Back up the copy.** Take an on-demand backup of the restored table.
+4. **Back up the damaged table** as well, in case something on it is needed.
+5. **Remove the damaged table.** Turn off deletion protection on it, then
    delete it. Deleting it also turns its last state into a system backup that
    DynamoDB keeps for 35 days.
-5. **Restore the backup from 6.2** to the original name, `good-neighbor-app-<env>-app`. Use the same encryption setting as step 1.
+6. **Restore the backup from 6.3** to the original name,
+   `good-neighbor-app-<env>-app`. Use the same encryption setting as step 1.
    Wait until it is `ACTIVE`.
-6. **Run the deploy again** (re-run the latest release's deploy run). Terraform
-   finds the table under its usual name and puts back what the restore dropped:
-   tags, expiry, the stream, point-in-time recovery and deletion protection.
-   The new table has a new stream, so Terraform also re-creates the two stream
-   readers.
-7. Read what the apply changed. It should touch the table's settings and the
-   stream readers and nothing else.
-8. **Start writes again.** Check each function from 6.1. If the apply did not
-   put its concurrency back, remove the 0 by hand.
+7. **Run the deploy again** (re-run the latest release's deploy run). This is
+   the step that reopens the app. Terraform finds the table under its usual
+   name and puts back what the restore dropped: tags, expiry, the stream,
+   point-in-time recovery and deletion protection. The new table has a new
+   stream, so Terraform re-creates the two stream readers. It also turns the
+   other mappings back on and resets each function's concurrency.
+8. **Read what the apply changed.** It should touch the table's settings, the
+   mappings and the function concurrency, and nothing else.
+9. **Check nothing is still stopped.** List the mappings and functions again.
+   Every mapping should be `Enabled`. No function should be left at 0 unless
+   Terraform sets it so.
 
 The new table starts its own 35-day recovery window from zero. Keep the backups
-from 6.2 and 6.3 until you are sure you no longer need them.
+from 6.3 and 6.4 until you are sure you no longer need them.
 
 ### 7. Put right what the older data brings back
 
 Going back in time undoes things that should stay done. After a repair of the
 affected records, or after any replace, work through this list:
 
-- **Revoked access comes back.** A device or enrollment revoked after the
-  restore time is valid again. Revoke it again; see
-  [device revocation](device-revocation.md). Used one-time codes are unused
-  again.
+- **Check that revoked access stayed revoked.** In a replace this was done in
+  step 6.2, before the app reopened. Pick a device you know was revoked after
+  the restore time and confirm it cannot sign in. In a repair, check each
+  access record you restored; see [device revocation](device-revocation.md).
+  Never lower a Site's credential generation.
+- **Invitations.** Enrollment invitations are single-use and expire at a fixed
+  time, within a day of being issued. Only a restore time less than a day old
+  can bring a used one back.
+- **Queued work.** When the mappings come back on, jobs that were waiting run
+  against the older data. A job may refer to a record that no longer exists
+  and fail. Expect some messages in the dead-letter queues. Do not redrive
+  them.
 - **311 tickets filed after the restore time still exist** at 311, but the
-  table has no record of them. Do not let them be filed again. Work through them with the 311 team; see [sf311.md](sf311.md). `CreateSR` is never safe to
-  repeat.
+  table has no record of them. Do not let them be filed again. Work through
+  them with the 311 team; see [sf311.md](sf311.md). `CreateSR` is never safe
+  to repeat.
 - **Emails already sent are not unsent.** Do not replay them.
-- **Do not redrive queues** against the older data. A message in a queue may
-  refer to a record that no longer exists.
 - **Outbox rows** that were `pending` at the restore time stay `pending`. A
   restore does not pass through the change stream, so nothing sends them.
   Decide each one by hand; see [recovery.md](recovery.md).

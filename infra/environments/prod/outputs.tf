@@ -90,3 +90,8 @@ output "sf311_queue_url" {
 output "sf311_dlq_url" {
   value = module.app.sf311_dlq_url
 }
+
+output "terraform_plan_role_arn" {
+  description = "Read-only role for plan-prod.yml; set it as AWS_PLAN_ROLE_ARN in the prod-plan GitHub Environment. Null until the deploy passes the state bucket and key alias."
+  value       = module.app.terraform_plan_role_arn
+}

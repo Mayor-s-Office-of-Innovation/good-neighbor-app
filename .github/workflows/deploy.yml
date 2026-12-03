@@ -253,7 +253,13 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: bash "$GITHUB_WORKSPACE/infra/scripts/relinquish-dev-cost-tag.sh"
 
+      # PROD's root uses these two names to create the read-only plan role for
+      # plan-prod.yml. DEV's root declares neither variable, and Terraform
+      # ignores a TF_VAR_ with no matching variable.
       - name: Plan
+        env:
+          TF_VAR_terraform_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_terraform_state_kms_key_alias: ${{ vars.TF_STATE_KMS_KEY_ALIAS }}
         run: terraform plan -out=tfplan
 
       - name: Reject linked-account cost-tag activation changes

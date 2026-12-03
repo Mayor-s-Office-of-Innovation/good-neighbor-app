@@ -142,3 +142,23 @@ variable "posthog_digest_route_confirmed" {
   type        = bool
   default     = false
 }
+
+# The production state bucket and key are named in the GitHub Environment, not in
+# this repository. The deploy and plan workflows pass both in. Left empty (a
+# local validate, a test), no plan role is created.
+variable "terraform_state_bucket" {
+  description = "Name of the bucket holding this environment's Terraform state. Set with terraform_state_kms_key_alias to create the read-only plan role for plan-prod.yml."
+  type        = string
+  default     = ""
+}
+
+variable "terraform_state_kms_key_alias" {
+  description = "Alias (alias/...) of the KMS key that encrypts this environment's Terraform state."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.terraform_state_kms_key_alias == "" || can(regex("^alias/[a-zA-Z0-9/_-]+$", var.terraform_state_kms_key_alias))
+    error_message = "terraform_state_kms_key_alias must be empty or a KMS alias name beginning with alias/."
+  }
+}
