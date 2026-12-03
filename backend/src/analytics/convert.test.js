@@ -724,7 +724,7 @@ describe("convertS3Event backfill", () => {
   /** @type {any} */
   let stateWritten;
 
-  /** @param {{ listFails?: boolean }} [opts] */
+  /** @param {{ listFails?: boolean, formatVersion?: number }} [opts] */
   function lake(opts = {}) {
     calls = [];
     stateWritten = null;
@@ -749,8 +749,14 @@ describe("convertS3Event backfill", () => {
         return json({ manifestFilesS3Key: "raw/AWSDynamoDB/e2/files.json" });
       if (key === "raw/AWSDynamoDB/e2/files.json")
         return json({ dataFileS3Key: "raw/AWSDynamoDB/e2/data/1.json.gz" });
-      if (key?.endsWith("state.json"))
+      if (key?.endsWith("state.json")) {
+        if (opts.formatVersion !== undefined)
+          return {
+            ...json({ formatVersion: opts.formatVersion }),
+            ETag: '"existing"',
+          };
         throw Object.assign(new Error("missing"), { name: "NoSuchKey" });
+      }
       // An empty data file: nothing to write, so no Parquet upload.
       return {};
     });
@@ -782,13 +788,9 @@ describe("convertS3Event backfill", () => {
     expect(ddbSend).not.toHaveBeenCalled();
   });
 
-  it("is on format 4, so a lake converted before compliance terms converts again", () => {
-    expect(FORMAT_VERSION).toBe(4);
-  });
-
-  it("starts a full export of the table without re-converting the trigger export", async () => {
+  it("starts a full export from format 4 without re-converting the trigger export", async () => {
     process.env.ANALYTICS_BACKFILL_ENABLED = "true";
-    lake();
+    lake({ formatVersion: 4 });
     const result = await convertS3Event(event);
     expect(result).toMatchObject({ converted: 1, backfilled: 0 });
     expect(calls).toContain("ListObjectsV2Command raw/");
@@ -802,7 +804,7 @@ describe("convertS3Event backfill", () => {
     });
     // The version waits for the full export to convert.
     expect(stateWritten).toMatchObject({
-      formatVersion: null,
+      formatVersion: 4,
       backfill: { formatVersion: FORMAT_VERSION },
     });
   });

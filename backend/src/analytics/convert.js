@@ -55,7 +55,8 @@ const GRADE_SCORE = {
 };
 
 // Bump when toRow, ENTITY_COLUMNS or key shapes change, so raw exports re-convert.
-export const FORMAT_VERSION = 4;
+// Version 5 re-converts historical task updates to recover action metadata.
+export const FORMAT_VERSION = 5;
 
 // Entities recognized by key shape; see classifyItem(). Anything unrecognized
 // (receipts, counters, pointers, PROVIDER_SEARCH, setup-code items) is
