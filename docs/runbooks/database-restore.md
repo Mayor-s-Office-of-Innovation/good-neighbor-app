@@ -179,8 +179,21 @@ step 6.7 finishes.
    - If the table was deleted, restore its final system backup to a side table
      and read the access records from that.
    - If the damage reached the access records themselves, you cannot trust
-     them. Tell the team lead. Plan to revoke every Site's devices as the first
-     act after the app reopens, and say so in the incident issue.
+     them, so you cannot tell which devices were revoked. Do not reopen with
+     the copy's older access records. Block every device instead, on the copy,
+     before the swap: raise `siteCredentialGeneration` by one on every Site
+     record. Where the damaged table's value can be read and is higher, go one
+     above that.
+
+     A device is allowed in only while its own record carries the same
+     generation as its Site. After this change no device record matches, so
+     every device and every unused invitation is refused. That holds through
+     the deploy and after it, because it is in the data and not in a setting
+     the deploy resets.
+
+     The cost is that every device at every Site must enroll again. Tell the
+     team lead and program staff before the swap, and have new invitations
+     ready.
 
 3. **Back up the copy.** Take an on-demand backup of the restored table.
 4. **Back up the damaged table** as well, in case something on it is needed.
@@ -212,7 +225,9 @@ affected records, or after any replace, work through this list:
 
 - **Check that revoked access stayed revoked.** In a replace this was done in
   step 6.2, before the app reopened. Pick a device you know was revoked after
-  the restore time and confirm it cannot sign in. In a repair, check each
+  the restore time and confirm it cannot sign in. If you blocked every device
+  in step 6.2, confirm that a device which was signed in before the incident
+  is now refused. In a repair, check each
   access record you restored; see [device revocation](device-revocation.md).
   Never lower a Site's credential generation.
 - **Invitations.** Enrollment invitations are single-use and expire at a fixed
