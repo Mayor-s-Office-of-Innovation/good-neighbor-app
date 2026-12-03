@@ -111,12 +111,14 @@ locals {
     worker = {
       function = aws_lambda_function.worker.function_name
       actions  = [aws_sns_topic.alarms.arn]
+      runbook  = "docs/runbooks/recovery.md"
     }
     # Duplicate-detection dispatch (duplicates.tf). Disabled mappings emit no
     # metric, which reads as not breaching.
     "duplicate-dispatch" = {
       function = aws_lambda_function.duplicate_dispatch.function_name
       actions  = local.duplicate_alarm_actions
+      runbook  = "docs/runbooks/duplicate-detection.md"
     }
   }
 }
@@ -125,7 +127,7 @@ resource "aws_cloudwatch_metric_alarm" "stream_age" {
   for_each = local.stream_age_alarms
 
   alarm_name          = "${local.name_prefix}-${each.key}-stream-age"
-  alarm_description   = "The ${each.key} Lambda is more than 5 minutes behind the application table's stream. The function is throttled or cannot keep up; later records on the same shard are waiting. Check the function's throttles, errors and log group. See docs/runbooks/recovery.md."
+  alarm_description   = "The ${each.key} Lambda is more than 5 minutes behind the application table's stream. The function is throttled or cannot keep up; later records on the same shard are waiting. Check the function's throttles, errors and log group. See ${each.value.runbook}."
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
   datapoints_to_alarm = 2

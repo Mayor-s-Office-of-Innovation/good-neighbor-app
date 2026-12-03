@@ -315,6 +315,35 @@ DLQ messages for incident evidence until recovery is verified; do not blindly
 redrive the shared DLQ, which can also contain stream-dispatch failure envelopes.
 
 
+### Stream dispatch failures
+
+The duplicate-dispatch function reads the application table's stream and sends
+duplicate-search jobs to the duplicates queue. Its retry rules are not the
+worker's (`recovery.md`). They are set on `duplicate_analysis_stream` in
+`infra/modules/app/duplicates.tf`:
+
+- A failing record is retried 10 times, then skipped. A record is also skipped
+  at 24 hours old.
+- Each skip puts a message in `<app-prefix>-duplicates-dlq`, so
+  `<app-prefix>-duplicate-dead-letters` fires.
+- `<app-prefix>-duplicate-dispatch-stream-age` fires when the function is more
+  than 5 minutes behind the stream. Later records on the same shard wait
+  behind the failing one.
+
+Skipped records are not retried later. Fixing the fault does not bring them
+back, so do not wait for automatic recovery.
+
+1. Read `/aws/lambda/<app-prefix>-duplicate-dispatch` for the error, then fix
+   or roll back the cause.
+2. The DLQ message has a `DDBStreamBatchInfo` block (shard id, start and end
+   sequence numbers) and no job body. It is a pointer, not a job: do not
+   redrive it. The stream keeps a record for 24 hours from when it was
+   written, so read the skipped records soon if you need to know which rows
+   they were.
+3. Re-send the missed searches with the per-Site recovery command in
+   [Recovering stalled image comparisons](#recovering-stalled-image-comparisons).
+   Run the dry run first and review the selected IDs.
+
 ## Shared comparison pacing and throttling recovery
 
 Dev configures `duplicate_comparison_requests_per_second = 3`, below its dedicated
