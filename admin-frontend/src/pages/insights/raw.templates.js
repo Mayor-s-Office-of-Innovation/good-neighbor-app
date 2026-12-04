@@ -6,7 +6,7 @@ import {
 } from "../../../../frontend/src/i18n/dates.js";
 import { dayInstant } from "../../../../frontend/src/domain/reports-periods.js";
 import { escapeHtml } from "../../dom.js";
-import { jobButtonView, resultBarView } from "./job-action.js";
+import { jobButtonView } from "./job-action.js";
 import { controlRow, select, severityView } from "./overview.templates.js";
 import {
   categoryWord,
@@ -17,6 +17,7 @@ import {
   noDataFor,
   openColumnHead,
   openMarkerCell,
+  periodAlertRow,
   periodLabel,
   severityBand,
 } from "./insights.templates.js";
@@ -173,7 +174,7 @@ export function rawFiltersView(kind, state, options) {
       : "";
   // Phones fold the filter rows away, so the list starts on the first screen.
   return `<div class="insights__controls" id="insights-controls">
-    ${controlRow("period", '<div data-region="period"></div>')}
+    ${periodAlertRow()}
     <button type="button" class="btn-secondary insights__filters-toggle" id="insights-filters-toggle" aria-expanded="false" aria-controls="insights-filter-rows">${escapeHtml(filtersToggleText(kind, state))}</button>
     <div class="insights__filter-rows" id="insights-filter-rows">
       ${controlRow("filter", `${sites}${site.join("")}`)}
@@ -200,7 +201,7 @@ export function rawTabsView(kind, query) {
   }</nav>`;
 }
 
-/** Group by, the count and Export CSV, laid out as on Overview. @param {RawKind} kind @param {RawState} state */
+/** Grouping controls and result summary. @param {RawKind} kind @param {RawState} state */
 export function rawBarView(kind, state) {
   const group =
     kind === "issues"
@@ -216,14 +217,17 @@ export function rawBarView(kind, state) {
           )
           .join("")}</wa-select>`
       : "";
-  return resultBarView({
-    start: group,
-    end: jobButtonView(
-      "insights-export",
-      t("admin.insights.export.button"),
-      "btn-secondary",
-    ),
-  });
+  return `${group ? `<div class="insights__bar-start">${group}</div>` : ""}
+    <div class="insights__resultbar">
+      <div>
+        <p role="status" id="insights-count" class="insights__bar-count" tabindex="-1"></p>
+        <p class="muted insights__interval" data-insights-interval></p>
+      </div>
+      <div class="insights__bar-end">${jobButtonView(
+        "insights-export",
+        t("admin.insights.export.button"),
+      )}</div>
+    </div>`;
 }
 
 /** @param {RawKind} kind @param {Row} reply */
@@ -250,7 +254,7 @@ export function exportDialogView({ kind, count }) {
     <form class="places-modal__card" method="dialog">
       <div class="places-modal__copy">
         <h2 class="places-modal__title" id="insights-export-title">${escapeHtml(countWords(`admin.insights.export.title.${kind}`, count))}</h2>
-        <p class="places-modal__text" id="insights-export-copy">${escapeHtml(countWords(`admin.insights.export.body.${kind}`, count))}</p>
+        <p class="places-modal__text" id="insights-export-copy">${escapeHtml(t(`admin.insights.export.body.${kind}`))}</p>
       </div>
       <div class="places-modal__actions">
         <button class="btn-outline" value="cancel">${escapeHtml(t("common.cancel"))}</button>

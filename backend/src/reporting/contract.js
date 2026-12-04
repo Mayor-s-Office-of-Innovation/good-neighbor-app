@@ -9,10 +9,10 @@ export const S3_TIMEOUTS = Object.freeze({
 });
 
 /** Bump when a projection table gains, loses or renames a column. */
-export const CONTRACT_VERSION = "insights-v4";
+export const CONTRACT_VERSION = "insights-v5";
 
 /** Bump when an endpoint's reply gains, loses or renames a field. */
-export const API_VERSION = "reporting-v3";
+export const API_VERSION = "reporting-v4";
 
 /** Bump when a counting rule changes, even if no column does. */
 export const RULE_VERSION = "2026-12-04";

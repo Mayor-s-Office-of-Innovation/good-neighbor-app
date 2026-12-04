@@ -55,7 +55,8 @@ const GRADE_SCORE = {
 };
 
 // Bump when toRow, ENTITY_COLUMNS or key shapes change, so raw exports re-convert.
-export const FORMAT_VERSION = 4;
+// Version 5 re-converts historical task updates to recover action metadata.
+export const FORMAT_VERSION = 5;
 
 // Entities recognized by key shape; see classifyItem(). Anything unrecognized
 // (receipts, counters, pointers, PROVIDER_SEARCH, setup-code items) is
@@ -269,9 +270,14 @@ const TASK_UPDATE_FIELDS = [
  * @returns {Record<string, unknown>}
  */
 function updateOnly(item) {
-  return Object.fromEntries(
-    Object.entries(item).filter(([k]) => TASK_UPDATE_FIELDS.includes(k)),
-  );
+  return {
+    ...Object.fromEntries(
+      Object.entries(item).filter(([k]) => TASK_UPDATE_FIELDS.includes(k)),
+    ),
+    ...(typeof item.text === "string" && item.text.trim() && { hasText: true }),
+    ...(typeof item.actionSourceTaskId === "string" &&
+      item.actionSourceTaskId.trim() && { propagatedAction: true }),
+  };
 }
 
 // The program contact's name, email and phone stay out; the lake keeps rows forever.

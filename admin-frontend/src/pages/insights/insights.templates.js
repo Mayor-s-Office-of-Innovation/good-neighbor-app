@@ -171,18 +171,38 @@ export function contactWord(contact) {
  * "?" help, opened by click so touch screens can read it too.
  * @param {string} id unique on the page; also names the anchor
  * @param {string} topic what it explains, for its button's name
- * @param {string} text already translated
+ * @param {string | { title: string, body: string }[]} text already translated
+ * @param {boolean} [compact] use the dashboard info icon
  */
-export function helpTip(id, topic, text) {
+export function helpTip(id, topic, text, compact = false) {
+  const content =
+    typeof text === "string"
+      ? escapeHtml(text)
+      : text
+          .map(
+            ({ title, body }) =>
+              `<span class="insights__tip-section"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(body)}</span></span>`,
+          )
+          .join("");
   // Anchor positioning keeps the bubble by its "?"; elsewhere it centres.
-  return `<button type="button" class="btn-plain insights__tip" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">?</button><span id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${escapeHtml(text)}</span>`;
+  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><span id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}</span>`;
 }
 
-/** Says how old the data is and why counts may be short, so no one reads a gap as zero. @param {ReplyMeta | null} meta */
-export function freshnessView(meta) {
+/** Says how old the data is and why counts may be short, so no one reads a gap as zero. @param {ReplyMeta | null} meta @param {boolean} [showQuality] */
+export function freshnessView(meta, showQuality = true) {
   if (!meta)
     return `<p class="muted insights__freshness" data-insights-freshness>${escapeHtml(t("admin.insights.dataAsOfPending"))}</p>`;
   const time = formatInstant(meta.asOf);
+  return `<p class="muted insights__freshness" data-insights-freshness>${escapeHtml(
+    time
+      ? t("admin.insights.dataAsOf", { time })
+      : t("admin.insights.dataAsOfUnknown"),
+  )}</p>${showQuality ? dataQualityView(meta) : ""}`;
+}
+
+/** @param {ReplyMeta | null | undefined} meta */
+export function dataQualityView(meta) {
+  if (!meta) return "";
   const reasons = new Set(meta.dataQuality?.reasons ?? []);
   const coverageStart = meta.dataQuality?.coverageStart;
   // A running period is marked on the period control instead.
@@ -199,17 +219,11 @@ export function freshnessView(meta) {
     (reasons.has("undated_issues") || reasons.has("undated_checks")) &&
       t("admin.insights.quality.undated"),
   ].filter((note) => typeof note === "string");
-  return `<p class="muted insights__freshness" data-insights-freshness>${escapeHtml(
-    time
-      ? t("admin.insights.dataAsOf", { time })
-      : t("admin.insights.dataAsOfUnknown"),
-  )}</p>${
-    notes.length
-      ? `<p class="insights__quality" data-insights-quality role="note"><strong>${escapeHtml(t("admin.insights.quality.label"))}</strong> ${notes
-          .map((note) => `<span>${escapeHtml(note)}</span>`)
-          .join(" · ")}</p>`
-      : ""
-  }`;
+  return notes.length
+    ? `<p class="insights__quality" data-insights-quality role="note"><strong>${escapeHtml(t("admin.insights.quality.label"))}</strong> ${notes
+        .map((note) => `<span>${escapeHtml(note)}</span>`)
+        .join(" · ")}</p>`
+    : "";
 }
 
 const KINDS = /** @type {const} */ ([
@@ -393,6 +407,17 @@ export function periodInterval(host) {
     : asked;
 }
 
+export function periodAlertRow() {
+  return `<div class="insights__crow" data-period-alert-row>
+      <div class="insights__period-heading">
+        <span class="insights__clabel" id="insights-label-period" data-control-label="period">${escapeHtml(t("admin.insights.label.period"))}</span>
+        <button type="button" class="btn-plain insights__period-warning" id="insights-period-warning" aria-label="${escapeHtml(t("admin.insights.period.alerts"))}" aria-expanded="false" aria-controls="insights-period-alerts" hidden><wa-icon name="triangle-exclamation" aria-hidden="true"></wa-icon></button>
+      </div>
+      <div class="insights__cbody"><div data-region="period"></div></div>
+      <div class="insights__period-alerts" id="insights-period-alerts" hidden></div>
+    </div>`;
+}
+
 /** @param {PeriodHost} host @param {HTMLElement} region */
 export function drawPeriodControl(host, region) {
   const interval = periodInterval(host);
@@ -407,7 +432,21 @@ export function drawPeriodControl(host, region) {
             periodOf({ ...interval, kind: "custom" })
           )
         : { from: "", to: "" };
-  const fromReply = !!interval && interval === host.reply?.meta.interval;
+  const meta =
+    interval && interval === host.reply?.meta.interval ? host.reply.meta : null;
+  const alertRow = region.closest("[data-period-alert-row]");
+  if (alertRow) {
+    const warning = alertRow.querySelector("#insights-period-warning");
+    const alerts = alertRow.querySelector("#insights-period-alerts");
+    alerts.innerHTML =
+      incompletePill(interval, meta?.interval?.observedTo ?? null) +
+      dataQualityView(meta);
+    warning.toggleAttribute("hidden", !alerts.innerHTML);
+    if (!alerts.innerHTML) {
+      warning.setAttribute("aria-expanded", "false");
+      alerts.setAttribute("hidden", "");
+    }
+  }
   redrawKeepingFocus(
     region,
     () =>
@@ -416,7 +455,7 @@ export function drawPeriodControl(host, region) {
         kind: host.periodKind,
         draft,
         error: host.periodError,
-        dataTime: fromReply ? (interval.observedTo ?? null) : null,
+        dataTime: alertRow ? null : (meta?.interval?.observedTo ?? null),
       }),
     periodUnchanged,
   );
@@ -424,6 +463,15 @@ export function drawPeriodControl(host, region) {
 
 /** @param {PeriodHost} host @param {Element} button @param {HTMLElement} region @returns {boolean} whether it was a period control */
 export function periodClicked(host, button, region) {
+  if (button.id === "insights-period-warning") {
+    const open = button.getAttribute("aria-expanded") !== "true";
+    button.setAttribute("aria-expanded", String(open));
+    region
+      .closest("[data-period-alert-row]")
+      ?.querySelector("#insights-period-alerts")
+      ?.toggleAttribute("hidden", !open);
+    return true;
+  }
   const interval = periodInterval(host);
   const kind = button.getAttribute("data-period-kind");
   const step = button.getAttribute("data-period-step");

@@ -152,6 +152,7 @@ async function realReplies() {
     "POST reports/insights": await h.postReport(
       event({ body: { siteIds: ["s1"], ...october } }),
     ),
+    "GET reports/insights": await h.listReports(event()),
     "GET reports/{jobId}": await h.getJob(
       event({ path: { jobId: JSON.parse(done.body).job.jobId } }),
     ),
@@ -195,8 +196,6 @@ describe("the admin E2E Insights mock", () => {
     ["reporting/checks/nope", "getCheck", { checkId: "nope" }],
     ["reporting/sites/nope", "getSite", { siteId: "nope" }],
     ["reports/nope", "getJob", { jobId: "nope" }],
-    // POST makes a report there; a read asks for a job of that name.
-    ["reports/insights", "getJob", { jobId: "insights" }],
   ])(
     "answers an unknown ID in %s as the handler does",
     async (path, name, ids) => {

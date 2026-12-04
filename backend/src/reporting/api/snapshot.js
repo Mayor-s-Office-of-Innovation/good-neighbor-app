@@ -140,6 +140,7 @@ export async function openSnapshot(
       schema,
       pathOf: (table) => join(dir, `${table}.parquet`),
       evaluatedAt: manifest.evaluatedAt,
+      hasTrendColumns: manifest.contractVersion === CONTRACT_VERSION,
       unresolvedDays: CONCERN_RULES.unresolvedDays,
     }))
       await conn.run(sql);
@@ -245,7 +246,7 @@ const isExpired = (err) =>
 // Checked first: another contract's columns would fail in DuckDB unexplained, not as this 503.
 /** @param {Record<string, any>} manifest */
 function checkContract(manifest) {
-  if (manifest.contractVersion !== CONTRACT_VERSION)
+  if (![CONTRACT_VERSION, "insights-v4"].includes(manifest.contractVersion))
     throw requestError("snapshot_contract_mismatch", 503);
 }
 

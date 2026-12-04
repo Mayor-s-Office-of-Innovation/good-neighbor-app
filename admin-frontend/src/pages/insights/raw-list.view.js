@@ -259,7 +259,6 @@ class InsightsRawList extends HTMLElement {
       );
       // The list didn't start over after all.
       this.notice = "";
-      this.drawPeriod();
       if (this.rows.length && this.reply) {
         // The last rows stay, under a banner that says they're out of date.
         this.stale = t("admin.insights.raw.stale");
@@ -275,6 +274,7 @@ class InsightsRawList extends HTMLElement {
         this.drawCount();
         this.drawExport();
       }
+      this.drawPeriod();
       this.restoreFocus();
       return;
     }
@@ -401,7 +401,7 @@ class InsightsRawList extends HTMLElement {
 
   drawLoaded() {
     if (!this.reply) return;
-    this.region("freshness").innerHTML = freshnessView(this.reply.meta);
+    this.region("freshness").innerHTML = freshnessView(this.reply.meta, false);
     drawInterval(this, this.reply.meta.interval);
     this.drawPeriod();
     this.drawResults();
@@ -560,7 +560,10 @@ class InsightsRawList extends HTMLElement {
     }
     // A control in the list goes with the redraw; focus then goes to the count.
     if (this.region("results").contains(control)) this.refocus = true;
-    if (this.region("period").contains(control)) {
+    if (
+      control.id === "insights-period-warning" ||
+      this.region("period").contains(control)
+    ) {
       periodClicked(this, control, this.region("period"));
       return;
     }

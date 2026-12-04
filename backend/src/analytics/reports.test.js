@@ -111,9 +111,11 @@ describe("createViews (qodo #11 regression: empty lake)", () => {
     send
       .mockResolvedValueOnce({ KeyCount: 1 })
       .mockResolvedValue({ KeyCount: 0 });
-    // The real read_parquet on s3://bucket-x would fail here (no AWS creds) —
-    // assert on the probe calls; the dedupe-view SQL itself is covered in
-    // lake-views.test.js against a local lake.
+    // Exercise the view creation without letting DuckDB fetch httpfs or
+    // contact S3. lake-views.test.js covers the dedupe SQL on local Parquet.
+    await conn.run(
+      "SET autoinstall_known_extensions = false; SET autoload_known_extensions = false",
+    );
     await expect(
       createViews(conn, "bucket-x", { install: false }),
     ).rejects.toThrow(/No files found|fetch failed|HTTP|IO Error|httpfs/i);

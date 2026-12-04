@@ -156,13 +156,18 @@ test("Issues lists the period's Issues in the server's order, asking for latest 
   );
 });
 
-test("the bar above the list has Group by, then the count, then Export CSV, and the page ends with its interval", async () => {
+test("Raw data grouping precedes the count, date range, and export row", async () => {
   await mountAdmin("/insights/raw/issues?period=2026-10", { insights: true });
   assert.equal(text("#insights-title"), t("admin.insights.raw"));
   const after = window.Node.DOCUMENT_POSITION_FOLLOWING;
   const count = $("#insights-count");
-  assert.ok($("#insights-group").compareDocumentPosition(count) & after);
-  assert.ok(count.compareDocumentPosition($("#insights-export")) & after);
+  assert.ok(
+    $("#insights-group").compareDocumentPosition($("#insights-export")) & after,
+  );
+  const results = count.closest(".insights__resultbar");
+  assert.ok(results.contains($("[data-insights-interval]")));
+  assert.ok(results.contains($("#insights-export")));
+  assert.ok($("#insights-group").compareDocumentPosition(results) & after);
   assert.ok(
     $("#insights-export").compareDocumentPosition($("[data-insights-table]")) &
       after,

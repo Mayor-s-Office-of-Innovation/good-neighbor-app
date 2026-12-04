@@ -42,6 +42,7 @@ test("an admin moves between Manage and Insights pages and back", async ({
     t("admin.insights.overview"),
     t("admin.insights.raw"),
     t("admin.insights.trends"),
+    t("admin.insights.report.history.title"),
   ]);
   await expect(page.locator("#insights-nav")).toHaveCount(0);
   for (const icon of ["chart-pie", "table", "chart-line"]) {

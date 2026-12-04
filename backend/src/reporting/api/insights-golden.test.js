@@ -1,3 +1,4 @@
+import { PDFDocument } from "pdf-lib";
 // Every Insights reply byte for byte, recorded from the in-memory reader, so a
 // new reader can't change a number, a key's order or a sort without failing here.
 
@@ -366,6 +367,21 @@ async function jobCase(route, body, key) {
   await h.runJob(ref);
   const job = await h.getJob(event({ path: { jobId: ref.jobId } }));
   const result = jobStore.results.get(`${ref.ownerKey}/${ref.jobId}`) ?? "";
+  if (route === "postReport") {
+    if (!Buffer.isBuffer(result)) throw new Error("Expected PDF bytes");
+    const pdf = await PDFDocument.load(result);
+    const summary = {
+      title: pdf.getTitle(),
+      pages: pdf.getPages().map((page) => page.getSize()),
+    };
+    const { job: finished } = JSON.parse(job.body);
+    // Font subsetting and PDF compression can change byte size across runtimes.
+    delete finished.result.bytes;
+    return {
+      statusCode: job.statusCode,
+      body: `${created.body}\n${JSON.stringify({ job: finished })}\n${JSON.stringify(summary)}`,
+    };
+  }
   return {
     statusCode: job.statusCode,
     body: `${created.body}\n${job.body}\n${result}`,
