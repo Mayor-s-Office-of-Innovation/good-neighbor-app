@@ -24,13 +24,12 @@ export const OVERVIEW_FILTERS = /** @type {const} */ ([
   "providerId",
   "department",
 ]);
-// Only sorts the server accepts, so a shared link never asks for one it refuses.
+// Sorts exposed by the Overview table.
 export const SITE_SORTS = [
   "name",
   "checksPerDay",
   "overdueLate",
   "maxSeverity",
-  "issuesPer30Days",
 ];
 // Matches SORTS.sites' defaults, so a column's first click sends no dir.
 /** @type {Record<string, "asc" | "desc">} */
@@ -39,7 +38,6 @@ export const SITE_SORT_DIR = {
   checksPerDay: "asc",
   overdueLate: "desc",
   maxSeverity: "desc",
-  issuesPer30Days: "desc",
 };
 
 // Years 2000–2999, the only years the server accepts.
@@ -245,6 +243,7 @@ function pick(params, key, allowed, fallback = "", max = MAX_VALUE) {
 /** @param {string} search */
 export function readOverview(search) {
   const params = new URLSearchParams(search);
+  const sort = pick(params, "sort", SITE_SORTS);
   return {
     q: pick(params, "q", null, "", MAX_SEARCH),
     // Top concerns opens first, so Sites needing attention lead; "all" must be asked for.
@@ -255,9 +254,10 @@ export function readOverview(search) {
     managerId: pick(params, "managerId", null),
     providerId: pick(params, "providerId", null),
     department: pick(params, "department", null),
-    sort: pick(params, "sort", SITE_SORTS, "name"),
+    sort: sort || "name",
     // Empty means the column's own first direction.
-    dir: pick(params, "dir", ["asc", "desc"]),
+    dir:
+      sort || !params.has("sort") ? pick(params, "dir", ["asc", "desc"]) : "",
     // Kept out of the URL: every Site's ID would make each Site link too long to load.
     /** @type {string[]} */
     selected: [],

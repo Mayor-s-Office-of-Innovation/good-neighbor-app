@@ -100,6 +100,19 @@ test("a manager's line carries their ID, so a late name fills in place", () => {
   assert.equal(box.querySelector('[data-manager="pm1"]')?.textContent, "pm1");
 });
 
+test("the overdue share rounds 23 of 80 to 28.8 percent", () => {
+  const box = table([
+    row({
+      activity: { issuesCreated: 80 },
+      response: { overdue: 23, notTimed: 0 },
+    }),
+  ]);
+  assert.equal(
+    box.querySelector("[data-overdue-percent]")?.textContent,
+    t("admin.insights.overduePercent", { value: "28.8" }),
+  );
+});
+
 test("the response column uses only overdue issues and excludes issues without a deadline", () => {
   const box = table([
     row({

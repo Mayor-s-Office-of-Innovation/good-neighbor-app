@@ -1,4 +1,7 @@
-import { issuesWithDuePeriods } from "../../../../frontend/src/domain/reporting-metrics.js";
+import {
+  issuesWithDuePeriods,
+  roundedOverduePercent,
+} from "../../../../frontend/src/domain/reporting-metrics.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 // Kept apart from the element, so its markup can be tested without a page.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
@@ -126,7 +129,7 @@ function overduePercent(row) {
   );
   if (total <= 0) return muted("admin.insights.none");
   const count = row.response.overdue;
-  const value = formatCount(Math.round((count / total) * 1000) / 10);
+  const value = formatCount(roundedOverduePercent(count, total));
   const label = escapeHtml(
     t("admin.insights.overdueShare", {
       count: formatCount(count),

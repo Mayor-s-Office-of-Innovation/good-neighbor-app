@@ -1,4 +1,7 @@
-import { issuesWithDuePeriods } from "../../../../frontend/src/domain/reporting-metrics.js";
+import {
+  issuesWithDuePeriods,
+  roundedOverduePercent,
+} from "../../../../frontend/src/domain/reporting-metrics.js";
 import { PDFDocument, rgb } from "pdf-lib";
 import { addDays, pacificDayStartIso } from "../../lib/pacific-dates.js";
 import {
@@ -122,7 +125,9 @@ function summaryRow(entry) {
       .join(" / "),
     timed > 0
       ? copy("report.pdf.overdue", {
-          percent: number.format((response.overdue / timed) * 100),
+          percent: number.format(
+            roundedOverduePercent(response.overdue, timed),
+          ),
           count: number.format(response.overdue),
           total: number.format(timed),
         })

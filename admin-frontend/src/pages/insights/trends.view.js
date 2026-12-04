@@ -35,6 +35,7 @@ const ACTIONS = [
 ];
 // The Trends API allows up to 50 individually chosen Sites and 50 values per group.
 const LIMIT = 50;
+const SCOPE_DEBOUNCE_MS = 300;
 
 /** @typedef {{ siteId: string, name: string | null, neighborhood: string | null } & Record<string, string | null>} Site */
 /** @typedef {{value: string, sites: number}} GroupOption */
@@ -61,6 +62,8 @@ class InsightsTrends extends HTMLElement {
   siteIds = new Set();
   /** @type {AbortController | undefined} */
   request;
+  /** @type {number | undefined} */
+  scopeTimer;
   group = GROUPS[0];
   scopeMode = "group";
   optionsLoading = false;
@@ -126,6 +129,7 @@ class InsightsTrends extends HTMLElement {
   }
 
   disconnectedCallback() {
+    window.clearTimeout(this.scopeTimer);
     this.request?.abort();
     this.removeEventListener("click", this.clicked);
     this.removeEventListener("change", this.changed);
@@ -197,7 +201,19 @@ class InsightsTrends extends HTMLElement {
     }
   }
 
+  scheduleScopeLoad() {
+    window.clearTimeout(this.scopeTimer);
+    this.request?.abort();
+    showLoading(this.region("results"));
+    this.scopeTimer = window.setTimeout(
+      () => void this.load(),
+      SCOPE_DEBOUNCE_MS,
+    );
+  }
+
   async load() {
+    window.clearTimeout(this.scopeTimer);
+    this.scopeTimer = undefined;
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
@@ -503,7 +519,7 @@ class InsightsTrends extends HTMLElement {
     } else return;
     this.drawScope();
     this.drawLists();
-    void this.load();
+    this.scheduleScopeLoad();
   };
 
   /** @param {string} group @param {string} value @param {boolean} checked */
@@ -567,7 +583,7 @@ class InsightsTrends extends HTMLElement {
     for (const item of controls) item.disabled = maxed && !item.checked;
     this.drawScope();
     this.drawSiteCounts();
-    void this.load();
+    this.scheduleScopeLoad();
   };
 }
 

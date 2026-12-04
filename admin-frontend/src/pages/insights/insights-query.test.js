@@ -272,6 +272,14 @@ test("a shared link keeps a flipped sort, and drops a direction it doesn't offer
   assert.equal(overviewSearch(odd, null), "?sort=checksPerDay");
 });
 
+test("a retired sort drops its direction while a name sort can still be flipped", () => {
+  const retired = readOverview("?sort=issuesPer30Days&dir=desc");
+  assert.equal(retired.sort, "name");
+  assert.equal(sortDir(retired), "asc");
+  assert.equal(overviewSearch(retired, null), "");
+  assert.equal(sortDir(readOverview("?dir=desc")), "desc");
+});
+
 test("Overview ignores filter values it doesn't offer", () => {
   const state = readOverview("?show=compliant&responseState=passed&sort=score");
   // The response and contact filters were cut, so old links drop them.
