@@ -204,6 +204,22 @@ function logRejection({ error, stage, bytes, contentType, sniffedType }) {
   );
 }
 
+// A decoded HEIC is a full-resolution RGBA frame (~100 MB at 24 MP, ~400 MB
+// peak with the codec's own copies). Workers handle a batch's photos
+// concurrently, so HEIC conversions queue here: one frame in memory at a time.
+/** @type {Promise<unknown>} */
+let heicQueue = Promise.resolve();
+/** @returns {Promise<() => void>} resolves, in turn, with this caller's release */
+function heicTurn() {
+  /** @type {() => void} */
+  let release = () => {};
+  const previous = heicQueue;
+  heicQueue = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  return previous.then(() => release);
+}
+
 /**
  * Fit an image within the analyzer's max working size before encoding.
  * Always emits JPEG (the analyzer's baseline type); small images pass through
@@ -230,6 +246,7 @@ export async function downscaleImage(
     sniffedType === "image/heic" && typeMatches(sniffedType, contentType)
       ? loadHeicDecoder()
       : undefined;
+  const release = heic ? await heicTurn() : undefined;
   try {
     // Check the file signature before sharp parses anything (see sniffImageType).
     if (!sniffedType || !typeMatches(sniffedType, contentType)) {
@@ -288,6 +305,8 @@ export async function downscaleImage(
           );
     logRejection({ error, stage, bytes, contentType, sniffedType });
     throw error;
+  } finally {
+    release?.();
   }
   return {
     bytes: result.data,

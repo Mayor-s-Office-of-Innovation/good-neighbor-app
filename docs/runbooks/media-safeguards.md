@@ -73,10 +73,9 @@ To find the source, check the two log markers:
   and the time window. Find entries with CloudWatch Logs Insights:
   `filter marker = "ImageRejected" | stats count() by stage, reason, declaredType, brand`.
 
-HEIC/HEIF is accepted on check-artifact uploads and decoded for analysis, duplicate
-matching, thumbnails and 311 model inputs. The original bytes are retained; only
-working copies are converted. The existing task-photo display path uses the same
-decoder. The decoder rejects AVIF, including AV1 files disguised with HEIC brands.
+HEIC/HEIF is accepted on check-artifact and task-update uploads. Registration
+decodes it once into a JPEG display copy; analysis, duplicate matching, thumbnails
+and 311 model inputs read that copy. The original bytes are retained. The decoder rejects AVIF, including AV1 files disguised with HEIC brands.
 HEIC input is limited to 10 MiB, 40 million pixels and 12,000 pixels per edge.
 
 A rejection with `declaredType=image/jpeg` and `signature=image/heic` means

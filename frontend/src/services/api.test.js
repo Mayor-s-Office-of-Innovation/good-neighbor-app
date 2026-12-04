@@ -1560,7 +1560,7 @@ describe("HEIC original uploads", () => {
       },
     });
     expect(vi.mocked(getUploadRequestId)).toHaveBeenCalledWith(
-      "check:check:item:heic",
+      "check:check:item",
       expect.stringMatching(/^image\/heic:/),
     );
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({

@@ -1,4 +1,9 @@
-import { displayKeyFor } from "../lib/media-display.js";
+import { displayKeyFor, displayKeyOf, isHeic } from "../lib/media-display.js";
+import {
+  InvalidPhoto,
+  removeDisplayImage,
+  storeDisplayImage,
+} from "../media/display.js";
 import {
   evidenceDeletionKey,
   evidencePublicationGuards,
@@ -143,7 +148,7 @@ export const presignUpload = async (event) => {
       body ?? {}
     );
 
-  // HEIC originals are decoded only in the background image processors.
+  // HEIC originals are kept; registration stores a JPEG display copy beside them.
   if (
     typeof contentType !== "string" ||
     !ALLOWED_CONTENT_TYPES.has(contentType)
@@ -469,6 +474,24 @@ export const registerArtifact = async (event) => {
     verifiedContentLength = Number(contentLength);
   }
 
+  // A HEIC photo gets its browser-viewable copy before the row exists, so no
+  // viewer is ever handed an image it cannot show. An explicit analysis restart
+  // re-registers a row that already has its copy. An undecodable photo still
+  // registers: the worker rejects it and the card reports the failure.
+  let displayS3Key;
+  if (hasS3Key && verifiedContentLength && retryRequestId === undefined) {
+    try {
+      displayS3Key = await storeDisplayImage({
+        bucket: getConfig().uploadBucket,
+        key: s3Key,
+        contentType: /** @type {string} */ (contentType),
+        contentLength: verifiedContentLength,
+      });
+    } catch (error) {
+      if (!(error instanceof InvalidPhoto)) throw error;
+    }
+  }
+
   // The requester's locale for analyzer-written text. The analyzer falls back
   // to English on unknown tags, so this is pass-through, not an allowlist.
   const languageValue =
@@ -493,6 +516,7 @@ export const registerArtifact = async (event) => {
     ...(hasAccuracy ? { accuracyMeters } : {}),
     ...(typeof contentType === "string" ? { contentType } : {}),
     ...(verifiedContentLength ? { contentLength: verifiedContentLength } : {}),
+    ...(displayS3Key ? { displayS3Key } : {}),
     ...(hasText ? { text: normalizedText } : {}),
   };
 
@@ -523,7 +547,14 @@ export const registerArtifact = async (event) => {
           ConsistentRead: true,
         }),
       );
-      if (deleted.Item) return jsonResponse(409, { error: "evidence_deleted" });
+      if (deleted.Item) {
+        // The photo was deleted while it registered; its copy must not outlive it.
+        await removeDisplayImage({
+          bucket: getConfig().uploadBucket,
+          displayS3Key,
+        });
+        return jsonResponse(409, { error: "evidence_deleted" });
+      }
       if (
         /** @type {any} */ (err).CancellationReasons?.[1]?.Code !==
         "ConditionalCheckFailed"
@@ -668,6 +699,9 @@ export const registerArtifact = async (event) => {
           ? { latitude: queuedItem.latitude, longitude: queuedItem.longitude }
           : {}),
         ...(queuedItem.s3Key ? { s3Key: queuedItem.s3Key } : {}),
+        ...(queuedItem.s3Key && displayKeyFor(queuedItem) !== queuedItem.s3Key
+          ? { displayS3Key: queuedItem.displayS3Key }
+          : {}),
         ...(queuedItem.text ? { text: queuedItem.text } : {}),
         ...(languageValue ? { language: languageValue } : {}),
       }),
@@ -1108,14 +1142,10 @@ export const presignMedia = async (event) => {
     artifact.thumbS3Key.startsWith(tenantPrefix)
       ? artifact.thumbS3Key
       : undefined;
-  const displayKey = displayKeyFor(artifact);
-  const [downloadUrl, thumbnailUrl, originalUrl] = await Promise.all([
-    sign(displayKey),
+  // A HEIC photo is served as its JPEG display copy; see media/display.js.
+  const [downloadUrl, thumbnailUrl] = await Promise.all([
+    sign(displayKeyFor(artifact)),
     thumbS3Key ? sign(thumbS3Key).catch(() => undefined) : undefined,
-    displayKey !== artifact.s3Key &&
-    ["image/heic", "image/heif"].includes(artifact.contentType)
-      ? sign(artifact.s3Key)
-      : undefined,
   ]);
 
   return jsonResponse(200, {
@@ -1123,7 +1153,6 @@ export const presignMedia = async (event) => {
     s3Key: artifact.s3Key,
     downloadUrl,
     thumbnailUrl,
-    ...(originalUrl ? { originalUrl } : {}),
     expiresIn,
   });
 };
@@ -1140,10 +1169,8 @@ async function removeArtifactObjects({ siteId, checkId, artifact }) {
   if (typeof s3Key !== "string" || !s3Key.startsWith(tenantPrefix)) return;
   const { uploadBucket } = getConfig();
   const keys = new Set([s3Key, thumbnailKeyFor(s3Key)]);
-  if (["image/heic", "image/heif"].includes(artifact?.contentType))
-    keys.add(`${s3Key}.display.webp`);
-  const displayKey = displayKeyFor(artifact ?? {});
-  if (displayKey !== s3Key) keys.add(displayKey);
+  // By name, not by the row's pointer: stored data is untrusted.
+  if (isHeic(artifact?.contentType)) keys.add(displayKeyOf(s3Key));
   if (
     typeof artifact?.thumbS3Key === "string" &&
     artifact.thumbS3Key.startsWith(tenantPrefix)

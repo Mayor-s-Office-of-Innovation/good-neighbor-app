@@ -129,11 +129,7 @@ export class CapturePhoto extends HTMLElement {
       try {
         invalidateMediaUrls(checkId, artifactId);
         const urls = await cachedMediaUrls(checkId, artifactId, { signal });
-        return {
-          src: urls.downloadUrl,
-          originalSrc: urls.originalUrl,
-          release: () => {},
-        };
+        return { src: urls.downloadUrl, release: () => {} };
       } catch {
         /* Offline recovery can use the pending original or cached thumbnail. */
       }

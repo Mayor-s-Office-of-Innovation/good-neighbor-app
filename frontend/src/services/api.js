@@ -1163,7 +1163,7 @@ export async function putMedia(
  * @param {string} checkId
  * @param {string} artifactId
  * @param {{signal?: AbortSignal}} [options]
- * @returns {Promise<{ artifactId: string, s3Key: string, downloadUrl: string, thumbnailUrl?: string, originalUrl?: string, expiresIn: number }>}
+ * @returns {Promise<{ artifactId: string, s3Key: string, downloadUrl: string, thumbnailUrl?: string, expiresIn: number }>}
  */
 export function getMediaUrl(checkId, artifactId, { signal } = {}) {
   return request(
@@ -1513,7 +1513,7 @@ export async function uploadArtifact(
       ? checkpoint
       : await observePhotoStage("presign", telemetry, () =>
           reserveMediaUpload(
-            `check:${checkId}:${tag ?? "photo"}${contentType === "image/heic" ? ":heic" : ""}`,
+            `check:${checkId}:${tag ?? "photo"}`,
             blob,
             (uploadRequestId) =>
               presignArtifact(

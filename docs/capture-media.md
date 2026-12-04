@@ -8,22 +8,23 @@ quality 80, and converts that result to the analyzer's base64 request format
 thumbnails are separate from the original.
 
 HEIC/HEIF originals are identified from their bytes and uploaded with an accurate
-content type. A shared HEVC decoder supplies pixels to analysis and duplicate
-matching; both use their existing normalized JPEG inputs. The analysis worker
-also stores a metadata-free `<s3Key>.display.webp` viewer copy from the same
-normalized image, capped at 1568 pixels. This copy is recorded as `displayS3Key`
-and does not replace the original or change its retention. Task-update photos
-retain their existing 2048-pixel `.display.jpg` rendition. All image-processing
-Lambda bundles include the existing libheif WASM codec, loaded only for HEIC.
+content type. Registration decodes the photo once with the shared HEVC decoder
+and stores a metadata-free `<s3Key>.display.jpg` display copy (JPEG, capped at
+2048 pixels) before the row is written, so the photo is viewable in every
+browser as soon as it exists. Check photos and task-update photos use the same
+function. The copy is recorded as `displayS3Key`; it does not replace the
+original or change its retention, and deleting the photo removes it. Analysis,
+thumbnails, duplicate matching and the 311 classifier read the display copy
+instead of decoding the HEIC again. A HEIC that cannot be decoded still
+registers without a copy, and the analysis worker rejects it as it does any
+undecodable image. All image-processing Lambda bundles include the libheif WASM
+codec, loaded only for HEIC; conversions run one at a time within a process
+because a decoded frame is large.
 
-Media responses return the compatible full image as `downloadUrl` and, when a
-HEIC rendition exists, the preserved original as `originalUrl`. Cookie-backed
-responses use `mediaPath` and `originalMediaPath` respectively. Both have the
-same authorization boundary. The lightbox offers HEIC through a typed picture
-source, so supporting browsers can display the original. Other browsers use the
-compatible full image. If native decoding fails, the viewer tries that compatible
-image before the existing saved-preview recovery. Closing releases both sources.
-No codec is added to the browser bundle. Local previews remain best effort on
+Media responses return the display copy as `downloadUrl` (cookie-backed
+responses, as `mediaPath`), so the lightbox shows the same image in every
+browser. The original is kept in S3 but is not served to viewers. No codec is
+added to the browser bundle. Local previews remain best effort on
 browsers without HEIC decoding; server thumbnails become available after upload.
 
 ## Local data lifetime

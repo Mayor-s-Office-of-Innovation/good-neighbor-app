@@ -24,7 +24,7 @@ class PhotoLightbox extends HTMLElement {
     this.innerHTML = `<dialog class="photo-lightbox" aria-label="${escapeAttr(t("lightbox.dialog.aria"))}">
       <figure class="photo-lightbox__figure">
         <div class="photo-lightbox__image-wrap">
-          <picture><source type="image/heic" /><img class="photo-lightbox__image" alt="" /></picture>
+          <img class="photo-lightbox__image" alt="" />
           <button class="photo-lightbox__close" type="button" aria-label="${escapeAttr(t("lightbox.close.aria"))}"><wa-icon name="xmark" aria-hidden="true"></wa-icon></button>
         </div>
         <figcaption class="photo-lightbox__caption"></figcaption>
@@ -59,7 +59,7 @@ class PhotoLightbox extends HTMLElement {
     return this.querySelector("dialog");
   }
 
-  /** @param {{ src: string, originalSrc?: string, alt?: string, address?: string, capturedAt?: string, trigger?: HTMLElement, hideLocation?: boolean, previewOnly?: boolean }} photo */
+  /** @param {{ src: string, alt?: string, address?: string, capturedAt?: string, trigger?: HTMLElement, hideLocation?: boolean, previewOnly?: boolean }} photo */
   open(photo) {
     if (!this._dialog) return;
     const image = this.querySelector(".photo-lightbox__image");
@@ -81,10 +81,6 @@ class PhotoLightbox extends HTMLElement {
       photo.trigger
         ?.querySelector("capture-photo")
         ?.getAttribute("data-media-key") || "";
-    const nativeSource = this.querySelector("source");
-    if (photo.src && photo.originalSrc)
-      nativeSource?.setAttribute("srcset", photo.originalSrc);
-    else nativeSource?.removeAttribute("srcset");
     image.hidden = !photo.src;
     if (photo.src) image.src = photo.src;
     else image.removeAttribute("src");
@@ -114,7 +110,6 @@ class PhotoLightbox extends HTMLElement {
 
   close() {
     this._cancelPending?.();
-    this.querySelector("source")?.removeAttribute("srcset");
     this.querySelector("img")?.removeAttribute("src");
     this._release?.();
     this._release = null;
@@ -123,7 +118,6 @@ class PhotoLightbox extends HTMLElement {
 
   disconnectedCallback() {
     this._cancelPending?.();
-    this.querySelector("source")?.removeAttribute("srcset");
     this.querySelector("img")?.removeAttribute("src");
     this._release?.();
     this._release = null;
@@ -133,7 +127,6 @@ class PhotoLightbox extends HTMLElement {
   }
 
   _restoreFocus() {
-    this.querySelector("source")?.removeAttribute("srcset");
     this.querySelector("img")?.removeAttribute("src");
     this._release?.();
     this._release = null;
@@ -312,11 +305,6 @@ export async function openPhotoLightbox(host, trigger, screen = trigger) {
   lightbox._release = original?.release;
   const photo = {
     src,
-    originalSrc: offlinePreview
-      ? undefined
-      : original && "originalSrc" in original
-        ? original.originalSrc
-        : trigger.dataset.originalSrc,
     alt: image.alt,
     address: trigger.dataset.photoAddress || "",
     capturedAt: trigger.dataset.photoTime || "",
@@ -342,14 +330,6 @@ export async function openPhotoLightbox(host, trigger, screen = trigger) {
   const failed = async () => {
     clearTimeout(imageTimer);
     if (!isCurrent()) return;
-    if (photo.originalSrc) {
-      // A browser may advertise HEIC but fail on a particular photo. Try the
-      // compatible full image before falling back to a small saved preview.
-      photo.originalSrc = undefined;
-      lightbox.open(photo);
-      imageTimer = setTimeout(() => void failed(), 30000);
-      return;
-    }
     if (fallingBack) {
       lightbox.open({ ...photo, src: "", previewOnly: false });
       lightbox._release?.();

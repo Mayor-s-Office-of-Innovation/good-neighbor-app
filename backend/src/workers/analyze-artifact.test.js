@@ -15,8 +15,6 @@ const {
   enqueueTranslateArtifact,
   storeThumbnail,
   recordThumbnail,
-  storeDisplayImage,
-  recordDisplayImage,
 } = vi.hoisted(() => ({
   ddbSend: vi.fn(),
   getObjectBytes: vi.fn(),
@@ -27,12 +25,6 @@ const {
   enqueueTranslateArtifact: vi.fn(async () => true),
   storeThumbnail: vi.fn(),
   recordThumbnail: vi.fn(),
-  storeDisplayImage: vi.fn(),
-  recordDisplayImage: vi.fn(),
-}));
-vi.mock("../media/display.js", () => ({
-  storeDisplayImage,
-  recordDisplayImage,
 }));
 vi.mock("../media/thumbnail.js", () => ({ storeThumbnail, recordThumbnail }));
 vi.mock("../analysis/translate-enqueue.js", async (importOriginal) => ({
@@ -114,10 +106,6 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async ({ s3Key }) => `${s3Key}.thumb.webp`);
   recordThumbnail.mockReset().mockResolvedValue({});
-  storeDisplayImage
-    .mockReset()
-    .mockResolvedValue(`${baseMsg.s3Key}.display.webp`);
-  recordDisplayImage.mockReset().mockResolvedValue({});
   delete process.env.REVERSE_GEOCODING_ENABLED;
   createAnalyzerClient.mockReturnValue({ analyze });
   process.env.S3_UPLOAD_BUCKET = "bucket";
@@ -918,51 +906,44 @@ it("discards late results after the active generation changes", async () => {
   expect(enqueueTranslateArtifact).not.toHaveBeenCalled();
 });
 
-it("keeps the HEIC source and records its compatible display copy before analysis", async () => {
+it("reads a HEIC photo's display copy instead of decoding the original again", async () => {
   const { downscaleImage } = await import("../media/downscale.js");
   vi.mocked(downscaleImage).mockResolvedValueOnce({
     bytes: Buffer.from("normalized"),
     contentType: "image/jpeg",
   });
   getObjectBytes.mockResolvedValueOnce({
-    bytes: Buffer.from("original-heic"),
-    contentType: "image/heic",
+    bytes: Buffer.from("display-jpeg"),
+    contentType: "image/jpeg",
   });
   analyze.mockResolvedValueOnce(singleLowConcernResponse);
   ddbSend.mockResolvedValue({});
-  await invoke(baseMsg);
-  expect(storeDisplayImage).toHaveBeenCalledWith({
-    bucket: "bucket",
-    s3Key: baseMsg.s3Key,
-    bytes: Buffer.from("normalized"),
-  });
-  expect(recordDisplayImage).toHaveBeenCalledWith(
-    expect.objectContaining({ displayS3Key: baseMsg.s3Key + ".display.webp" }),
-  );
-  expect(analyze.mock.calls[0][0].media[0]).toMatchObject({
-    content_type: "image/jpeg",
-    base64: Buffer.from("normalized").toString("base64"),
-  });
+  const displayS3Key = `${baseMsg.s3Key}.display.jpg`;
+  await invoke({ ...baseMsg, displayS3Key });
   expect(getObjectBytes).toHaveBeenCalledOnce();
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: displayS3Key,
+  });
+  // Derivatives stay named after the original.
+  expect(storeThumbnail).toHaveBeenCalledWith(
+    expect.objectContaining({ s3Key: baseMsg.s3Key }),
+  );
 });
 
-it("retains queue retries when the HEIC display write fails", async () => {
-  const { downscaleImage } = await import("../media/downscale.js");
-  vi.mocked(downscaleImage).mockResolvedValueOnce({
-    bytes: Buffer.from("normalized"),
+it("never reads a display key that is not the original's own sibling", async () => {
+  getObjectBytes.mockResolvedValueOnce({
+    bytes: Buffer.from("original"),
     contentType: "image/jpeg",
   });
-  getObjectBytes.mockResolvedValueOnce({
-    bytes: Buffer.from("original-heic"),
-    contentType: "image/heic",
+  analyze.mockResolvedValueOnce(singleLowConcernResponse);
+  ddbSend.mockResolvedValue({});
+  await invoke({
+    ...baseMsg,
+    displayS3Key: "checks/other-site/chk/photo.display.jpg",
   });
-  storeDisplayImage.mockRejectedValueOnce(
-    new Error("synthetic storage failure"),
-  );
-  expect((await invoke(baseMsg)).batchItemFailures).toHaveLength(1);
-  expect(recordDisplayImage).not.toHaveBeenCalled();
-  expect(analyze).not.toHaveBeenCalled();
-  expect(setObjectTags).not.toHaveBeenCalledWith(
-    expect.objectContaining({ tags: { state: "rejected" } }),
-  );
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: baseMsg.s3Key,
+  });
 });

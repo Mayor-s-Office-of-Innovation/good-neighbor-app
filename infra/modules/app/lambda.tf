@@ -178,9 +178,11 @@ resource "aws_lambda_function" "api" {
   handler          = "index.handler"
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
-  memory_size      = 512
-  timeout          = 29
-  kms_key_arn      = aws_kms_key.app.arn
+  # 1769 MB is where Lambda grants one full vCPU; the HEIC decode done at photo
+  # registration is single-threaded and peaks near 500 MB, so 2048 covers both.
+  memory_size = 2048
+  timeout     = 29
+  kms_key_arn = aws_kms_key.app.arn
 
   tracing_config {
     mode = "Active"

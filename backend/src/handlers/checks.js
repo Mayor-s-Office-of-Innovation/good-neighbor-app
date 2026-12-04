@@ -587,7 +587,6 @@ export const getCheckEvidenceBatch = async (event) => {
               contentType,
               mediaPath,
               thumbnailPath,
-              originalMediaPath,
             }) => ({
               artifactId,
               text,
@@ -597,7 +596,6 @@ export const getCheckEvidenceBatch = async (event) => {
               contentType,
               ...(mediaPath ? { mediaPath } : {}),
               ...(thumbnailPath ? { thumbnailPath } : {}),
-              ...(originalMediaPath ? { originalMediaPath } : {}),
             }),
           ),
           analyses: detail.analyses.map(

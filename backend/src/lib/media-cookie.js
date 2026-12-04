@@ -60,7 +60,7 @@ export function mediaCookiesEnabled(env = process.env) {
  * photo stands in for the original exactly as the presign route does.
  * @param {Record<string, any> | undefined} artifact
  * @param {{ siteId: string, checkId: string, env?: NodeJS.ProcessEnv }} scope
- * @returns {{ mediaPath?: string, thumbnailPath?: string, originalMediaPath?: string }}
+ * @returns {{ mediaPath?: string, thumbnailPath?: string }}
  */
 export function mediaPathsFor(
   artifact,
@@ -76,18 +76,10 @@ export function mediaPathsFor(
     !key.includes("..")
       ? `/${key}`
       : undefined;
-  const original = displayKeyFor(artifact);
-  const mediaPath = pathFor(original);
+  const mediaPath = pathFor(displayKeyFor(artifact));
   if (!mediaPath) return {};
   const thumbnailPath = pathFor(artifact.thumbS3Key);
-  return {
-    mediaPath,
-    ...(thumbnailPath ? { thumbnailPath } : {}),
-    ...(original !== artifact.s3Key &&
-    ["image/heic", "image/heif"].includes(artifact.contentType)
-      ? { originalMediaPath: pathFor(artifact.s3Key) }
-      : {}),
-  };
+  return thumbnailPath ? { mediaPath, thumbnailPath } : { mediaPath };
 }
 
 /**

@@ -113,7 +113,6 @@ export class ArtifactPhoto extends HTMLElement {
       });
       if (!this.isConnected || generation !== this._generation) return;
       this._original = urls.downloadUrl;
-      this._nativeOriginal = urls.originalUrl;
       this._attempts = 0;
       this._show(
         (this._triedOriginal ? urls.downloadUrl : urls.thumbnailUrl) ||
@@ -203,9 +202,6 @@ export class ArtifactPhoto extends HTMLElement {
   _setTrigger(src) {
     if (!this._trigger) return;
     this._trigger.setAttribute("data-full-src", src);
-    if (src && this._nativeOriginal)
-      this._trigger.setAttribute("data-original-src", this._nativeOriginal);
-    else this._trigger.removeAttribute("data-original-src");
     if (this._trigger instanceof HTMLButtonElement)
       this._trigger.disabled = !src;
   }
