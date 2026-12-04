@@ -39,7 +39,7 @@ export async function enqueueCareSubmission(draft) {
     workId: draft.workId,
     kind: draft.kind,
     note: draft.note,
-    createdAt: new Date().toISOString(),
+    createdAt: (draft.editing && draft.createdAt) || new Date().toISOString(),
     status: "pending",
     payload: null,
     revision: draft.revision,
@@ -133,6 +133,7 @@ async function submit(record) {
           }
           record.payload = {
             workId: record.workId,
+            ...(record.createdAt ? { createdAt: record.createdAt } : {}),
             kind: record.kind,
             note: record.note,
             photoIds: record.files.map((entry) => entry.photoId),

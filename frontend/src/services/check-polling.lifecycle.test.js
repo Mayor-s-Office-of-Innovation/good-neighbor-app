@@ -65,6 +65,7 @@ it("finishes the submitted check while a new capture is active", async () => {
   await finalized;
   expect(completeCheck).toHaveBeenCalledWith(previous.id, {
     originSiteId: "site-1",
+    completedAt: previous.submittedAt,
   });
   expect(getCurrentCheck()).toBe(next);
   cancelCheckPolling(previous.id);

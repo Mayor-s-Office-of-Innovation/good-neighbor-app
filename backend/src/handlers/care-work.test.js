@@ -85,6 +85,37 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("Site-scoped proactive care", () => {
+  it("keeps an offline event date and a separate receipt date across retries", async () => {
+    const createdAt = "2026-10-15T23:55:00-07:00";
+    const first = await createCareWork(event({ ...payload(), createdAt }));
+    expect(first.statusCode).toBe(201);
+    const saved = records.get(`SITE#site-a/CARE_WORK#${ID}`);
+    expect(saved).toMatchObject({
+      createdAt: "2026-10-16T06:55:00.000Z",
+      receivedAt: "2026-10-16T12:00:00.000Z",
+      gsi1sk: `2026-10-16T06:55:00.000Z#${ID}`,
+    });
+    vi.setSystemTime((NOW + 86400) * 1000);
+    expect(
+      (await createCareWork(event({ ...payload(), createdAt }))).body,
+    ).toBe(first.body);
+    expect(
+      (
+        await createCareWork(
+          event({ ...payload(), createdAt: "2026-10-16T07:05:00Z" }),
+        )
+      ).statusCode,
+    ).toBe(409);
+  });
+
+  it.each(["", null, "2026-02-30T12:00:00Z", "2026-10-16T12:05:01Z"])(
+    "rejects an invalid care event time %j",
+    async (createdAt) => {
+      const result = await createCareWork(event({ ...payload(), createdAt }));
+      expect(result.statusCode).toBe(400);
+      expect(records.size).toBe(0);
+    },
+  );
   it("logs a fixed option without evidence for a year and returns the same record on replay", async () => {
     const first = await createCareWork(event(payload()));
     expect(first.statusCode).toBe(201);

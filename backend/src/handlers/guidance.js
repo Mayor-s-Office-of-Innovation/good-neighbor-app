@@ -1,5 +1,6 @@
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { randomUUID } from "node:crypto";
+import { eventTimestamp } from "../lib/instants.js";
 import { getConfig } from "../config.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
@@ -129,12 +130,9 @@ function normalizeAssessmentBody(body) {
     };
   });
 
-  const reportedAt =
-    typeof input.reportedAt === "string"
-      ? input.reportedAt
-      : typeof metadata.reported_at === "string"
-        ? metadata.reported_at
-        : new Date().toISOString();
+  const reportedAt = eventTimestamp(
+    input.reportedAt !== undefined ? input.reportedAt : metadata.reported_at,
+  );
 
   return {
     assessmentId:

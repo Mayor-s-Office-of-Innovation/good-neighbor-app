@@ -7,6 +7,9 @@
 
 ## Core reference
 
+- **[date-handling.md](./date-handling.md)** — UTC instants, Pacific calendar and
+  display rules, HUB date formats, client clock validation, and offline event times.
+
 - **[capture-media.md](./capture-media.md)** — perimeter photo storage lifetime, server thumbnails, stable rendering, recovery, and performance checks.
 
 - **[today-load-requests.md](./today-load-requests.md)** — initial Today page request

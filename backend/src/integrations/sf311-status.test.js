@@ -7,6 +7,38 @@ import {
 } from "./sf311-status.js";
 
 describe("SF311 status normalization", () => {
+  it("uses Pacific HUB dates for timeline events and response deadlines", () => {
+    const detail = normalizeSf311Detail({
+      record: {
+        SourceAgencyReceiveDate: "2026-12-03 16:55:10.000",
+        Updates: [
+          {
+            UpdateType: "5",
+            EffectiveDate: "2026-12-03 17:00:00.000",
+            Notes: "Synthetic update",
+          },
+        ],
+      },
+      srNum: "test-ticket",
+      task: { maxAcceptableResponseHours: 4 },
+      now: new Date("2026-12-04T02:00:00Z"),
+    });
+    expect(detail).toMatchObject({
+      submittedAt: "2026-12-04T00:55:10.000Z",
+      expectedResponseAt: "2026-12-04T04:55:10.000Z",
+      responseOverdue: false,
+    });
+    expect(detail.events[0].occurredAt).toBe("2026-12-04T01:00:00.000Z");
+  });
+
+  it("keeps internal UTC fallback dates separate from HUB wall times", () => {
+    const detail = normalizeSf311Detail({
+      record: { SourceAgencyReceiveDate: "2026-03-08 02:30:00" },
+      srNum: "test-ticket",
+      task: { createdAt: "2026-03-08T10:30:00Z" },
+    });
+    expect(detail.submittedAt).toBe("2026-03-08T10:30:00.000Z");
+  });
   it("distinguishes closed, open, and unknown records for safe retries", () => {
     expect(
       serviceRequestClosureState(

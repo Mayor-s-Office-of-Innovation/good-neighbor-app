@@ -90,6 +90,25 @@ describe("guidance handlers", () => {
     delete process.env.GNP_311_SUBMISSION_ENABLED;
   });
 
+  it.each([
+    "",
+    null,
+    "2026-02-30T12:00:00Z",
+    "2026-12-03 16:55:10",
+    "2099-01-01T00:00:00Z",
+  ])(
+    "rejects invalid reportedAt %j before storing an assessment",
+    async (reportedAt) => {
+      const result = await invoke(
+        evaluateAssessment,
+        event({ body: { reportedAt, conditions: [] } }),
+      );
+      expect(result.statusCode).toBe(400);
+      expect(parse(result).error).toBe("invalid_event_timestamp");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "accepts 64 KiB of JSON (base64: %s)",
     async (encoded) => {

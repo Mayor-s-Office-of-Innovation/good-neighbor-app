@@ -256,7 +256,7 @@ async function ensureRemoteCheck(check) {
   if (check.remoteStarted) return;
   await createCheck(
     check.id,
-    { flowType: check.flowType },
+    { flowType: check.flowType, startedAt: check.startedAt },
     { originSiteId: check.siteId },
   );
   check.remoteStarted = true;

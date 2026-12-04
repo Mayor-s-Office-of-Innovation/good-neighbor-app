@@ -478,6 +478,33 @@ describe("registerArtifact", () => {
     text: "north gate clear",
   };
 
+  it.each([
+    "",
+    null,
+    "2026-02-30T12:00:00Z",
+    "2026-12-03 16:55:10",
+    "2099-01-01T00:00:00Z",
+  ])(
+    "rejects invalid capturedAt %j without writing or enqueuing",
+    async (capturedAt) => {
+      const result = await callRegister(
+        artifactEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: {
+            artifactId: "art_1",
+            text: "A synthetic description",
+            capturedAt,
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(400);
+      expect(JSON.parse(result.body).error).toBe("invalid_captured_at");
+      expect(ddbSend).not.toHaveBeenCalled();
+      expect(sqsSend).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects registration after evidence deletion without queueing analysis", async () => {
     ddbSend.mockRejectedValueOnce(
       Object.assign(new Error("deleted"), {

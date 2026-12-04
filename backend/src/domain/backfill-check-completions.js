@@ -58,7 +58,8 @@ export async function backfillCheckCompletions(
           ":check": "CHECK#",
           ":completed": "completed",
         },
-        ProjectionExpression: "pk, sk, checkId, completedAt, flowType",
+        ProjectionExpression:
+          "pk, sk, checkId, completedAt, startedAt, flowType",
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       }),
     );
@@ -76,6 +77,7 @@ export async function backfillCheckCompletions(
         siteId,
         item.checkId,
         item.completedAt,
+        item.startedAt,
       );
       eligible += 1;
       if (!apply) continue;

@@ -5,6 +5,7 @@ import {
 } from "../analysis/guidance/evidence-deletion.js";
 import { restartAnalysis } from "../analysis/artifact-recovery.js";
 import { randomUUID } from "node:crypto";
+import { eventTimestamp } from "../lib/instants.js";
 import {
   GetCommand,
   QueryCommand,
@@ -480,7 +481,12 @@ export const registerArtifact = async (event) => {
   const now = new Date().toISOString();
   // Per-photo capture time. The worker forwards this as the analyzer's
   // `reported_at`, so it must describe THIS artifact, not the batch.
-  const capturedAtValue = typeof capturedAt === "string" ? capturedAt : now;
+  let capturedAtValue;
+  try {
+    capturedAtValue = eventTimestamp(capturedAt, new Date(now));
+  } catch {
+    return jsonResponse(400, { error: "invalid_captured_at" });
+  }
   const item = {
     ...artifactKey(siteId, checkId, artifactId),
     checkId,

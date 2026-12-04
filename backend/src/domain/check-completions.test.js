@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { BatchGetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import {
   checkCompletionRecord,
   completionDay,
@@ -26,7 +26,11 @@ describe("completion records", () => {
       .fn()
       .mockResolvedValueOnce({
         Items: [
-          { checkId: "a", completedAt: "2026-10-13T18:00:00.000Z" },
+          {
+            checkId: "a",
+            startedAt: "2026-10-13T17:59:00.000Z",
+            completedAt: "2026-10-13T18:00:00.000Z",
+          },
           { checkId: "current", completedAt: "2026-10-13T18:00:00.000Z" },
           { checkId: "future", completedAt: "2026-10-13T20:00:00.000Z" },
           {
@@ -39,8 +43,16 @@ describe("completion records", () => {
       })
       .mockResolvedValueOnce({
         Items: [
-          { checkId: "b", completedAt: "2026-10-13T19:00:00.000Z" },
-          { checkId: "d4", completedAt: "2026-10-09T18:00:00.000Z" },
+          {
+            checkId: "b",
+            startedAt: "2026-10-13T18:59:00.000Z",
+            completedAt: "2026-10-13T19:00:00.000Z",
+          },
+          {
+            checkId: "d4",
+            startedAt: "2026-10-09T17:59:00.000Z",
+            completedAt: "2026-10-09T18:00:00.000Z",
+          },
         ],
       });
     expect(
@@ -51,7 +63,7 @@ describe("completion records", () => {
         "2026-10-13T19:00:00.000Z",
         "current",
       ),
-    ).toEqual([2, 1, 0, 0, 1]);
+    ).toEqual([2, 0, 0, 0, 1]);
     expect(send.mock.calls[0][0]).toBeInstanceOf(QueryCommand);
     for (const [command] of send.mock.calls) {
       expect(command.input.ConsistentRead).toBe(true);
@@ -66,5 +78,85 @@ describe("completion records", () => {
       pk: "SITE#site",
       sk: "cursor",
     });
+  });
+
+  it("credits overnight checks to start day, including legacy markers", async () => {
+    const completedAt = "2026-10-13T07:03:00.000Z";
+    const startedAt = "2026-10-13T06:59:00.000Z";
+    const keys = [{ pk: "SITE#site", sk: "CHECK#legacy" }];
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Items: [
+          checkCompletionRecord("site", "new", completedAt, startedAt),
+          checkCompletionRecord("site", "legacy", completedAt),
+        ],
+      })
+      .mockResolvedValueOnce({ UnprocessedKeys: { table: { Keys: keys } } })
+      .mockResolvedValueOnce({
+        Responses: { table: [{ checkId: "legacy", startedAt }] },
+      });
+    expect(
+      await recentCompletionCounts(
+        { send },
+        "table",
+        "site",
+        "2026-10-13T08:00:00.000Z",
+        "current",
+      ),
+    ).toEqual([0, 2, 0, 0, 0]);
+    for (const [command] of send.mock.calls.slice(1)) {
+      expect(command).toBeInstanceOf(BatchGetCommand);
+      expect(command.input.RequestItems.table).toMatchObject({
+        Keys: keys,
+        ConsistentRead: true,
+      });
+    }
+  });
+
+  it("does not return partial counts when legacy headers stay unprocessed", async () => {
+    const keys = [{ pk: "SITE#site", sk: "CHECK#legacy" }];
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Items: [
+          checkCompletionRecord("site", "legacy", "2026-10-13T07:03:00.000Z"),
+        ],
+      })
+      .mockResolvedValue({ UnprocessedKeys: { table: { Keys: keys } } });
+    await expect(
+      recentCompletionCounts(
+        { send },
+        "table",
+        "site",
+        "2026-10-13T08:00:00.000Z",
+        "current",
+      ),
+    ).rejects.toThrow("Incomplete check start history");
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+
+  it("uses a retained legacy header's completion only when its start is unavailable", async () => {
+    const completedAt = "2026-10-13T07:03:00.000Z";
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Items: [
+          checkCompletionRecord("site", "legacy", completedAt),
+          checkCompletionRecord("site", "removed", completedAt),
+        ],
+      })
+      .mockResolvedValueOnce({
+        Responses: { table: [{ checkId: "legacy", completedAt }] },
+      });
+    expect(
+      await recentCompletionCounts(
+        { send },
+        "table",
+        "site",
+        "2026-10-13T08:00:00.000Z",
+        "current",
+      ),
+    ).toEqual([1, 0, 0, 0, 0]);
   });
 });

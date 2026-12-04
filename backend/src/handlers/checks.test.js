@@ -105,6 +105,41 @@ describe("createCheck", () => {
     log.mockRestore();
   });
 
+  it("preserves an offline start separately from server receipt", async () => {
+    send.mockResolvedValueOnce({});
+    const res = await invoke(
+      checkEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { startedAt: "2026-10-12T23:59:00-07:00" },
+      }),
+    );
+    expect(res.statusCode).toBe(201);
+    const row = send.mock.calls[0][0].input.Item;
+    expect(row.startedAt).toBe("2026-10-13T06:59:00.000Z");
+    expect(row.gsi1sk).toBe(row.startedAt);
+    expect(row.startedAtSource).toBe("client");
+    expect(row.receivedAt > row.startedAt).toBe(true);
+  });
+
+  it.each([
+    "",
+    null,
+    "2026-02-30T00:00:00Z",
+    "2026-10-12 23:59:00",
+    "2999-01-01T00:00:00Z",
+  ])("rejects invalid start %s before writing", async (startedAt) => {
+    const res = await invoke(
+      checkEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { startedAt },
+      }),
+    );
+    expect(res.statusCode).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("emits no CheckStarted metric on an idempotent replay", async () => {
     send.mockRejectedValueOnce(
       Object.assign(new Error("exists"), {
@@ -200,11 +235,13 @@ describe("createCheck", () => {
  * @param {object} opts
  * @param {string} [opts.checkId] path param
  * @param {string} [opts.siteClaim] custom:siteId JWT claim
+ * @param {unknown} [opts.body]
  * @returns {import("aws-lambda").APIGatewayProxyEventV2WithJWTAuthorizer}
  */
-function completeEvent({ checkId, siteClaim }) {
+function completeEvent({ checkId, siteClaim, body }) {
   return /** @type {any} */ ({
     pathParameters: checkId ? { checkId } : {},
+    body: body === undefined ? undefined : JSON.stringify(body),
     requestContext: siteClaim
       ? { authorizer: { jwt: { claims: { "custom:siteId": siteClaim } } } }
       : {},
@@ -311,6 +348,111 @@ describe("completeCheck", () => {
     process.env.SQS_QUEUE_URL = "queue";
     process.env.DYNAMO_TABLE = "gnp-test-app";
   });
+
+  it("keeps offline finish and start times through completion and replay", async () => {
+    const startedAt = "2026-10-13T06:59:00.000Z";
+    const completedAt = "2026-10-13T07:03:00.000Z";
+    const header = {
+      ...headerItem(),
+      startedAt,
+      receivedAt: "2026-10-14T18:00:00.000Z",
+      startedAtSource: "client",
+    };
+    send.mockResolvedValueOnce({ Items: [header] }).mockResolvedValueOnce({});
+    const event = completeEvent({
+      checkId: "chk_01",
+      siteClaim: "site-1",
+      body: { completedAt },
+    });
+    expect((await invokeComplete(event)).statusCode).toBe(200);
+    const writes = send.mock.calls[1][0].input.TransactItems;
+    expect(writes[0].Update.ExpressionAttributeValues[":completedAt"]).toBe(
+      completedAt,
+    );
+    expect(
+      writes[0].Update.ExpressionAttributeValues[":now"] > completedAt,
+    ).toBe(true);
+    expect(writes[1].Put.Item).toMatchObject({ startedAt, completedAt });
+    send
+      .mockResolvedValueOnce({ Items: [{ ...header, status: "completed" }] })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("already complete"), {
+          name: "TransactionCanceledException",
+        }),
+      );
+    expect((await invokeComplete(event)).statusCode).toBe(200);
+    expect(send.mock.calls[3][0].input.TransactItems[1].Put.Item).toEqual(
+      writes[1].Put.Item,
+    );
+  });
+
+  it.each([
+    "",
+    null,
+    "2026-02-30T00:00:00Z",
+    "2026-10-12 23:59:00",
+    "2999-01-01T00:00:00Z",
+  ])("rejects invalid completion %s before reading", async (completedAt) => {
+    expect(
+      (
+        await invokeComplete(
+          completeEvent({
+            checkId: "chk_01",
+            siteClaim: "site-1",
+            body: { completedAt },
+          }),
+        )
+      ).statusCode,
+    ).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects completion before a new header's start", async () => {
+    send.mockResolvedValueOnce({
+      Items: [
+        {
+          ...headerItem(),
+          startedAt: "2026-10-13T18:00:00.000Z",
+          receivedAt: "2026-10-13T18:00:00.000Z",
+          startedAtSource: "client",
+        },
+      ],
+    });
+    const res = await invokeComplete(
+      completeEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { completedAt: "2026-10-13T17:00:00Z" },
+      }),
+    );
+    expect(res.statusCode).toBe(400);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, "server"])(
+    "allows an offline finish before an upload-time start (%s)",
+    async (startedAtSource) => {
+      send
+        .mockResolvedValueOnce({
+          Items: [
+            {
+              ...headerItem(),
+              startedAt: "2026-10-14T18:00:00.000Z",
+              startedAtSource,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({});
+      const res = await invokeComplete(
+        completeEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: { completedAt: "2026-10-13T17:00:00Z" },
+        }),
+      );
+      expect(res.statusCode).toBe(200);
+    },
+  );
 
   it("does not record single-problem completions in capture guidance", async () => {
     send
@@ -1120,7 +1262,13 @@ describe("getCaptureGuidance", () => {
     send
       .mockResolvedValueOnce({ Item: { status: "ready" } })
       .mockResolvedValueOnce({
-        Items: [{ checkId: "old", completedAt: "2026-10-13T18:00:00.000Z" }],
+        Items: [
+          {
+            checkId: "old",
+            startedAt: "2026-10-13T17:59:00.000Z",
+            completedAt: "2026-10-13T18:00:00.000Z",
+          },
+        ],
       });
     const res = await invokeGuidance({
       startedAt: "2026-10-13T19:00:00Z",

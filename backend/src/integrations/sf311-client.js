@@ -6,6 +6,8 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import { getConfig } from "../config.js";
 import { observeSf311Request } from "./sf311-observability.js";
+import { hubDateTime } from "./sf311-dates.js";
+export { hubDateTime } from "./sf311-dates.js";
 
 const SOURCE_AGENCY = "76";
 const SENDING_AGENCY = "76";
@@ -20,17 +22,6 @@ let secretsClient;
 
 /** @type {Map<string, { username: string, password: string }>} */
 const basicAuthCache = new Map();
-
-/**
- * @param {Date} date
- * @returns {string}
- */
-export function hubDateTime(date) {
-  return date
-    .toISOString()
-    .replace("T", " ")
-    .replace(/\.\d{3}Z$/, "");
-}
 
 /**
  * @param {string} value

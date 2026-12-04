@@ -1,4 +1,5 @@
 import { t } from "../../../../frontend/src/i18n/i18n.js";
+import { formatDateTime } from "../../../../frontend/src/i18n/dates.js";
 import { escapeHtml } from "../../dom.js";
 
 /**
@@ -143,7 +144,7 @@ function formatImportDate(value) {
   const date = new Date(value || "");
   return Number.isNaN(date.getTime())
     ? "Not available"
-    : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+    : formatDateTime(date, { dateStyle: "medium" });
 }
 
 /** @param {string | null | undefined} value */
@@ -151,7 +152,7 @@ function formatImportTime(value) {
   const date = new Date(value || "");
   return Number.isNaN(date.getTime())
     ? "Not available"
-    : new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(date);
+    : formatDateTime(date, { timeStyle: "short" });
 }
 
 /** @param {any[]} rows */

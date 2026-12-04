@@ -95,6 +95,10 @@ describe("capture scorecard finalization", () => {
 
     expect(waitForAnalyses).toHaveBeenCalledWith("check-1", { expected: 1 });
     expect(completeCheck).toHaveBeenCalledTimes(1);
+    expect(completeCheck).toHaveBeenCalledWith("check-1", {
+      originSiteId: undefined,
+      completedAt: makeDraft().submittedAt,
+    });
     expect(markScorecardDone).toHaveBeenCalledExactlyOnceWith("check-1");
   });
 
