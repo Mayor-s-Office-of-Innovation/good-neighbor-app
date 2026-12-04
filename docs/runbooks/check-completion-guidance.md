@@ -21,8 +21,8 @@ The marker key remains based on completion time; its `startedAt` supplies the
 credit day. Legacy markers without `startedAt` read that field from the check
 header with consistent batch reads. This date correction requires no new
 backfill or readiness marker on an already initialized table. Missing headers
-do not count; storage reads that remain unprocessed fail instead of returning
-partial guidance.
+do not count. If reads remain unprocessed after three spaced attempts, those
+checks are credited to their finish day for that request.
 
 ## Rollout and historical migration
 
