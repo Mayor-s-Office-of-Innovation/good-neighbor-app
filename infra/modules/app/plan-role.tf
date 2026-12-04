@@ -1,9 +1,11 @@
-# Read-only role for plan-dev.yml, so a person can read a plan before anything changes.
-# Any job in the plan Environment can assume it from any branch, so that Environment's
-# required reviewers decide who can read the dev state.
+# Read-only role for plan-dev.yml and plan-prod.yml, so a person can read a plan
+# before anything changes. Any job in the plan Environment can assume it, so that
+# Environment's required reviewers decide who can read the environment's state.
 
 locals {
   plan_role_enabled = var.plan_role_github_subject != ""
+
+  plan_role_lock_table_arn = var.plan_role_lock_table == "" ? "" : "arn:aws:dynamodb:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:table/${var.plan_role_lock_table}"
 }
 
 data "aws_iam_policy_document" "plan_assume" {
@@ -56,6 +58,25 @@ data "aws_iam_policy_document" "plan" {
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.support_origin.arn]
+  }
+
+  # PROD keeps its state under its own key (infra/bootstrap/prod-state). Reading
+  # the state object needs this; only through S3, so the role cannot use the
+  # key on anything else.
+  dynamic "statement" {
+    for_each = var.plan_role_state_kms_key_arn != "" ? [var.plan_role_state_kms_key_arn] : []
+
+    content {
+      sid       = "DecryptTerraformState"
+      effect    = "Allow"
+      actions   = ["kms:Decrypt"]
+      resources = [statement.value]
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["s3.${data.aws_region.current.name}.amazonaws.com"]
+      }
+    }
   }
 
   statement {
@@ -112,7 +133,6 @@ data "aws_iam_policy_document" "plan" {
       "cognito-idp:ListUsers",
       "cognito-idp:ListUsersInGroup",
       "dynamodb:BatchGetItem",
-      "dynamodb:GetItem",
       "dynamodb:GetRecords",
       "dynamodb:PartiQLSelect",
       "dynamodb:Query",
@@ -130,6 +150,35 @@ data "aws_iam_policy_document" "plan" {
       "xray:BatchGetTraces",
     ]
     resources = ["*"]
+  }
+
+  statement {
+    # Same reason as above. The state lock table is left out when it is named:
+    # Terraform reads the state's checksum from it, and without that read a plan
+    # passes on a state the deploy would refuse.
+    sid           = "DenyItemReads"
+    effect        = "Deny"
+    actions       = ["dynamodb:GetItem"]
+    resources     = local.plan_role_lock_table_arn == "" ? ["*"] : null
+    not_resources = local.plan_role_lock_table_arn == "" ? null : [local.plan_role_lock_table_arn]
+  }
+
+  # In the lock table, only this state's checksum item. The lock item beside it
+  # names who is running Terraform, and other states keep their items there too.
+  dynamic "statement" {
+    for_each = local.plan_role_lock_table_arn != "" ? [local.plan_role_lock_table_arn] : []
+
+    content {
+      sid       = "DenyOtherLockTableItems"
+      effect    = "Deny"
+      actions   = ["dynamodb:GetItem"]
+      resources = [statement.value]
+      condition {
+        test     = "ForAnyValue:StringNotEquals"
+        variable = "dynamodb:LeadingKeys"
+        values   = ["${var.plan_role_state_object}-md5"]
+      }
+    }
   }
 
   statement {

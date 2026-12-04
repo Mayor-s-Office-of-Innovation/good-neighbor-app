@@ -19,9 +19,12 @@ import { gzipSync } from "node:zlib";
 const script = fileURLToPath(
   new URL("./unpack-lambda-dist.sh", import.meta.url),
 );
-const workflow = fileURLToPath(
-  new URL("../../.github/workflows/plan-dev.yml", import.meta.url),
-);
+const workflows = ["plan-dev.yml", "plan-prod.yml"].map((name) => ({
+  name,
+  path: fileURLToPath(
+    new URL(`../../.github/workflows/${name}`, import.meta.url),
+  ),
+}));
 
 /**
  * Packs `files` into an archive, unpacks it into a fresh checkout and returns
@@ -166,13 +169,15 @@ test("refuses a member that climbs out with ..", () => {
   }
 });
 
-test("plan-dev.yml downloads outside the checkout and unpacks only through the script", () => {
-  const text = readFileSync(workflow, "utf8");
-  const download = text.match(
-    /uses: actions\/download-artifact@[\s\S]*?path: (.+)/,
-  );
-  assert.ok(download, "no download-artifact step");
-  assert.match(download[1], /runner\.temp/);
-  assert.doesNotMatch(text, /tar -x/);
-  assert.match(text, /infra\/scripts\/unpack-lambda-dist\.sh/);
-});
+for (const workflow of workflows) {
+  test(`${workflow.name} downloads outside the checkout and unpacks only through the script`, () => {
+    const text = readFileSync(workflow.path, "utf8");
+    const download = text.match(
+      /uses: actions\/download-artifact@[\s\S]*?path: (.+)/,
+    );
+    assert.ok(download, "no download-artifact step");
+    assert.match(download[1], /runner\.temp/);
+    assert.doesNotMatch(text, /tar -x/);
+    assert.match(text, /infra\/scripts\/unpack-lambda-dist\.sh/);
+  });
+}
