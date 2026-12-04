@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     /** @type {Parameters<typeof import("../analysis/duplicates/image-matcher.js").createComparisonClient>[0][]} */ ([]),
   records: new Map(),
   beforeSend: vi.fn(),
+  beforeTransaction: vi.fn(),
   writes:
     /** @type {(import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput | import("@aws-sdk/lib-dynamodb").PutCommandInput)[]} */ ([]),
   sends: /** @type {object[]} */ ([]),
@@ -69,6 +70,7 @@ vi.mock("../db.js", () => ({
         };
       }
       if ("TransactItems" in input) {
+        state.beforeTransaction(input);
         state.writes.push(input);
         for (const entry of input.TransactItems ?? [])
           if (entry.Put?.Item)
@@ -144,6 +146,7 @@ beforeEach(() => {
   state.writes = [];
   state.sends = [];
   state.beforeSend.mockReset();
+  state.beforeTransaction.mockReset();
   state.compare.mockReset();
   state.clientOptions = [];
   delete process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND;
@@ -316,31 +319,120 @@ it("matches late-available prior captures without waiting for client guidance; w
     ),
   ).toBe(true);
 });
-it("a target amendment during comparison retries duplicate work instead of publishing a stale flag", async () => {
-  const { event, target } = setup();
+it("records incomplete coverage and requeues the search when the amended projection is published", async () => {
+  const { event, current, target } = setup();
   const compare = state.compare.getMockImplementation();
   if (!compare) throw new Error("Missing test comparison implementation");
-  state.compare.mockImplementation(async (request) => {
+  const amended = {
+    ...target,
+    concerns: [{ ...target.concerns[0], explanation: "changed" }],
+  };
+  state.compare.mockImplementationOnce(async (request) => {
     const result = await compare(request);
-    state.records.set(target.sk, {
-      ...target,
-      concerns: [{ ...target.concerns[0], explanation: "changed" }],
-    });
+    state.records.set(target.sk, amended);
     return result;
   });
-  const result = await handler(
-    /** @type {import("aws-lambda").SQSEvent} */ (event),
-    /** @type {import("aws-lambda").Context} */ ({}),
-    () => {},
-  );
-  expect(result).toEqual({
-    batchItemFailures: [{ itemIdentifier: "message" }],
+
+  expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+  const key = `DUP_RESULT#source:photo#${analysisRevision(current)}`;
+  expect(state.records.get(key)).toMatchObject({
+    processingState: "incomplete",
+    possibleDuplicate: null,
+    failedCandidateIds: ["target:photo"],
+    candidateRevisions: [],
   });
+
   expect(
-    [...state.records.values()].some(
-      (row) =>
-        row.sk?.startsWith("DUP_RESULT#") && row.possibleDuplicate === true,
+    await runJob({
+      Records: [
+        {
+          messageId: "amended",
+          body: JSON.stringify({
+            siteId: "site",
+            checkId: "target",
+            artifactId: "photo",
+            revision: analysisRevision(amended),
+          }),
+        },
+      ],
+    }),
+  ).toEqual({ batchItemFailures: [] });
+  expect(state.sends).toContainEqual({
+    QueueUrl: "queue",
+    MessageBody: event.Records[0].body,
+  });
+  expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+  expect(state.records.get(key)).toMatchObject({
+    processingState: "complete",
+    possibleDuplicate: true,
+  });
+});
+
+it("finds a current match even when another candidate projection is stale", async () => {
+  const { event, current, target } = setup();
+  const other = addPeer("other", "2026-10-14T09:30:00.000Z");
+  state.records.set(other.sk, {
+    ...other,
+    s3Key: "site/other",
+    contentType: "image/jpeg",
+  });
+  state.records.set(target.sk, {
+    ...target,
+    concerns: [{ ...target.concerns[0], explanation: "changed" }],
+  });
+
+  expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+  expect(
+    state.records.get(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
+  ).toMatchObject({
+    possibleDuplicate: true,
+    failedCandidateIds: ["target:photo"],
+    conditionResults: [{ duplicateOf: { observationId: "other:photo" } }],
+  });
+});
+
+it.each([
+  ["2026-10-14T10:00:00Z", "complete", false],
+  ["2026-10-14T10:02:00Z", "incomplete", null],
+])(
+  "respects historical eligibility when the candidate was resolved at %s",
+  async (resolvedAt, processingState, possibleDuplicate) => {
+    const { event, current, projection } = setup();
+    state.records.set(projection.sk, { ...projection, resolvedAt });
+    expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+    expect(state.compare).not.toHaveBeenCalled();
+    expect(
+      state.records.get(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
+    ).toMatchObject({
+      processingState,
+      possibleDuplicate,
+    });
+  },
+);
+
+it("returns the SQS failure before restarting a search close to Lambda timeout", async () => {
+  const { event, current, target } = setup();
+  const compare = state.compare.getMockImplementation();
+  if (!compare) throw new Error("Missing comparison stub");
+  state.compare.mockImplementationOnce(async (request) => {
+    const response = await compare(request);
+    state.records.delete(target.sk);
+    return response;
+  });
+  const remainingTime = vi.fn(() => 5_000);
+  expect(
+    await handler(
+      /** @type {import("aws-lambda").SQSEvent} */ (event),
+      {
+        .../** @type {import("aws-lambda").Context} */ ({}),
+        getRemainingTimeInMillis: remainingTime,
+      },
+      () => {},
     ),
+  ).toEqual({ batchItemFailures: [{ itemIdentifier: "message" }] });
+  expect(remainingTime).toHaveBeenCalledOnce();
+  expect(
+    state.records.has(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
   ).toBe(false);
 });
 it("an old source revision does no model work", async () => {
@@ -364,11 +456,12 @@ it("does not publish incremental positives for an artifact removed during compar
     state.records.delete("CHECK#target#ART#photo");
     return response;
   });
-  await handler(
-    /** @type {import('aws-lambda').SQSEvent} */ (event),
-    /** @type {import('aws-lambda').Context} */ ({}),
+  const result = await handler(
+    /** @type {import("aws-lambda").SQSEvent} */ (event),
+    /** @type {import("aws-lambda").Context} */ ({}),
     () => {},
   );
+  expect(result).toEqual({ batchItemFailures: [] });
   expect(
     [...state.records.keys()].some((key) => key.startsWith("DUP_ISSUE#")),
   ).toBe(false);
@@ -378,6 +471,81 @@ it("does not publish incremental positives for an artifact removed during compar
         row.sk?.startsWith("DUP_RESULT#") && row.possibleDuplicate === true,
     ),
   ).toBe(false);
+});
+
+it("rebuilds against the amended candidate when its new projection is available", async () => {
+  const { event, current, target, projection } = setup();
+  const compare = state.compare.getMockImplementation();
+  if (!compare) throw new Error("Missing comparison stub");
+  state.compare.mockImplementationOnce(async (request) => {
+    const response = await compare(request);
+    const amended = {
+      ...target,
+      concerns: [{ ...target.concerns[0], explanation: "changed" }],
+    };
+    state.records.set(target.sk, amended);
+    state.records.set(projection.sk, {
+      ...projection,
+      revision: analysisRevision(amended),
+    });
+    return response;
+  });
+  const result = await handler(
+    /** @type {import("aws-lambda").SQSEvent} */ (event),
+    /** @type {import("aws-lambda").Context} */ ({}),
+    () => {},
+  );
+  expect(result).toEqual({ batchItemFailures: [] });
+  const saved = state.records.get(
+    `DUP_RESULT#source:photo#${analysisRevision(current)}`,
+  );
+  expect(saved.conditionResults[0].duplicateOf.revision).toBe(
+    analysisRevision(state.records.get(target.sk)),
+  );
+});
+
+it("acknowledges a source deleted during a guarded write", async () => {
+  const { event, current } = setup();
+  state.beforeTransaction.mockImplementation(
+    (
+      /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput} */ input,
+    ) => {
+      if (
+        !input.TransactItems?.some((entry) =>
+          entry.Put?.Item?.sk.startsWith("DUP_ISSUE#"),
+        )
+      )
+        return;
+      state.records.delete("CHECK#source#ART#photo");
+      throw Object.assign(new Error("private transaction detail"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+      });
+    },
+  );
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const result = await handler(
+      /** @type {import("aws-lambda").SQSEvent} */ (event),
+      /** @type {import("aws-lambda").Context} */ ({}),
+      () => {},
+    );
+    expect(result).toEqual({ batchItemFailures: [] });
+    expect(
+      state.records.has(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
+    ).toBe(false);
+    const logs = log.mock.calls.map(([line]) => JSON.parse(line));
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "duplicate_match_guard_failed",
+        reason: "match_write_condition_changed",
+        outcome: "refreshing",
+      }),
+    );
+    expect(JSON.stringify(logs)).not.toContain("private transaction detail");
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it("bootstraps missing candidate history without calling normal analysis", async () => {

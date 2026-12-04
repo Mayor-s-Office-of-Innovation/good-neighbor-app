@@ -4,6 +4,7 @@ import {
 } from "./pages/insights/insights-routes.js";
 
 const ROUTES = [
+  ["policies", /^\/policies\/?$/],
   ...INSIGHTS_ROUTES,
   ANALYTICS_ROUTE,
   [

@@ -396,3 +396,9 @@ variable "plan_role_state_kms_key_arn" {
     error_message = "plan_role_state_kms_key_arn must be empty or a full KMS key ARN, not an alias."
   }
 }
+
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
+}

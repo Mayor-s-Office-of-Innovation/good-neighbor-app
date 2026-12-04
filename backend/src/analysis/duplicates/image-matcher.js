@@ -298,12 +298,13 @@ export function markUnassessedCandidates(result, allCandidates) {
  * assessed youngest first until each issue has a high-confidence match.
  * Failed assessments keep unmatched conditions unknown; only a completed,
  * fully assessed search can establish a negative.
- * @param {{source:ImageObservation,candidates:ImageObservation[],compare:Compare,onBatch?:(response:ComparisonResponse,mode:string)=>Promise<void>,onProgress?:(progress:{conditionResults:ConditionOutcome[],comparisons:Comparison[],elapsedMs:number,phase?:string})=>Promise<void>,exhaustive?:boolean,strategy?:"combined"|"legacy",fastOnly?:boolean}} input
+ * @param {{source:ImageObservation,candidates:ImageObservation[],unavailableCandidates?:Pick<ImageObservation,"id"|"conditions">[],compare:Compare,onBatch?:(response:ComparisonResponse,mode:string)=>Promise<void>,onProgress?:(progress:{conditionResults:ConditionOutcome[],comparisons:Comparison[],elapsedMs:number,phase?:string})=>Promise<void>,exhaustive?:boolean,strategy?:"combined"|"legacy",fastOnly?:boolean}} input
  * @returns {Promise<{matcherVersion:string,sourceId:string,sourceRevision:string,status:string,possibleDuplicate:boolean|null,suggestions:Comparison[],comparisons:Comparison[],failedCandidateIds:string[],candidateCount:number,assessedCandidateCount:number,unassessedCandidateIds:string[],calls:number,executions:{mode:string,comparisonVersion:string,modelId:string}[],conditionSuggestions:{source_condition_id:string,candidate_condition_id:string,candidateId:string}[],conditionResults:ConditionOutcome[],latency:{totalMs:number,comparisonMs:number,firstPositiveMs:number|null,fastPhaseMs:number|null},fastCandidateIds:string[],metadataDeferredCandidateIds:string[]}>}
  */
 export async function matchImages({
   source,
   candidates,
+  unavailableCandidates = [],
   compare,
   onBatch,
   onProgress,
@@ -355,7 +356,7 @@ export async function matchImages({
   /** @type {Comparison[]} */
   const rows = [];
   /** @type {string[]} */
-  const failures = [];
+  const failures = unavailableCandidates.map((candidate) => candidate.id);
   /** @type {{mode:string,comparisonVersion:string,modelId:string}[]} */
   const executions = [];
   let calls = 0;
@@ -796,6 +797,7 @@ export async function matchImages({
       row.condition_matches.length > 0 &&
       row.confidence !== "low",
   );
+  const allCandidates = [...candidates, ...unavailableCandidates];
   /** @type {ConditionOutcome[]} */
   const conditionResults = (source.conditions ?? []).map((condition) => {
     const target = matches
@@ -815,7 +817,7 @@ export async function matchImages({
         !rows.some((row) => row.candidate_id === candidate.id) &&
         !failures.includes(candidate.id),
     );
-    const failedCandidateCount = candidates.filter(
+    const failedCandidateCount = allCandidates.filter(
       (candidate) =>
         failures.includes(candidate.id) &&
         candidate.conditions?.some((c) => c.category === condition.category),
@@ -888,9 +890,9 @@ export async function matchImages({
     suggestions: matches,
     comparisons: rows,
     failedCandidateIds: failures,
-    candidateCount: candidates.length,
+    candidateCount: allCandidates.length,
     assessedCandidateCount: rows.length,
-    unassessedCandidateIds: candidates
+    unassessedCandidateIds: allCandidates
       .filter((c) => !rows.some((row) => row.candidate_id === c.id))
       .map((c) => c.id),
     calls,

@@ -2,7 +2,7 @@
 
 ## TODO: Add Other Review Requirements
 
-Claude uses this file when you trigger the [code review skill](https://code.claude.com/docs/en/code-review).  
+Claude uses this file when you trigger the [code review skill](https://code.claude.com/docs/en/code-review).
 
 Claude's default code review skill (ask your Claude to check in its latest [system prompt](https://github.com/Piebald-AI/claude-code-system-prompts)) is pretty limited.  So for anything you think is important to review for, this is one way to try to make sure it happens before code gets to PR.
 

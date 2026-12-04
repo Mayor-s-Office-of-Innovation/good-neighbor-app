@@ -1,4 +1,15 @@
 import {
+  getPolicyDraft,
+  savePolicyDraft,
+  validatePolicyDraft,
+  suggestPolicyTranslations,
+  previewPolicyScenario,
+  importPolicyDraft,
+  createPolicyRelease,
+  listPolicyReleases,
+  getPolicyRelease,
+} from "../handlers/admin-policies.js";
+import {
   getSystemControls,
   putSystemControls,
 } from "../handlers/system-controls.js";
@@ -342,6 +353,15 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "GET /admin/v1/session": getAdminSession,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
+  "GET /admin/v1/policy/draft": getPolicyDraft,
+  "PUT /admin/v1/policy/draft": savePolicyDraft,
+  "POST /admin/v1/policy/validate": validatePolicyDraft,
+  "POST /admin/v1/policy/translations": suggestPolicyTranslations,
+  "POST /admin/v1/policy/preview": previewPolicyScenario,
+  "POST /admin/v1/policy/import": importPolicyDraft,
+  "POST /admin/v1/policy/releases": createPolicyRelease,
+  "GET /admin/v1/policy/releases": listPolicyReleases,
+  "GET /admin/v1/policy/releases/{releaseId}": getPolicyRelease,
   "GET /admin/v1/admin-users": listAdminUsers,
   "POST /admin/v1/admin-users": inviteAdminUser,
   "POST /admin/v1/admin-users/lookup": lookupAdminInvitation,

@@ -79,6 +79,7 @@ module "app" {
   # Measured saturation of the shared 3/s gate; production keeps the module default.
   duplicate_worker_maximum_concurrency = 20
   enable_duplicate_detection           = var.enable_duplicate_detection
+  enable_policy_editor                 = var.enable_policy_editor
   enable_cloudwatch_omni               = var.enable_cloudwatch_omni
   cloudwatch_omni_members              = var.cloudwatch_omni_members
   cloudwatch_omni_sso_permission_sets  = var.cloudwatch_omni_sso_permission_sets

@@ -190,6 +190,7 @@ resource "aws_lambda_function" "api" {
     variables = merge({
       SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN = aws_secretsmanager_secret.support_origin.arn
       DUPLICATE_DETECTION_ENABLED        = tostring(var.enable_duplicate_detection)
+      POLICY_EDITOR_ENABLED              = tostring(var.enable_policy_editor)
       DYNAMO_TABLE                       = aws_dynamodb_table.app.name
       COGNITO_USER_POOL_ID               = aws_cognito_user_pool.users.id
       SQS_QUEUE_URL                      = aws_sqs_queue.submissions.url

@@ -70,6 +70,7 @@ what it does not fix, who to tell, and the last drill.
 
 ## Operations
 
+- **[Policy authoring](./runbooks/policy-editor.md)** — supervisor drafts, reachability validation, inactive release packages, and the coordinated activation boundary ([ADR 0023](./adr/0023-policy-authoring-and-prepared-releases.md)).
 - **[Omni deployment permissions](./runbooks/deploy-cloudwatch-omni.md)** — external
   deployment-role permissions for SSO role discovery, the Omni stack and Dataset integration.
 

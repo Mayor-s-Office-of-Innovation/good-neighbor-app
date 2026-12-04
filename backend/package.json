@@ -40,6 +40,7 @@
     "duplicates:images": "node --env-file=.env.duplicates scripts/evaluate-image-duplicates.mjs",
     "local:duplicates": "node --env-file=../.env.local scripts/local-duplicates.mjs",
     "support:check": "node scripts/check-support-knowledge.mjs",
+    "policy:categories": "node scripts/policy-category-source.mjs",
     "support:evaluate": "node scripts/evaluate-support.mjs",
     "test:site-details": "node scripts/test-site-admin-propagation.mjs",
     "insights:data": "node scripts/insights-data.mjs",
