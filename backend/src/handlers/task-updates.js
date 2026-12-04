@@ -17,6 +17,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config.js";
 import { jsonResponse, readJsonBody } from "../http.js";
+import { eventTimestamp } from "../lib/instants.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import { headObject, setObjectTags } from "../s3.js";
 import { is311SubmissionEnabled } from "../analysis/guidance/app-actions.js";
@@ -468,6 +469,12 @@ export const registerTaskUpdateMedia = async (event) => {
     contentLength > MAX_OBJECT_BYTES
   )
     return jsonResponse(400, { error: "Invalid update media" });
+  let capturedAt;
+  try {
+    capturedAt = eventTimestamp(input.capturedAt);
+  } catch {
+    return jsonResponse(400, { error: "invalid_captured_at" });
+  }
   let object;
   try {
     object = await headObject({ bucket: uploadBucket, key: s3Key });
@@ -516,10 +523,7 @@ export const registerTaskUpdateMedia = async (event) => {
       contentType,
       contentLength,
       displayS3Key,
-      capturedAt:
-        typeof input.capturedAt === "string"
-          ? input.capturedAt
-          : new Date().toISOString(),
+      capturedAt,
     });
   } catch (error) {
     if (

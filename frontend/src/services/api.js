@@ -684,7 +684,7 @@ export function revokeManagerDeviceBinding(bindingId) {
  * the `idempotency-key` header (not the body), so a replay can't duplicate the
  * header. `siteId` is server-derived.
  * @param {string} checkId
- * @param {{ flowType?: "perimeter" | "single-problem" }} [body]
+ * @param {{ flowType?: "perimeter" | "single-problem", startedAt?: string }} [body]
  * @returns {Promise<{ checkId: string, status: string, startedAt?: string }>}
  */
 export function createCheck(
@@ -706,9 +706,13 @@ export function createCheck(
  * @param {string} checkId
  * @returns {Promise<{ checkId: string, status: string, grade: (string|null), issueCount: number, maxSeverity: number }>}
  */
-export function completeCheck(checkId, { originSiteId = undefined } = {}) {
+export function completeCheck(
+  checkId,
+  { originSiteId = undefined, completedAt = undefined } = {},
+) {
   return request("POST", `/v1/checks/${encodeURIComponent(checkId)}/complete`, {
     originSiteId,
+    ...(completedAt !== undefined ? { body: { completedAt } } : {}),
   });
 }
 

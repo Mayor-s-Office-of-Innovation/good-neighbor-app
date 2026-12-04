@@ -1463,7 +1463,7 @@ export function generateYear(opts = {}) {
             issueCount,
             maxSeverity,
           });
-          // A Check counts on the day it finished, which may be after midnight.
+          // Markers remain indexed by completion; credit belongs to the start day.
           const doneDay = pacificDateKey(doneMs);
           if (!single)
             items.push({
@@ -1471,10 +1471,11 @@ export function generateYear(opts = {}) {
               sk: `CHECK_COMPLETION#${doneDay}#${iso(doneMs)}#${checkId}`,
               checkId,
               completedAt: iso(doneMs),
+              startedAt: iso(startMs),
             });
           tally(
             siteId,
-            doneDay,
+            pacificDateKey(startMs),
             single ? "singleIssueReports" : "completedPerimeterChecks",
           );
         } else tally(siteId, pacificDateKey(startMs), "unfinishedChecks");

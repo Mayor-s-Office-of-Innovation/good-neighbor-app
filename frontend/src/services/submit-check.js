@@ -113,7 +113,11 @@ export function submitErrorMessage(err) {
 
 async function finalizeCaptureScorecard(
   checkId,
-  { expectedArtifacts = undefined, originSiteId = undefined } = {},
+  {
+    expectedArtifacts = undefined,
+    originSiteId = undefined,
+    completedAt = undefined,
+  } = {},
 ) {
   startRun("captureScorecard", { checkId });
   const endAnalyze = span("captureScorecard:wait", {
@@ -132,8 +136,11 @@ async function finalizeCaptureScorecard(
 
   const endComplete = span("captureScorecard:completeCheck");
   const completion = await withLeg("complete", () =>
-    originSiteId
-      ? completeCheck(checkId, { originSiteId })
+    originSiteId || completedAt !== undefined
+      ? completeCheck(checkId, {
+          originSiteId,
+          ...(completedAt !== undefined ? { completedAt } : {}),
+        })
       : completeCheck(checkId),
   );
   endComplete({ grade: completion?.grade, issues: completion?.issueCount });
@@ -283,6 +290,7 @@ export function finalizeCaptureScorecardInBackground(
       return finalizeCaptureScorecard(checkId, {
         expectedArtifacts,
         originSiteId: check?.siteId,
+        completedAt: check?.submittedAt,
       });
     })
     .then(async (result) => {

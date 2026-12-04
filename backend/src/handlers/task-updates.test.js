@@ -618,6 +618,37 @@ describe("task update handlers", () => {
     expect(storeThumbnail).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["2026-10-13T07:03:00-07:00", 201, "2026-10-13T14:03:00.000Z"],
+    ["2026-10-13 07:03:00", 400, undefined],
+    ["yesterday", 400, undefined],
+  ])(
+    "normalizes or rejects capturedAt %j",
+    async (capturedAt, status, saved) => {
+      send
+        .mockResolvedValueOnce({
+          Item: { taskId: "task-1", status: "in_progress", checkId: "check-1" },
+        })
+        .mockResolvedValueOnce({});
+      const response = await registerTaskUpdateMedia(
+        event({
+          checkId: "check-1",
+          artifactId: "photo-1",
+          s3Key: "checks/site-1/check-1/photo-1",
+          contentType: "image/jpeg",
+          contentLength: 1024,
+          capturedAt,
+        }),
+      );
+      expect(response.statusCode).toBe(status);
+      if (saved)
+        expect(
+          send.mock.calls[1][0].input.TransactItems[0].Put.Item.capturedAt,
+        ).toBe(saved);
+      else expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not redo the thumbnail on an exact retry that already has one", async () => {
     const conflict = new Error("conflict");
     conflict.name = "TransactionCanceledException";
