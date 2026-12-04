@@ -12,7 +12,20 @@ const { send, queue311Filing } = vi.hoisted(() => ({
   send: vi.fn(),
   queue311Filing: vi.fn(),
 }));
-vi.mock("../../db.js", () => ({ ddb: { send } }));
+const readPolicy = vi.fn(
+  /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
+    async (_command) => ({})
+  ),
+);
+vi.mock("../../db.js", () => ({
+  ddb: {
+    send: (/** @type {any} */ command) =>
+      command instanceof GetCommand &&
+      command.input.ProjectionExpression === "policyBinding"
+        ? readPolicy(command)
+        : send(command),
+  },
+}));
 vi.mock("./sf311-filing-queue.js", () => ({ queue311Filing }));
 
 const {

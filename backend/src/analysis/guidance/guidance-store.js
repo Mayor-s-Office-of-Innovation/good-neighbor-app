@@ -42,6 +42,7 @@ import {
   mergeAppActionResults,
 } from "./app-actions.js";
 import { queue311Filing } from "./sf311-filing-queue.js";
+import { readCheckPolicy } from "./check-policy.js";
 import { activeCatalog, catalogForPolicyVersion } from "./catalog-registry.js";
 import { logServerError } from "../../lib/log-server-error.js";
 import { shortCodePart } from "../../lib/short-codes.js";
@@ -515,6 +516,7 @@ function currentAssessmentKey(siteId, checkId, lineageId) {
  */
 export async function storeEvaluatedAssessment(input, options) {
   let catalog = options.catalog ?? activeCatalog();
+  let rubricVersion = input.rubricVersion;
   const now = (options.now ?? new Date()).toISOString();
   const idFactory = options.idFactory ?? randomUUID;
 
@@ -526,11 +528,6 @@ export async function storeEvaluatedAssessment(input, options) {
         assessmentId: input.previousAssessmentId,
       })
     : null;
-  if (!options.catalog && previous?.assessment?.policyVersion) {
-    catalog = catalogForPolicyVersion(
-      String(previous.assessment.policyVersion),
-    );
-  }
   if (
     previous &&
     (!previous.assessment ||
@@ -541,6 +538,25 @@ export async function storeEvaluatedAssessment(input, options) {
       "InvalidAssessmentRevision",
       "Previous assessment must belong to the same check",
     );
+  }
+  if (!options.catalog && previous?.assessment?.policyVersion) {
+    catalog = catalogForPolicyVersion(
+      String(previous.assessment.policyVersion),
+    );
+    rubricVersion =
+      typeof previous.assessment.rubricVersion === "string"
+        ? previous.assessment.rubricVersion
+        : rubricVersion;
+  } else if (!options.catalog) {
+    const policy = await readCheckPolicy(
+      options.tableName,
+      input.siteId,
+      input.checkId,
+    );
+    if (policy) {
+      catalog = catalogForPolicyVersion(policy.policyVersion);
+      rubricVersion = policy.rubricVersion;
+    }
   }
   if (previous?.assessment?.supersededByAssessmentId) {
     throw namedError(
@@ -807,7 +823,7 @@ export async function storeEvaluatedAssessment(input, options) {
     checkId: input.checkId,
     status: assessmentStatus,
     policyVersion: catalog.policyVersion,
-    rubricVersion: input.rubricVersion,
+    rubricVersion,
     grade: input.grade,
     assessmentRevision: 0,
     lineageId,

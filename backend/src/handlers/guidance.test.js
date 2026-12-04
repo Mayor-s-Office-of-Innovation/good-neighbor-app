@@ -11,7 +11,20 @@ const { send, enqueueTranslateArtifact } = vi.hoisted(() => ({
   send: vi.fn(),
   enqueueTranslateArtifact: vi.fn(async () => true),
 }));
-vi.mock("../db.js", () => ({ ddb: { send } }));
+const readPolicy = vi.fn(
+  /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
+    async (_command) => ({})
+  ),
+);
+vi.mock("../db.js", () => ({
+  ddb: {
+    send: (/** @type {any} */ command) =>
+      command instanceof GetCommand &&
+      command.input.ProjectionExpression === "policyBinding"
+        ? readPolicy(command)
+        : send(command),
+  },
+}));
 // Shared-link validation is exercised in duplicates/links.test.js; these handler
 // tests isolate request/response and existing completion behavior.
 vi.mock("../analysis/duplicates/links.js", () => ({
@@ -160,6 +173,14 @@ describe("guidance handlers", () => {
   });
 
   it("evaluates an analyzer-style assessment and persists guidance records", async () => {
+    readPolicy.mockResolvedValueOnce({
+      Item: {
+        policyBinding: {
+          policyVersion: "actions-escalations-v10",
+          rubricVersion: "2.0.0",
+        },
+      },
+    });
     mockTaskShortIdAllocation();
     send.mockResolvedValueOnce({});
 
@@ -207,6 +228,8 @@ describe("guidance handlers", () => {
     expect(writes[0].Put.Item).toMatchObject({
       pk: "SITE#site-1",
       sk: "ASSESSMENT#asm-1",
+      policyVersion: "actions-escalations-v10",
+      rubricVersion: "2.0.0",
       checkId: "chk-1",
       grade: "Poor",
       reportedAt: "2026-08-18T12:00:00.000Z",

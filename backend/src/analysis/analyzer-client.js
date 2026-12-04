@@ -108,6 +108,7 @@ export class AnalyzerError extends Error {
  * @param {AnalyzeMetadata} input.metadata
  * @param {AnalyzeMedia[]} input.media
  * @param {string} [input.requestId] threaded to `caller.request_id` for tracing
+ * @param {{rubricId: string, rubricVersion: string}} [input.rubric] version pinned to the originating check
  * @param {string} [input.appId] threaded to `caller.app_id`
  * @param {string} [input.language] BCP-47 tag the analyzer writes the
  *   `translations` copies of `user_friendly_label`/`description` in
@@ -120,6 +121,7 @@ export function buildAnalyzeRequest({
   requestId,
   appId,
   language,
+  rubric = { rubricId: RUBRIC_ID, rubricVersion: RUBRIC_VERSION },
 }) {
   /** @type {Record<string, string>} */
   const caller = {};
@@ -127,8 +129,8 @@ export function buildAnalyzeRequest({
   if (requestId !== undefined) caller.request_id = requestId;
 
   return {
-    rubric_id: RUBRIC_ID,
-    rubric_version: RUBRIC_VERSION,
+    rubric_id: rubric.rubricId,
+    rubric_version: rubric.rubricVersion,
     metadata,
     media,
     // Never let the analyzer persist our media — GNP owns retention.
@@ -160,7 +162,7 @@ export function buildAnalyzeRequest({
 
 /**
  * @typedef {object} AnalyzerClient
- * @property {(input: { metadata: AnalyzeMetadata, media: AnalyzeMedia[], requestId?: string, appId?: string, language?: string }) => Promise<AnalysisResponse>} analyze
+ * @property {(input: { metadata: AnalyzeMetadata, media: AnalyzeMedia[], requestId?: string, appId?: string, language?: string, rubric?: {rubricId: string, rubricVersion: string} }) => Promise<AnalysisResponse>} analyze
  * @property {(analysisId: string, conditionId: string, input: { description: string, requestId?: string, appId?: string, language?: string }) => Promise<unknown>} editCondition
  * @property {(analysisId: string, conditionId: string, input?: { reason?: { key: "not_a_problem" | "other", note?: string }, requestId?: string, appId?: string }) => Promise<unknown>} rejectCondition
  * @property {(input: { classifierId: string, evidence: ClassifierEvidence, requestId?: string, appId?: string }) => Promise<unknown>} classifyEvidence
@@ -386,13 +388,14 @@ export function createAnalyzerClient({
         },
       });
     },
-    async analyze({ metadata, media, requestId, appId, language }) {
+    async analyze({ metadata, media, requestId, appId, language, rubric }) {
       const body = buildAnalyzeRequest({
         metadata,
         media,
         requestId,
         appId,
         language,
+        rubric,
       });
       return /** @type {Promise<AnalysisResponse>} */ (
         request("/v1/analyses", { method: "POST", body, auth: true })

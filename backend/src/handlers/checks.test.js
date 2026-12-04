@@ -77,6 +77,11 @@ describe("createCheck", () => {
       gsi1pk: "SITE#site-1",
       checkId: "chk_01",
       status: "in_progress",
+      policyBinding: {
+        rubricId: "good-neighbor-app",
+        rubricVersion: "3.0.0",
+        policyVersion: "actions-escalations-v11",
+      },
       issueCount: 0,
       maxSeverity: 0,
     });

@@ -64,6 +64,16 @@ describe("buildAnalyzeRequest", () => {
     expect(body.media).toBe(media);
   });
 
+  it("uses the check's rubric reference when supplied", () => {
+    const body = buildAnalyzeRequest({
+      metadata,
+      media,
+      rubric: { rubricId: "good-neighbor-app", rubricVersion: "1.0.0" },
+    });
+    expect(body.rubric_id).toBe("good-neighbor-app");
+    expect(body.rubric_version).toBe("1.0.0");
+  });
+
   it("omits caller when no ids are given", () => {
     const body = buildAnalyzeRequest({ metadata, media });
     expect(body).not.toHaveProperty("caller");

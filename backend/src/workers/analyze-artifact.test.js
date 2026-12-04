@@ -1,4 +1,4 @@
-import { PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { singleLowConcernResponse } from "../analysis/fixtures/single-low-concern.js";
 
@@ -31,7 +31,20 @@ vi.mock("../analysis/translate-enqueue.js", async (importOriginal) => ({
   .../** @type {any} */ (await importOriginal()),
   enqueueTranslateArtifact,
 }));
-vi.mock("../db.js", () => ({ ddb: { send: ddbSend } }));
+const readPolicy = vi.fn(
+  /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
+    async (_command) => ({})
+  ),
+);
+vi.mock("../db.js", () => ({
+  ddb: {
+    send: (/** @type {any} */ command) =>
+      command instanceof GetCommand &&
+      command.input.ProjectionExpression === "policyBinding"
+        ? readPolicy(command)
+        : ddbSend(command),
+  },
+}));
 vi.mock("../s3.js", () => ({ getObjectBytes, setObjectTags }));
 vi.mock("../integrations/reverse-geocoder.js", () => ({ reverseGeocodePhoto }));
 vi.mock("../media/downscale.js", () => ({
@@ -96,6 +109,7 @@ function metricLines(log, marker) {
 beforeEach(() => {
   vi.restoreAllMocks();
   ddbSend.mockReset();
+  readPolicy.mockReset().mockResolvedValue({});
   getObjectBytes.mockReset();
   setObjectTags.mockReset().mockResolvedValue({});
   analyze.mockReset();
@@ -116,6 +130,50 @@ beforeEach(() => {
 });
 
 describe("analyze-artifact worker", () => {
+  it.each([true, false])(
+    "requires the pinned rubric (match: %s)",
+    async (matches) => {
+      const rubric = { id: "good-neighbor-app", version: "3.0.0" };
+      readPolicy.mockResolvedValueOnce({
+        Item: {
+          policyBinding: { rubricId: rubric.id, rubricVersion: rubric.version },
+        },
+      });
+      analyze.mockResolvedValue({
+        ...singleLowConcernResponse,
+        rubric: matches ? rubric : singleLowConcernResponse.rubric,
+      });
+      ddbSend.mockResolvedValue({});
+
+      await invoke({ ...baseMsg, s3Key: undefined });
+
+      expect(readPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          input: {
+            TableName: "gnp-test-app",
+            Key: { pk: "SITE#site-1", sk: "CHECK#chk_01" },
+            ConsistentRead: true,
+            ProjectionExpression: "policyBinding",
+          },
+        }),
+      );
+      expect(analyze).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rubric: { rubricId: rubric.id, rubricVersion: rubric.version },
+        }),
+      );
+      const record = ddbSend.mock.calls[0][0].input.Item;
+      if (matches) {
+        expect(record.rubricVersion).toBe(rubric.version);
+      } else {
+        expect(record).toMatchObject({
+          status: "failed",
+          error: { code: "rubric_version_mismatch" },
+        });
+      }
+    },
+  );
+
   it("enqueues a background translate job for the stored concerns", async () => {
     getObjectBytes.mockResolvedValue({
       bytes: Buffer.from("img-bytes"),

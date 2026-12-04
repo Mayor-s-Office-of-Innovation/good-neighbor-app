@@ -29,7 +29,12 @@ may overlap lower-priority rules only if every rule remains reachable.
 Prepared releases are **inactive**. This authoring implementation has no activation
 endpoint, active-policy pointer, analyzer mutation, or change to the compiled
 catalog registry. Existing assessments and tasks continue to use their original
-catalogs. The running analyzer rubric pin is unchanged.
+catalogs. New checks capture the bundled analyzer rubric ID and version and the
+bundled guidance catalog version at creation. Workers request that rubric and
+reject responses reporting a different rubric. Guidance uses the bound catalog
+for the first assessment and retains the policy on later assessment revisions.
+Checks created before this binding was introduced continue to use the legacy
+defaults when no version is already stored.
 
 The companion analyzer currently packages rubric JSON in its Lambda artifacts;
 its rubric API only reads those assets. Dynamic activation therefore requires a
