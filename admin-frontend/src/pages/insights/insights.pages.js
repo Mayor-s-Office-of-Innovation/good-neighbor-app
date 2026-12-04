@@ -2,6 +2,7 @@
 import "./insights.css";
 import "./overview.view.js";
 import "./raw-list.view.js";
+import "./logged-activity.view.js";
 import "./raw-record.view.js";
 import "./site.view.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -31,6 +32,7 @@ const pageTitle = (route) =>
 
 /** @param {{ name: string, id: string }} route @param {string} search filters included */
 export function insightsPageView(route, search) {
+  const logged = route.name === "insights-activity";
   const raw = /^insights-(issue|check)s?$/.test(route.name);
   const checks = route.name.startsWith("insights-check");
   // A record takes the list's place on the page, so it has no list tabs.
@@ -40,7 +42,7 @@ export function insightsPageView(route, search) {
   return `<section class="insights" id="insights-page" aria-labelledby="insights-title">
     ${
       // Raw data draws its own title row, for Export CSV; Site and record pages name what only their data knows.
-      raw || route.name === "insights-site"
+      raw || logged || route.name === "insights-site"
         ? ""
         : `<div class="page-head"><h1 id="insights-title" tabindex="-1">${escapeHtml(pageTitle(route))}</h1></div>`
     }
@@ -51,11 +53,13 @@ export function insightsPageView(route, search) {
           ? `<insights-site data-site-id="${escapeHtml(decodeSegment(route.id))}" data-here="${escapeHtml(here)}"></insights-site>`
           : record
             ? `<insights-record data-kind="${checks ? "check" : "issue"}" data-id="${escapeHtml(decodeSegment(route.id))}"></insights-record>`
-            : raw
-              ? `<insights-raw-list data-kind="${checks ? "checks" : "issues"}"></insights-raw-list>`
-              : route.name === "insights-reports"
-                ? "<insights-past-reports></insights-past-reports>"
-                : "<insights-trends></insights-trends>"
+            : logged
+              ? `<insights-logged-activity data-kind="${route.id === "complaints" ? "complaints" : "proactive-care"}"></insights-logged-activity>`
+              : raw
+                ? `<insights-raw-list data-kind="${checks ? "checks" : "issues"}"></insights-raw-list>`
+                : route.name === "insights-reports"
+                  ? "<insights-past-reports></insights-past-reports>"
+                  : "<insights-trends></insights-trends>"
     }
   </section>`;
 }

@@ -140,6 +140,10 @@ export async function openSnapshot(
       schema,
       pathOf: (table) => join(dir, `${table}.parquet`),
       evaluatedAt: manifest.evaluatedAt,
+      hasLoggedActivity: Object.hasOwn(
+        manifest.rowCounts ?? {},
+        "logged_activity",
+      ),
       hasTrendColumns: manifest.contractVersion === CONTRACT_VERSION,
       unresolvedDays: CONCERN_RULES.unresolvedDays,
     }))
@@ -250,6 +254,14 @@ function checkContract(manifest) {
     throw requestError("snapshot_contract_mismatch", 503);
 }
 
+/** @param {Record<string, any>} manifest */
+const snapshotTables = (manifest) =>
+  Object.keys(TABLE_SCHEMAS).filter(
+    (name) =>
+      name !== "logged_activity" ||
+      Object.hasOwn(manifest.rowCounts ?? {}, name),
+  );
+
 /** @param {string} dir */
 const removeDir = (dir) => () => rm(dir, { recursive: true, force: true });
 
@@ -274,7 +286,7 @@ export function dirSource(dir) {
       // Copied, since a rebuild swaps the folder in place under any open views.
       const copy = await mkdtemp(join(tmpdir(), "insights-snapshot-"));
       try {
-        for (const name of [...Object.keys(TABLE_SCHEMAS), "manifest"]) {
+        for (const name of [...snapshotTables(manifest), "manifest"]) {
           const file =
             name === "manifest" ? "manifest.json" : `${name}.parquet`;
           await copyFile(join(prefix, file), join(copy, file));
@@ -345,7 +357,7 @@ export function s3Source({ s3, bucket }) {
       checkContract(manifest);
       // DuckDB reads local files without the httpfs extension or a secret.
       const dir = await mkdtemp(join(tmpdir(), "insights-snapshot-"));
-      const queue = Object.keys(TABLE_SCHEMAS);
+      const queue = snapshotTables(manifest);
       const download = async () => {
         try {
           for (let name = queue.shift(); name; name = queue.shift())

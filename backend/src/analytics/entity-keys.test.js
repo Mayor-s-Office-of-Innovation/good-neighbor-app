@@ -18,6 +18,8 @@ describe("reporting key shapes", () => {
     ['DUP_OVERRIDE#["c1","a1","k1"]', "duplicate_overrides"],
     ["DEVICE#d1", "devices"],
     ["#META", "sites"],
+    ["COMPLAINT#c1", "complaints"],
+    ["CARE_WORK#w1", "care_work"],
   ])("recognizes %s without requiring UUID IDs", (sk, entity) => {
     expect(classifyItem({ pk: "SITE#s1", sk })).toBe(entity);
   });
@@ -40,8 +42,8 @@ describe("reporting key shapes", () => {
     "ASSESSMENT#as1#FUTURE#COND#c1",
     "DEVICE#d1#SESSION#s1",
     "CHECK_COMPLETION#2026-10-28#timestamp#c1",
-    "COMPLAINT#c1",
-    "CARE_WORK#w1",
+    "COMPLAINT#c1#ART#a1",
+    "CARE_WORK#w1#PHOTO#p1",
     "CHECK#",
     "CHECK##ART#a1",
     "CHECK#c1#ART#",

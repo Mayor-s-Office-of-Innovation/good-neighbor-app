@@ -742,6 +742,38 @@ const bucket = (values) => ({
 
 const OCTOBER_QUERY = { period: "month", month: "2026-10" };
 
+/** @param {Record<string, string>} query */
+function activityReply(query) {
+  const period = requestedPeriod(query);
+  const siteName =
+    SITES.find((site) => site.siteId === SITE_ID)?.name ?? SITE_ID;
+  const submittedAt = "2026-10-02T17:00:00.000Z";
+  const record =
+    query.dataset === "complaints"
+      ? {
+          activityId: "synthetic-complaint",
+          activityType: null,
+          status: "ready",
+        }
+      : { activityType: "power_washed", status: null };
+  const records =
+    period.startDay <= "2026-10-02" &&
+    period.endDay > "2026-10-02" &&
+    (!query.siteIds || parseSiteFilter(query).siteIds?.includes(SITE_ID)) &&
+    (!query.activityType || query.activityType === record.activityType)
+      ? [{ siteId: SITE_ID, siteName, submittedAt, ...record }]
+      : [];
+  return {
+    json: {
+      meta: meta(period),
+      coverageStart: "2025-11-04",
+      total: records.length,
+      records,
+      nextCursor: null,
+    },
+  };
+}
+
 /**
  * Every Insights reply, by route; the shape test walks this list.
  * @type {Record<string, { status?: number, json: any }>}
@@ -752,6 +784,10 @@ export const insightsReplies = {
   "GET reporting/issues": issuesReply(OCTOBER_QUERY),
   // The reply the mock really sends, so the shape test checks it.
   "GET reporting/issues/{issueId}": issueRecord("t1"),
+  "GET reporting/activity": activityReply({
+    ...OCTOBER_QUERY,
+    dataset: "complaints",
+  }),
   "GET reporting/checks": checksReply(OCTOBER_QUERY),
   "GET reporting/checks/{checkId}": {
     json: { meta: meta(null), check, issues: [issue], site: siteRef },
@@ -879,6 +915,8 @@ export function insightsReply(request) {
     if (found.key === "GET reporting/overview")
       return copy(overviewReply(query));
     if (found.key === "GET reporting/issues") return copy(issuesReply(query));
+    if (found.key === "GET reporting/activity")
+      return copy(activityReply(query));
     if (found.key === "GET reporting/checks") return copy(checksReply(query));
     if (found.key === "GET reporting/sites/{siteId}")
       return copy(siteReply(id, query));

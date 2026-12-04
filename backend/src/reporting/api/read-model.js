@@ -859,9 +859,13 @@ function siteSummary(snap, site, facts, comparison, { interval, now }) {
 /**
  * @param {Snapshot} snap
  * @param {string} siteId
- * @param {{ interval: Interval, now: number }} req
+ * @param {{ interval: Interval, now: number, includeActivity?: boolean }} req
  */
-export function siteDetail(snap, siteId, { interval, now }) {
+export function siteDetail(
+  snap,
+  siteId,
+  { interval, now, includeActivity = false },
+) {
   return snap.hold(async (q) => {
     const site = siteOr404(snap, siteId);
     const facts = /** @type {SiteFacts} */ (
@@ -879,8 +883,30 @@ export function siteDetail(snap, siteId, { interval, now }) {
       (await q(st.sql, st.params)).map((row) => [row.day, row]),
     );
     const zero = zeroTotals();
+    const coverageStart = includeActivity
+      ? activityCoverage(snap, interval)
+      : null;
+    const where = activityWhere(interval, [siteId]);
+    const loggedActivity = coverageStart
+      ? {
+          coverageStart,
+          counts: await q(
+            "SELECT dataset, activityType, count(*)::INTEGER AS count FROM logged_activity WHERE " +
+              where.clause +
+              " GROUP BY dataset, activityType ORDER BY dataset, activityType",
+            where.params,
+          ),
+          recentComplaints: await q(
+            "SELECT submittedAt, status FROM logged_activity WHERE " +
+              where.clause +
+              " AND dataset = 'complaints' ORDER BY submittedAt DESC, activityId LIMIT 5",
+            where.params,
+          ),
+        }
+      : null;
     return {
       ...summary,
+      ...(loggedActivity ? { loggedActivity } : {}),
       days: coveredDays(snap, interval, site).map((day) => {
         const row = byDay.get(day) ?? zero;
         return {
@@ -965,6 +991,160 @@ export function listIssues(snap, { interval, filter, list, now }) {
       list,
     });
     return { meta: meta(snap, interval, now), total, issues: page, nextCursor };
+  });
+}
+
+/** @param {Snapshot} snap @param {Interval} interval */
+function activityCoverage(snap, interval) {
+  if (
+    snap.manifest.loggedActivityReady === false ||
+    !Object.hasOwn(snap.manifest.rowCounts ?? {}, "logged_activity")
+  )
+    return null;
+  const earliest = addDays(pacificDateKey(snap.manifest.evaluatedAt), -365);
+  return interval.endDay > earliest ? earliest : null;
+}
+
+/** @param {Interval} interval @param {string[] | null} ids */
+function activityWhere(interval, ids) {
+  return {
+    clause:
+      "day >= $from AND day < $to" +
+      (ids === null
+        ? ""
+        : ids.length
+          ? " AND list_contains($ids::VARCHAR[], siteId)"
+          : " AND FALSE"),
+    params: {
+      from: interval.startDay,
+      to: interval.endDay,
+      ...(ids?.length ? { ids } : {}),
+    },
+  };
+}
+
+/** @typedef {{ interval: Interval, filter: SiteFilter, dataset: string, activityType?: string }} ActivitySelection */
+
+/** @param {Snapshot} snap @param {ActivitySelection} req */
+function activitySelection(snap, { interval, filter, dataset, activityType }) {
+  const where = activityWhere(interval, idsOf(snap, matchSites(snap, filter)));
+  return {
+    clause:
+      where.clause +
+      " AND dataset = $dataset" +
+      (activityType ? " AND activityType = $activityType" : ""),
+    params: {
+      ...where.params,
+      dataset,
+      ...(activityType ? { activityType } : {}),
+    },
+  };
+}
+
+/** @param {Snapshot} snap @param {ActivitySelection} req */
+export function countActivityExport(snap, req) {
+  if (!activityCoverage(snap, req.interval))
+    throw requestError("activity_unavailable");
+  const { clause, params } = activitySelection(snap, req);
+  return snap.hold(async (q) =>
+    Number(
+      (
+        await q(
+          "SELECT count(*)::INTEGER AS n FROM logged_activity WHERE " + clause,
+          params,
+        )
+      )[0].n,
+    ),
+  );
+}
+
+/** @param {Snapshot} snap @param {ActivitySelection} req @param {number} maxRows */
+export function activityExport(snap, req, maxRows) {
+  const { clause, params } = activitySelection(snap, req);
+  const sites = new Map(snap.sites.map((site) => [site.siteId, site.name]));
+  const statusColumn = req.dataset === "complaints";
+  const columns = [
+    "submittedAt",
+    "site",
+    statusColumn ? "summaryStatus" : "activityType",
+  ];
+  return snap.hold(async (q) => {
+    const rows = await q(
+      "SELECT siteId, submittedAt, activityType, status FROM logged_activity WHERE " +
+        clause +
+        " ORDER BY submittedAt DESC, siteId, activityId LIMIT $cap",
+      { ...params, cap: maxRows + 1 },
+    );
+    return {
+      columns,
+      rows: rows.map((row) => ({
+        submittedAt: row.submittedAt,
+        site: sites.get(row.siteId) ?? row.siteId,
+        ...(statusColumn
+          ? { summaryStatus: row.status }
+          : { activityType: row.activityType }),
+      })),
+    };
+  });
+}
+
+/** @param {Snapshot} snap @param {{ interval: Interval, filter: SiteFilter, list: ListQuery, now: number, dataset: string, activityType?: string }} req */
+export function listLoggedActivity(
+  snap,
+  { interval, filter, list, now, dataset, activityType },
+) {
+  return snap.hold(async (q) => {
+    const query = {
+      dataset,
+      period: periodKey(interval),
+      filter,
+      activityType,
+      limit: list.limit,
+    };
+    const offset = offsetOf(list, query, snap);
+    const coverageStart = activityCoverage(snap, interval);
+    if (!coverageStart)
+      return {
+        meta: meta(snap, interval, now),
+        coverageStart,
+        total: 0,
+        records: [],
+        nextCursor: null,
+      };
+    const { clause, params } = activitySelection(snap, {
+      interval,
+      filter,
+      dataset,
+      activityType,
+    });
+    const [{ n }] = await q(
+      "SELECT count(*)::INTEGER AS n FROM logged_activity WHERE " + clause,
+      params,
+    );
+    const sites = new Map(snap.sites.map((site) => [site.siteId, site.name]));
+    const rows = await q(
+      "SELECT siteId, activityId, submittedAt, activityType, status FROM logged_activity WHERE " +
+        clause +
+        " ORDER BY submittedAt DESC, siteId, activityId LIMIT $limit OFFSET $offset",
+      { ...params, limit: list.limit, offset },
+    );
+    const next = offset + list.limit;
+    return {
+      meta: meta(snap, interval, now),
+      coverageStart,
+      total: Number(n),
+      records: rows.map(
+        ({ siteId, activityId, submittedAt, activityType, status }) => ({
+          ...(dataset === "complaints" ? { activityId } : {}),
+          siteId,
+          submittedAt,
+          activityType,
+          status,
+          siteName: sites.get(siteId) ?? siteId,
+        }),
+      ),
+      nextCursor: next < n ? encodeCursor(query, snap.snapshotId, next) : null,
+    };
   });
 }
 
@@ -1136,13 +1316,35 @@ function scopeSites(snap, scope) {
   );
 }
 
-/** @param {Snapshot} snap @param {{interval: Interval, scope: TrendScope, now: number}} req */
-export function dailyTrends(snap, { interval, scope, now }) {
+/** @param {Snapshot} snap @param {{interval: Interval, scope: TrendScope, now: number, includeActivity?: boolean}} req */
+export function dailyTrends(
+  snap,
+  { interval, scope, now, includeActivity = false },
+) {
   return snap.hold(async (q) => {
     const sites = scopeSites(snap, scope);
     const { sql, params } = dailyTrendRows(idsOf(snap, sites), interval);
     const rows = new Map((await q(sql, params)).map((row) => [row.day, row]));
     const snapshotDay = pacificDateKey(snap.manifest.evaluatedAt);
+    const activityStart = includeActivity
+      ? activityCoverage(snap, interval)
+      : null;
+    const where = activityWhere(interval, idsOf(snap, sites));
+    const logged = new Map();
+    if (activityStart) {
+      for (const row of await q(
+        "SELECT day::VARCHAR AS day, dataset, activityType, count(*)::INTEGER AS count FROM logged_activity WHERE " +
+          where.clause +
+          " GROUP BY day, dataset, activityType",
+        where.params,
+      )) {
+        if (!logged.has(row.day))
+          logged.set(row.day, { care: Object.create(null), complaints: 0 });
+        const entry = logged.get(row.day);
+        if (row.dataset === "complaints") entry.complaints += Number(row.count);
+        else entry.care[row.activityType] = Number(row.count);
+      }
+    }
     const observedEnd = addDays(snapshotDay, 1);
     const end = interval.endDay < observedEnd ? interval.endDay : observedEnd;
     return {
@@ -1152,6 +1354,7 @@ export function dailyTrends(snap, { interval, scope, now }) {
         siteIds: sites.map((site) => site.siteId),
       },
       actionsAvailable: snap.manifest.contractVersion === CONTRACT_VERSION,
+      ...(activityStart ? { activityStart } : {}),
       days: dayKeysBetween(interval.startDay, end).map((day) => {
         const row = rows.get(day);
         const covered =
@@ -1159,6 +1362,12 @@ export function dailyTrends(snap, { interval, scope, now }) {
         return {
           day,
           partial: interval.incomplete && day === snapshotDay,
+          ...(activityStart && day >= activityStart
+            ? {
+                care: logged.get(day)?.care ?? {},
+                complaints: logged.get(day)?.complaints ?? 0,
+              }
+            : {}),
           checks: covered ? Number(row?.checks ?? 0) : null,
           issues: covered ? Number(row?.issues ?? 0) : null,
           severity: row?.severity ?? null,

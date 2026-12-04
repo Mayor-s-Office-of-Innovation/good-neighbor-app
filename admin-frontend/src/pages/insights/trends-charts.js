@@ -4,8 +4,8 @@ import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { formatCount, formatDay } from "./insights.templates.js";
 
-/** @typedef {{day: string, partial?: boolean, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>}} TrendDay */
-/** @typedef {{ day: string, partial?: boolean, value: number | string[] | null }} Point */
+/** @typedef {{day: string, partial?: boolean, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>, care?: Record<string, number>, complaints?: number}} TrendDay */
+/** @typedef {{ day: string, endDay?: string, partial?: boolean, value: number | string[] | null }} Point */
 /** @typedef {{ metric: string, kind: "bar" | "line" | "category", points: Point[], unavailable?: boolean }} Chart */
 
 const word = (/** @type {string} */ key) =>
@@ -52,6 +52,7 @@ function plot(points, kind, metric) {
     ),
   ].sort((a, b) => a.localeCompare(b));
   const categorical = kind === "category";
+  const weekly = metric === "complaintsWeekly";
   const left = categorical ? 180 : 70;
   const height = categorical ? Math.max(164, categories.length * 25 + 25) : 190;
   const step = (W - left - RIGHT) / points.length;
@@ -106,10 +107,15 @@ function plot(points, kind, metric) {
     })
     .join("");
   const trend = categorical ? [] : linearTrend(points);
-  const partialIndex = points.findIndex(({ partial }) => partial);
+  const partialPoints = points.flatMap(({ partial }, index) =>
+    partial ? [index] : [],
+  );
   const hoverDays = points
-    .map(({ day, value, partial }, index) => {
-      const date = formatDay(day);
+    .map(({ day, endDay, value, partial }, index) => {
+      const date =
+        endDay && endDay !== day
+          ? `${formatDay(day)} – ${formatDay(endDay)}`
+          : formatDay(day);
       const formattedNumber =
         typeof value === "number"
           ? formatCount(Math.round(value * 100) / 100)
@@ -125,9 +131,17 @@ function plot(points, kind, metric) {
             ];
       const labels = [
         ...(values.length ? values : [t("admin.insights.trend.noValue")]),
-        ...(partial ? [t("admin.insights.trend.partialDay")] : []),
+        ...(partial
+          ? [
+              t(
+                weekly
+                  ? "admin.insights.trend.partialWeek"
+                  : "admin.insights.trend.partialDay",
+              ),
+            ]
+          : []),
       ];
-      const tooltipWidth = categorical ? 320 : 150;
+      const tooltipWidth = categorical ? 320 : endDay ? 220 : 150;
       const tooltipX = Math.max(
         8,
         Math.min(x(index) - tooltipWidth / 2, W - RIGHT - tooltipWidth),
@@ -155,9 +169,9 @@ function plot(points, kind, metric) {
     ]),
   ];
   return `<div class="trends__plot">
-    <svg viewBox="0 0 ${W} ${height + 30}" role="group" aria-labelledby="trend-${metric}" aria-description="${word("keyboardDays")}">
+    <svg viewBox="0 0 ${W} ${height + 30}" role="group" aria-labelledby="trend-${metric}" aria-description="${word(weekly ? "keyboardWeeks" : "keyboardDays")}">
       <g aria-hidden="true">
-      ${partialIndex < 0 ? "" : `<rect class="trends__partial-day" x="${left + partialIndex * step}" y="${TOP}" width="${step}" height="${height - TOP}"/>`}
+      ${partialPoints.map((index) => `<rect class="trends__partial-day" x="${left + index * step}" y="${TOP}" width="${step}" height="${height - TOP}"/>`).join("")}
       ${
         categorical
           ? ""
@@ -192,12 +206,13 @@ function plot(points, kind, metric) {
       ${hoverDays}
     </svg></div>
     ${trend.length ? `<p class="trends__legend"><span aria-hidden="true"></span>${word("linearTrend")}</p>` : ""}
-    ${partialIndex < 0 ? "" : `<p class="trends__muted">${word("partialDayNote")}</p>`}`;
+    ${!partialPoints.length ? "" : `<p class="trends__muted">${word(weekly ? "partialWeekNote" : "partialDayNote")}</p>`}`;
 }
 
 /** @param {Chart} chart */
 export function chartData({ metric, kind, points, unavailable }) {
-  if (unavailable) return `<p class="empty-state">${word("olderSnapshot")}</p>`;
+  if (unavailable)
+    return `<p class="empty-state">${metric === "care" || metric.startsWith("complaints") ? escapeHtml(t("admin.insights.activity.coverageUnavailable")) : word("olderSnapshot")}</p>`;
   if (
     !points.some(({ value }) =>
       Array.isArray(value) ? value.length : value !== null,
@@ -274,6 +289,52 @@ export function trendCharts(days, action, resolutionAction, actionsAvailable) {
         partial,
         value: severity,
       })),
+    },
+  ];
+}
+
+/** @param {TrendDay[]} days @param {string} careType @param {boolean} available @returns {Chart[]} */
+export function loggedActivityCharts(days, careType, available) {
+  const weekly = days.length > 42;
+  const care = days.map(({ day, partial, care }) => ({
+    day,
+    partial,
+    value:
+      care === undefined
+        ? null
+        : careType
+          ? (care[careType] ?? 0)
+          : Object.values(care).reduce((sum, value) => sum + value, 0),
+  }));
+  /** @type {Point[]} */
+  const complaints = [];
+  const step = weekly ? 7 : 1;
+  for (let i = 0; i < days.length; i += step) {
+    const bucket = days.slice(i, i + step);
+    const first = bucket[0];
+    const last = bucket[bucket.length - 1];
+    const observed = bucket.filter((day) => day.complaints !== undefined);
+    complaints.push({
+      day: first.day,
+      ...(weekly ? { endDay: last.day } : {}),
+      partial: weekly
+        ? observed.length > 0 &&
+          (observed.length < bucket.length ||
+            bucket.length < step ||
+            Boolean(last.partial))
+        : first.partial,
+      value: observed.length
+        ? observed.reduce((sum, day) => sum + (day.complaints ?? 0), 0)
+        : null,
+    });
+  }
+  return [
+    { metric: "care", kind: "bar", points: care, unavailable: !available },
+    {
+      metric: weekly ? "complaintsWeekly" : "complaints",
+      kind: "bar",
+      points: complaints,
+      unavailable: !available,
     },
   ];
 }

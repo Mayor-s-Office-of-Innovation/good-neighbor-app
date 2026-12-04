@@ -161,6 +161,8 @@ test("Raw Issues Group by control is named and Raw pages pass WCAG 2.2 AA Axe ch
     for (const route of [
       "/insights/raw/issues?period=2026-10",
       "/insights/raw/checks?period=2026-10",
+      "/insights/raw/proactive-care?period=2026-10",
+      "/insights/raw/complaints?period=2026-10",
       "/insights/raw/issues/t1?siteId=s1&period=2026-10",
     ]) {
       if (route !== "/insights/raw/issues?period=2026-10") {
@@ -180,4 +182,87 @@ test("Raw Issues Group by control is named and Raw pages pass WCAG 2.2 AA Axe ch
       expect(overflow).toBe(false);
     }
   }
+});
+
+test("a supervisor filters proactive care and opens complaint metadata in Raw data", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.route(
+    "**/admin/v1/sites/*/complaints/synthetic-complaint",
+    (route) =>
+      route.fulfill({
+        json: {
+          fields: {
+            description: "Synthetic original description. ".repeat(45),
+            detail: "Synthetic complaint summary",
+          },
+          files: [],
+        },
+      }),
+  );
+  await page.goto("/insights/raw/issues?period=2026-10");
+  await page
+    .getByRole("link", { name: t("admin.insights.proactive-care") })
+    .click();
+  await expect(
+    page.getByRole("cell", { name: t("care.kind.powerWashed") }),
+  ).toBeVisible();
+  await setControl(page.locator("#activity-type"), "offered_help");
+  await expect(
+    page.getByText(t("admin.insights.activity.empty")),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/activityType=offered_help/);
+  await page
+    .getByRole("link", { name: t("admin.insights.complaints") })
+    .click();
+  await expect(
+    page.getByRole("cell", {
+      name: t("admin.insights.activity.summaryAvailable"),
+    }),
+  ).toBeVisible();
+  await page
+    .getByRole("cell", { name: t("admin.insights.activity.summaryAvailable") })
+    .click();
+  const detail = page.getByRole("dialog", {
+    name: t("admin.insights.activity.complaintDetail"),
+  });
+  await expect(
+    detail.getByRole("region", {
+      name: t("admin.insights.activity.complaintOriginal"),
+    }),
+  ).toContainText("Synthetic original description");
+  await expect(
+    detail.getByRole("region", {
+      name: t("admin.insights.activity.complaintAiSummary"),
+    }),
+  ).toContainText("Synthetic complaint summary");
+  await expect(
+    detail.getByText(t("admin.insights.activity.summaryAvailable")),
+  ).toHaveCount(0);
+  const heading = detail.getByRole("heading", {
+    name: t("admin.insights.activity.complaintDetail"),
+  });
+  const metadata = detail.locator("[data-complaint-meta]");
+  const content = detail.locator("[data-complaint-content]");
+  const headerTop = (await heading.boundingBox())?.y;
+  const metadataTop = (await metadata.boundingBox())?.y;
+  await content.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  expect(
+    await content.evaluate((element) => element.scrollTop),
+  ).toBeGreaterThan(0);
+  expect((await heading.boundingBox())?.y).toBe(headerTop);
+  expect((await metadata.boundingBox())?.y).toBe(metadataTop);
+  await detail.getByRole("button", { name: t("common.close") }).click();
+  await page.locator(".activity-detail-button").first().focus();
+  await page.keyboard.press("Enter");
+  await expect(detail).toBeVisible();
+  await page.mouse.click(4, 4);
+  await expect(detail).toBeHidden();
+  await page.locator("#insights-export").click();
+  await expect(page.locator("#insights-export-copy")).toHaveText(
+    t("admin.insights.export.body.complaints"),
+  );
 });
