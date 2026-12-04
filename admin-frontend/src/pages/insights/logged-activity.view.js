@@ -1,6 +1,7 @@
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
+import { restartsPaging } from "./raw-list-rules.js";
 import { closeOnBackdrop } from "./modal-backdrop.js";
 import { confirmFirst } from "./confirm-dialog.js";
 import {
@@ -18,7 +19,6 @@ import {
   failedView,
   errorCode,
   failureText,
-  formatDay,
   formatInstant,
   freshnessView,
   periodAlertRow,
@@ -199,8 +199,8 @@ class InsightsLoggedActivity extends HTMLElement {
     void this.load();
   }
 
-  /** @param {string} [cursor] */
-  async load(cursor) {
+  /** @param {string} [cursor] @param {string} [notice] */
+  async load(cursor, notice = "") {
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
@@ -226,9 +226,24 @@ class InsightsLoggedActivity extends HTMLElement {
         : "";
       drawInterval(this, reply.meta.interval);
       drawPeriodControl(this, this.region("period"));
-      this.drawRows(reply, results);
+      this.drawRows(reply, results, notice);
     } catch (error) {
       if (signal.aborted) return;
+      if (cursor && restartsPaging(errorCode(error))) {
+        void this.load(undefined, t("admin.insights.raw.restarted"));
+        return;
+      }
+      if (cursor && this.reply) {
+        this.drawRows(
+          this.reply,
+          results,
+          failureText(error, t("admin.insights.raw.moreFailed")),
+        );
+        /** @type {HTMLButtonElement | null} */ (
+          this.querySelector("#activity-more")
+        )?.focus();
+        return;
+      }
       this.reply = null;
       this.querySelector("#insights-count").textContent = "";
       drawInterval(this, null);
@@ -244,14 +259,11 @@ class InsightsLoggedActivity extends HTMLElement {
     }
   }
 
-  /** @param {Row} reply @param {HTMLElement} results */
-  drawRows(reply, results) {
+  /** @param {Row} reply @param {HTMLElement} results @param {string} [notice] */
+  drawRows(reply, results, notice = "") {
     const care = this.kind === "proactive-care";
     const coverage = reply.coverageStart;
-    const note =
-      coverage && reply.meta.interval.startDay < coverage
-        ? `<p role="note">${escapeHtml(t("admin.insights.activity.coverageFrom", { date: formatDay(coverage) }))}</p>`
-        : "";
+    const note = notice ? `<p role="status">${escapeHtml(notice)}</p>` : "";
     showLoaded(
       results,
       !coverage
@@ -370,7 +382,7 @@ class InsightsLoggedActivity extends HTMLElement {
     } catch (error) {
       if (controller.signal.aborted) return;
       content.textContent = t(
-        errorCode(error) === "forbidden"
+        ["forbidden", "supervisor_required"].includes(errorCode(error))
           ? "admin.insights.activity.complaintRestricted"
           : "admin.insights.activity.complaintUnavailable",
       );

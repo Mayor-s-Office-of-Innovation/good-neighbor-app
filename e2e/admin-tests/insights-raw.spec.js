@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, mockAdmin } from "./admin-mock.js";
 import { t } from "../helpers/i18n.js";
+import { insightsReplies } from "./insights-mock.js";
 import { setControl } from "./directory-helpers.js";
 
 test("a supervisor opens a Severe Issue beside the list, sees its photos and notes, follows its Check, opens the full record and comes back to the same row", async ({
@@ -42,10 +43,10 @@ test("a supervisor opens a Severe Issue beside the list, sees its photos and not
   await expect(page.locator('[data-record-link="s1|t1"]')).toBeFocused();
 });
 
-test("a compliance manager sees an Issue's record without its photos", async ({
+test("a compliance manager sees an Issue's record and its photos", async ({
   page,
 }) => {
-  const api = await mockAdmin(page, {
+  await mockAdmin(page, {
     insights: true,
     role: "compliance-manager",
   });
@@ -54,10 +55,8 @@ test("a compliance manager sees an Issue's record without its photos", async ({
   const panel = page.getByRole("dialog", {
     name: t("admin.insights.panel.issue"),
   });
-  // The parent Check link renders with the photos region, so its absence is real.
   await expect(panel.locator("[data-parent-check]")).toBeVisible();
-  await expect(panel.locator("[data-record-photos]")).toHaveCount(0);
-  await api.expectNotSent("GET", /record-photos/);
+  await expect(panel.locator("[data-record-photos] img").first()).toBeVisible();
 });
 
 test("a supervisor exports every filtered Issue as CSV and stays on the list", async ({
@@ -184,10 +183,10 @@ test("Raw Issues Group by control is named and Raw pages pass WCAG 2.2 AA Axe ch
   }
 });
 
-test("a supervisor filters proactive care and opens complaint metadata in Raw data", async ({
+test("a compliance manager filters proactive care and opens complaint metadata in Raw data", async ({
   page,
 }) => {
-  await mockAdmin(page, { insights: true });
+  await mockAdmin(page, { insights: true, role: "compliance-manager" });
   await page.route(
     "**/admin/v1/sites/*/complaints/synthetic-complaint",
     (route) =>
@@ -265,4 +264,40 @@ test("a supervisor filters proactive care and opens complaint metadata in Raw da
   await expect(page.locator("#insights-export-copy")).toHaveText(
     t("admin.insights.export.body.complaints"),
   );
+});
+
+test("activity paging preserves rows on failure and restarts after a snapshot change", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  const first = insightsReplies["GET reporting/activity"].json;
+  let cursorReads = 0;
+  await page.route("**/admin/v1/reporting/activity?*", async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (!cursor)
+      return route.fulfill({
+        json: { ...first, nextCursor: cursorReads < 2 ? "next-page" : null },
+      });
+    cursorReads++;
+    return route.fulfill({
+      status: cursorReads === 1 ? 502 : 409,
+      json: {
+        error: cursorReads === 1 ? "reporting_failed" : "snapshot_changed",
+      },
+    });
+  });
+  await page.goto("/insights/raw/complaints?period=2026-10");
+  const record = page.getByRole("cell", {
+    name: t("admin.insights.activity.summaryAvailable"),
+  });
+  const more = page.locator("#activity-more");
+  await more.click();
+  await expect(
+    page.getByText(t("admin.insights.raw.moreFailed"), { exact: false }),
+  ).toBeVisible();
+  await expect(record).toBeVisible();
+  await more.click();
+  await expect(page.getByText(t("admin.insights.raw.restarted"))).toBeVisible();
+  await expect(record).toBeVisible();
+  await expect(more).toHaveCount(0);
 });

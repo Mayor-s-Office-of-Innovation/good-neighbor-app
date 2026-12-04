@@ -1,6 +1,6 @@
 // Photos and notes behind one Check or Issue, for Insights' record panels.
 // Read from the live table, since Insights' snapshot keeps no photos or free
-// text; supervisors only, as for the admin's other photo route.
+// text. Access follows the same capability as the other Insights routes.
 
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
@@ -9,7 +9,7 @@ import {
   getConfig,
   getDynamoTableName,
 } from "../config.js";
-import { supervisorOnly } from "../lib/admin-auth.js";
+import { adminPrincipal } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { presignGet } from "../s3.js";
 import { jsonResponse } from "../http.js";
@@ -260,9 +260,16 @@ async function issueTasks(siteId, requested) {
  */
 const byTime = (a, b) => String(a ?? "").localeCompare(String(b ?? ""));
 
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {() => Promise<import("aws-lambda").APIGatewayProxyResult>} read */
+async function withInsightsAccess(event, read) {
+  if (!adminPrincipal(event).capabilities.viewInsights)
+    return jsonResponse(403, { error: "forbidden" });
+  return read();
+}
+
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const getRecordPhotos = (event) =>
-  supervisorOnly(event, async () => {
+  withInsightsAccess(event, async () => {
     const siteId = event.pathParameters?.siteId ?? "";
     const checkId = event.queryStringParameters?.checkId ?? "";
     const issueId = event.queryStringParameters?.issueId ?? "";
@@ -355,7 +362,7 @@ export const getRecordPhotos = (event) =>
 // Complaint content stays in the live store and uses the same access gate as other evidence.
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const getAdminComplaint = (event) =>
-  supervisorOnly(event, async () => {
+  withInsightsAccess(event, async () => {
     const { siteId = "", complaintId = "" } = event.pathParameters ?? {};
     if (
       !/^[a-z0-9_-]{1,200}$/i.test(siteId) ||

@@ -997,13 +997,13 @@ test("a Check record page lists its description as a note under its photo", asyn
   assert.ok(focused("[data-photo-open]"));
 });
 
-test("a compliance manager sees the record without a photos section, as the admin's photos are supervisors'", async () => {
+test("a compliance manager sees the record with its photos", async () => {
   await mountAdmin("/insights/raw/issues/t1?period=2026-10&siteId=s1", {
     insights: true,
     role: "compliance-manager",
   });
   assert.ok(!missing('[data-fact="severity"]'));
-  assert.ok(missing("[data-record-photos]"));
+  assert.ok(!missing("[data-record-photos]"));
 });
 
 test("an Issue opened from a Check's panel shows a trail back to the Check, and keeps it on its full record", async () => {

@@ -765,7 +765,15 @@ function activityReply(query) {
       : [];
   return {
     json: {
-      meta: meta(period),
+      meta: {
+        ...meta(period),
+        dataQuality: {
+          state: "ok",
+          reasons: [],
+          coverageStart: "2025-11-04",
+          excluded: {},
+        },
+      },
       coverageStart: "2025-11-04",
       total: records.length,
       records,

@@ -132,7 +132,7 @@ class InsightsRecord extends HTMLElement {
     const { signal } = this.controller;
     const { kind, id, siteId } = this.hop;
     const params = siteId ? { siteId } : {};
-    const photos = readRecordPhotos(this, this.hop, signal);
+    const photos = readRecordPhotos(this.hop, signal);
     this.region("body").innerHTML = loadingView();
     this.setAttribute("aria-busy", "true");
     /** @type {Record<string, any>} */
@@ -181,7 +181,7 @@ class InsightsRecord extends HTMLElement {
           });
     void showRecordPhotos(
       this.querySelector("[data-record-photos]"),
-      photos ?? readRecordPhotos(this, this.hop, signal),
+      photos ?? readRecordPhotos(this.hop, signal),
       { level: 2, signal },
     );
   }

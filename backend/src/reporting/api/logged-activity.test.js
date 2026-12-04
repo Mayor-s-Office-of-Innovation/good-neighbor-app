@@ -46,6 +46,7 @@ it("reconciles submitted activity across the lake, site, trends, list, and CSV",
           sk: "#META",
           siteId: "s1",
           name: "Synthetic Site",
+          createdAt: "2026-10-02T00:00:00-07:00",
           status: "active",
         },
         { ...care, sk: "CARE_WORK#one" },
@@ -97,6 +98,11 @@ it("reconciles submitted activity across the lake, site, trends, list, and CSV",
         dataset: "complaints",
       });
       expect(first.total).toBe(2);
+      expect(first.meta.dataQuality).toMatchObject({
+        coverageStart: first.coverageStart,
+        excluded: {},
+      });
+      expect(first.meta.dataQuality.reasons).not.toContain("before_coverage");
       expect(first.records[0]).toEqual({
         activityId: "failed",
         siteId: "s1",
@@ -142,6 +148,8 @@ it("reconciles submitted activity across the lake, site, trends, list, and CSV",
         scope: { siteIds: ["s1"] },
         includeActivity: true,
       });
+      expect(trend.days[0]).not.toHaveProperty("care");
+      expect(trend.days[0]).not.toHaveProperty("complaints");
       expect(trend.days.find(({ day }) => day === "2026-10-02")).toMatchObject({
         complaints: 2,
         care: { power_washed: 1, offered_help: 1 },

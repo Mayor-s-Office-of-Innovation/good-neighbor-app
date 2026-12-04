@@ -269,7 +269,7 @@
   "admin.insights.activity.complaintField.where": "Location",
   "admin.insights.activity.complaintFiles": "Attachments",
   "admin.insights.activity.complaintOriginal": "Original submission",
-  "admin.insights.activity.complaintRestricted": "A supervisor can view the full complaint record.",
+  "admin.insights.activity.complaintRestricted": "Your account does not have access to this complaint record.",
   "admin.insights.activity.complaintUnavailable": "The full complaint record is unavailable.",
   "admin.insights.activity.completedPerimeterChecks": "Completed Checks",
   "admin.insights.activity.count.complaints.one": "{count} complaint",

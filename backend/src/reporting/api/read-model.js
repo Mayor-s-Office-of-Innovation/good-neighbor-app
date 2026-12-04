@@ -87,28 +87,27 @@ const CONCERN_ISSUES = {
  * @param {Snapshot} snap
  * @param {Interval | null} interval
  * @param {number} now
+ * @param {{ coverageStart: string | null }} [activity]
  */
-export function dataQuality(snap, interval, now) {
+export function dataQuality(snap, interval, now, activity = undefined) {
+  const coverageStart = activity ? activity.coverageStart : snap.coverageStart;
+  const excluded = activity ? {} : (snap.manifest.dataQuality ?? {});
   /** @type {string[]} */
   const reasons = [];
   const asOf = snap.manifest.asOf ? Date.parse(snap.manifest.asOf) : NaN;
   if (!Number.isFinite(asOf)) reasons.push("no_export_time");
   else if (now - asOf > STALE_AFTER_MS) reasons.push("stale_snapshot");
-  if (
-    interval &&
-    (snap.coverageStart === null || interval.startDay < snap.coverageStart)
-  )
+  if (interval && (coverageStart === null || interval.startDay < coverageStart))
     reasons.push("before_coverage");
-  if (snap.manifest.dataQuality?.undatedChecks > 0)
-    reasons.push("undated_checks");
+  if (excluded.undatedChecks > 0) reasons.push("undated_checks");
   // Issues with no usable time are left out of every count.
-  if (snap.manifest.dataQuality?.undated > 0) reasons.push("undated_issues");
+  if (excluded.undated > 0) reasons.push("undated_issues");
   const partial = reasons.some((r) => r !== "stale_snapshot");
   return {
     state: partial ? "partial" : reasons.length ? "stale" : "ok",
     reasons,
-    coverageStart: snap.coverageStart,
-    excluded: snap.manifest.dataQuality ?? {},
+    coverageStart,
+    excluded,
   };
 }
 
@@ -117,8 +116,9 @@ export function dataQuality(snap, interval, now) {
  * @param {Snapshot} snap
  * @param {Interval | null} interval
  * @param {number} now
+ * @param {{ coverageStart: string | null }} [activity]
  */
-function meta(snap, interval, now) {
+function meta(snap, interval, now, activity) {
   return {
     apiVersion: API_VERSION,
     contractVersion: snap.manifest.contractVersion ?? CONTRACT_VERSION,
@@ -129,7 +129,7 @@ function meta(snap, interval, now) {
     evaluatedAt: snap.manifest.evaluatedAt,
     timezone: snap.manifest.timezone,
     interval,
-    dataQuality: dataQuality(snap, interval, now),
+    dataQuality: dataQuality(snap, interval, now, activity),
   };
 }
 
@@ -1105,7 +1105,7 @@ export function listLoggedActivity(
     const coverageStart = activityCoverage(snap, interval);
     if (!coverageStart)
       return {
-        meta: meta(snap, interval, now),
+        meta: meta(snap, interval, now, { coverageStart }),
         coverageStart,
         total: 0,
         records: [],
@@ -1130,7 +1130,7 @@ export function listLoggedActivity(
     );
     const next = offset + list.limit;
     return {
-      meta: meta(snap, interval, now),
+      meta: meta(snap, interval, now, { coverageStart }),
       coverageStart,
       total: Number(n),
       records: rows.map(
@@ -1326,9 +1326,10 @@ export function dailyTrends(
     const { sql, params } = dailyTrendRows(idsOf(snap, sites), interval);
     const rows = new Map((await q(sql, params)).map((row) => [row.day, row]));
     const snapshotDay = pacificDateKey(snap.manifest.evaluatedAt);
-    const activityStart = includeActivity
-      ? activityCoverage(snap, interval)
-      : null;
+    const coverage =
+      includeActivity && sites.length ? activityCoverage(snap, interval) : null;
+    const firstSiteDay = sites.map(addedDay).sort()[0];
+    const activityStart = coverage ? laterDay(coverage, firstSiteDay) : null;
     const where = activityWhere(interval, idsOf(snap, sites));
     const logged = new Map();
     if (activityStart) {
