@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseHubDate } from "./sf311-dates.js";
+import { parseHubDate, parseSentHubDate } from "./sf311-dates.js";
 import { parseInstant } from "../lib/instants.js";
 /** @type {Record<string, string>} */
 // Display text in this module is also exported for the frontend's translation
@@ -394,7 +394,15 @@ export function normalizeSf311Detail({
     (STATUS_NAMES[recordStatusCode] ? recordStatusCode : "9");
   const status = STATUS_NAMES[statusCode] || "Open";
   const submittedAt =
-    validDate(record.SourceAgencyReceiveDate, record.ToHubDate) ||
+    parseSentHubDate(record.SourceAgencyReceiveDate, [
+      task.createdAt,
+      task.deliberate311AcceptedAt,
+      ...(Array.isArray(task.appActionResults)
+        ? task.appActionResults
+        : []
+      ).map((result) => result?.recordedAt),
+    ]) ||
+    validDate(record.ToHubDate) ||
     parseInstant(task.createdAt);
   const maxHours = Number(task.maxAcceptableResponseHours);
   const expectedResponseAt =

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { eventTimestamp } from "../lib/instants.js";
+import { eventTimestamp, parseInstant } from "../lib/instants.js";
 import {
   DeleteCommand,
   GetCommand,
@@ -328,7 +328,11 @@ export async function createCareWork(event) {
         note,
         photoIds,
         actor,
-        ...(body.createdAt !== undefined ? { createdAt } : {}),
+        // The supplied time, not a receipt-time substitute for a fast
+        // device clock, so a replay of the same payload still matches.
+        ...(body.createdAt !== undefined
+          ? { createdAt: parseInstant(body.createdAt) }
+          : {}),
       }),
     )
     .digest("hex");

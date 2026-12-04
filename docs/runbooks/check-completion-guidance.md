@@ -6,8 +6,8 @@ response contains five counts: today, yesterday, through four Pacific days ago.
 Only completions at or before `startedAt` count, credited to the Pacific day each
 check started, matching manager reports and Insights. The response has no history cursor.
 Backend queries may paginate within this five-day window, never across a Site's
-lifetime history. Requests with invalid dates, missing IDs, or dates more than five
-minutes into the future return 400.
+lifetime history. Requests with invalid dates or missing IDs return 400. A date
+more than five minutes into the future is read as the time of the request.
 
 The completion transaction writes both the completed CHECK header and an immutable
 `CHECK_COMPLETION#<Pacific date>#<completedAt ISO>#<checkId>` record. Single-problem

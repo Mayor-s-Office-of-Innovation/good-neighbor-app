@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { hubDateTime, matchesHubDate, parseHubDate } from "./sf311-dates.js";
+import {
+  hubDateTime,
+  matchesHubDate,
+  parseHubDate,
+  parseSentHubDate,
+} from "./sf311-dates.js";
 
 describe("HUB Pacific timestamps", () => {
   it("is independent of the process timezone", () => {
@@ -51,6 +56,40 @@ describe("HUB Pacific timestamps", () => {
   ])("leaves impossible or ambiguous wall time %j undated", (value) => {
     expect(parseHubDate(value)).toBe("");
   });
+  it.each([
+    ["2026-12-03T16:55:10.1234567", "2026-12-04T00:55:10.123Z"],
+    ["2026-12-03T16:55:10.1234567-08:00", "2026-12-04T00:55:10.123Z"],
+    ["12/03/2026 4:55:10 PM", "2026-12-04T00:55:10.000Z"],
+    ["12/3/2026 12:05 AM", "2026-12-03T08:05:00.000Z"],
+    ["7/3/2026 17:55:10", "2026-07-04T00:55:10.000Z"],
+  ])("reads the feed shape %j", (value, instant) => {
+    expect(parseHubDate(value)).toBe(instant);
+  });
+  it.each(["12/03/2026 13:00:00 PM", "13/03/2026 10:00:00 AM", "12/03/2026"])(
+    "leaves malformed US date %j undated",
+    (value) => {
+      expect(parseHubDate(value)).toBe("");
+    },
+  );
+  it("reads an echoed date the old formatter sent as UTC", () => {
+    const sent = "2026-12-03T18:00:04.512Z";
+    // Old formatter: UTC wall time. It matches the recorded send as UTC.
+    expect(parseSentHubDate("2026-12-03 18:00:04", [sent])).toBe(
+      "2026-12-03T18:00:04.000Z",
+    );
+    // New formatter: Pacific wall time for the same send.
+    expect(parseSentHubDate("2026-12-03 10:00:04", [sent])).toBe(
+      "2026-12-03T18:00:04.000Z",
+    );
+    // No recorded send near either reading: Pacific, like any HUB date.
+    expect(parseSentHubDate("2026-12-03 18:00:04", [undefined, "x"])).toBe(
+      "2026-12-04T02:00:04.000Z",
+    );
+    expect(parseSentHubDate("2026-12-03T18:00:04Z", [sent])).toBe(
+      "2026-12-03T18:00:04.000Z",
+    );
+    expect(parseSentHubDate(null, [sent])).toBe("");
+  });
   it("distinguishes both explicitly offset occurrences of the repeated hour", () => {
     expect(parseHubDate("2026-11-01T01:30:00-07:00")).toBe(
       "2026-11-01T08:30:00.000Z",
@@ -69,7 +108,11 @@ describe("HUB Pacific timestamps", () => {
     expect(
       matchesHubDate("2026-12-04 00:55:10.000", "2026-12-04 00:55:10"),
     ).toBe(true);
+    // A payload saved by the old UTC formatter, echoed with an offset.
     expect(matchesHubDate("2026-12-04T00:55:10Z", "2026-12-04 00:55:10")).toBe(
+      true,
+    );
+    expect(matchesHubDate("2026-12-04T00:55:10Z", "2026-12-03 08:55:10")).toBe(
       false,
     );
     expect(matchesHubDate("2026-12-03 16:55:11", "2026-12-03 16:55:10")).toBe(

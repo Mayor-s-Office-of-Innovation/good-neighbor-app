@@ -114,7 +114,7 @@ describe("completion records", () => {
     }
   });
 
-  it("does not return partial counts when legacy headers stay unprocessed", async () => {
+  it("credits the finish day when legacy headers stay unprocessed", async () => {
     const keys = [{ pk: "SITE#site", sk: "CHECK#legacy" }];
     const send = vi
       .fn()
@@ -124,15 +124,15 @@ describe("completion records", () => {
         ],
       })
       .mockResolvedValue({ UnprocessedKeys: { table: { Keys: keys } } });
-    await expect(
-      recentCompletionCounts(
+    expect(
+      await recentCompletionCounts(
         { send },
         "table",
         "site",
         "2026-10-13T08:00:00.000Z",
         "current",
       ),
-    ).rejects.toThrow("Incomplete check start history");
+    ).toEqual([1, 0, 0, 0, 0]);
     expect(send).toHaveBeenCalledTimes(4);
   });
 

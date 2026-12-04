@@ -222,14 +222,15 @@ export const completeCheck = async (event) => {
   if (!checkId) return jsonResponse(400, { error: "Missing checkId" });
 
   const now = new Date().toISOString();
-  let completedAt;
+  /** @type {unknown} */
+  let completedInput;
   try {
-    const input = /** @type {{completedAt?: unknown} | undefined} */ (
+    completedInput = /** @type {{completedAt?: unknown} | undefined} */ (
       readJsonBody(event)
-    );
-    completedAt = eventTimestamp(input?.completedAt, new Date(now));
+    )?.completedAt;
   } catch {
-    return jsonResponse(400, { error: "invalid_completed_at" });
+    // This route ignored its body before finish times existed. Keep an
+    // unreadable body equivalent to an omitted finish time.
   }
 
   // One query gathers the header + every child (artifacts + analyses) so we can
@@ -252,14 +253,22 @@ export const completeCheck = async (event) => {
   const headerSk = checkHeaderKey(siteId, checkId).sk;
   const header = items.find((it) => it.sk === headerSk);
   if (!header) return jsonResponse(404, { error: "Check not found" });
-  // Old clients/headers used upload time as startedAt, which can be after an
-  // offline finish. Enforce chronology only when the start is a client event.
-  if (
-    header.status !== "completed" &&
-    header.startedAtSource === "client" &&
-    completedAt < header.startedAt
-  ) {
-    return jsonResponse(400, { error: "completion_before_start" });
+  let completedAt = now;
+  try {
+    completedAt = eventTimestamp(completedInput, new Date(now));
+  } catch {
+    // A replay of a completed check stays idempotent whatever its body holds.
+    if (header.status !== "completed")
+      return jsonResponse(400, { error: "invalid_completed_at" });
+  }
+  if (header.status !== "completed") {
+    // Old clients/headers used upload time as startedAt, which can be after an
+    // offline finish, so order only applies to a client-event start. A finish
+    // before it means the two times came from different clocks (a server
+    // fallback, or a device clock corrected mid-check). The device resends the
+    // same times on retry, so record a zero-length check rather than reject.
+    if (header.startedAtSource === "client" && completedAt < header.startedAt)
+      completedAt = header.startedAt;
   }
 
   const artifactPrefix = checkArtifactPrefix(checkId);

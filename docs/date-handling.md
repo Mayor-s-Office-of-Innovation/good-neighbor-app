@@ -19,7 +19,9 @@ instant; it does not depend on the Lambda process timezone.
 
 Incoming HUB values with an explicit offset or `Z` retain that instant.
 Timezone-free HUB date/time values are interpreted as Pacific wall time,
-consistent with 311's request for PST/PDT dates. An invalid date, a skipped
+consistent with 311's request for PST/PDT dates. The parser reads ISO-shaped
+values with any fractional precision and the US `M/D/YYYY h:mm:ss AM` shape;
+a date with no time stays undated. An invalid date, a skipped
 spring-forward time, or a repeated fall-back time without an offset does not
 identify a unique occurrence and is left undated. Normalization tries the next
 available HUB timestamp. Internal task timestamps used as a final fallback
@@ -30,25 +32,38 @@ the original incident example contained timezone-free XML fields, while the
 integration receives a JSON status feed. Unit fixtures exercise both Pacific
 wall times and explicit offsets.
 
+Tickets filed by the old UTC formatter echo a `SourceAgencyReceiveDate` in UTC
+wall time. The ticket detail reads that value as UTC only when it lands within
+two minutes of a time the task recorded for its own 311 send and the Pacific
+reading does not; otherwise it is Pacific. Dates on notes sent by the old
+formatter have no recorded send time to compare and display as Pacific.
+
 Note reconciliation compares the feed against the saved payload's clock value.
-An offset-bearing feed value is first converted to Pacific time. Existing
-saved payloads remain immutable, including payloads created by the old UTC
-formatter. A code update cannot repair historical City records or already
+An offset-bearing feed value matches when either its Pacific or its UTC clock
+reads the saved text, so payloads created by the old UTC formatter still
+reconcile. Existing saved payloads remain immutable. A code update cannot repair historical City records or already
 saved note payloads. Inspect their delivery state and coordinate any correction
 with 311; reconcile uncertain delivery before a resend.
 
 ## Client event timestamps
 
-`backend/src/lib/instants.js` validates capture times, assessment report times,
-care-log event times, and check start/finish times. Supplied values must be real ISO calendar timestamps
-with seconds and an explicit offset or `Z`; fractional seconds can have one
-to three digits. Values normalize to UTC. Date-only strings, timezone-free
-strings, impossible dates, blank strings, and null are rejected. Only an
-omitted optional field falls back to server time for older clients.
+`backend/src/lib/instants.js` validates capture times (check artifacts and
+task-update media), care-log event times, and check start/finish times.
+Supplied values must be real ISO calendar timestamps with seconds and an
+explicit offset or `Z`; fractional seconds are kept to milliseconds. Values
+normalize to UTC. Date-only strings, timezone-free strings, impossible dates,
+blank strings, and null are rejected. An omitted optional field falls back to
+server time for older clients.
 
 The permitted future clock lead is five minutes, matching capture guidance.
-There is no additional maximum age for an otherwise valid event timestamp:
-offline work may arrive later. Upload leases, authentication, and other
+A valid time further ahead is stored as the server receipt time, not rejected:
+the device resends its saved time on every retry, so a rejection would keep a
+phone with a fast clock from ever syncing. There is no maximum age for an
+otherwise valid event timestamp: offline work may arrive later.
+
+An assessment's `reportedAt` is analyzer output relayed by the client. A value
+that is missing or not a valid instant is stored as receipt time, so the
+assessment is never lost to a timestamp the client cannot correct. Upload leases, authentication, and other
 retention limits still apply independently.
 
 ## Care work recorded offline
@@ -70,9 +85,12 @@ Checks send their original local `startedAt` and the `submittedAt` saved when
 the user taps Done as `completedAt`. Retries retain those event times. Headers
 store server acceptance as `receivedAt` and scorecard processing as `synthesizedAt`.
 Older clients that omit event times keep the server-time fallback. `startedAtSource`
-records whether a new header's start came from the client or server. Client-event
-starts reject an earlier finish; legacy and older-client headers can have upload-time starts
-after an offline finish, so that chronology check does not apply to them.
+records whether a new header's start came from the client or server. A finish earlier
+than a client-event start means the two times came from different clocks; the
+finish is stored as the start time, a zero-length check, so the retry succeeds.
+Legacy and older-client headers can have upload-time starts after an offline
+finish, so that ordering does not apply to them. A replay of an already
+completed check succeeds whatever finish time it carries.
 Historical header start times are not reconstructed.
 
 Manager reports, Insights, and capture guidance credit a completed perimeter
@@ -82,7 +100,8 @@ filters use the credited day. Completion determines whether a check earns credit
 includes only checks completed by the new capture's start instant. Its markers
 remain indexed by completion date, with the original start stored alongside;
 legacy markers read their start from the corresponding header using consistent
-batch reads. This needs no new index or rewrite of existing markers. Previously
+batch reads. If those reads stay throttled after three spaced attempts, the
+affected checks are credited to their finish day for that request. This needs no new index or rewrite of existing markers. Previously
 saved starting-title contexts remain unchanged when a draft resumes.
 When a retained legacy header lacks a usable start, its completion time supplies
 the fallback day, as in reporting; missing headers are not counted.

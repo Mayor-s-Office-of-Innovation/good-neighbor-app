@@ -39,6 +39,23 @@ describe("SF311 status normalization", () => {
     });
     expect(detail.submittedAt).toBe("2026-03-08T10:30:00.000Z");
   });
+  it("keeps the submit time of a ticket the old UTC formatter filed", () => {
+    const detail = normalizeSf311Detail({
+      record: { SourceAgencyReceiveDate: "2026-12-03 18:00:04" },
+      srNum: "test-ticket",
+      task: {
+        createdAt: "2026-12-03T17:40:00.000Z",
+        maxAcceptableResponseHours: 4,
+        appActionResults: [
+          { code: "create_311_ticket", recordedAt: "2026-12-03T18:00:04.512Z" },
+        ],
+      },
+      now: new Date("2026-12-03T23:00:00Z"),
+    });
+    expect(detail.submittedAt).toBe("2026-12-03T18:00:04.000Z");
+    expect(detail.expectedResponseAt).toBe("2026-12-03T22:00:04.000Z");
+    expect(detail.responseOverdue).toBe(true);
+  });
   it("distinguishes closed, open, and unknown records for safe retries", () => {
     expect(
       serviceRequestClosureState(

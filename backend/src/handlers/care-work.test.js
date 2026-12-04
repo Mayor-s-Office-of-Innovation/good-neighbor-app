@@ -108,7 +108,7 @@ describe("Site-scoped proactive care", () => {
     ).toBe(409);
   });
 
-  it.each(["", null, "2026-02-30T12:00:00Z", "2026-10-16T12:05:01Z"])(
+  it.each(["", null, "2026-02-30T12:00:00Z"])(
     "rejects an invalid care event time %j",
     async (createdAt) => {
       const result = await createCareWork(event({ ...payload(), createdAt }));
@@ -116,6 +116,16 @@ describe("Site-scoped proactive care", () => {
       expect(records.size).toBe(0);
     },
   );
+  it("logs receipt time for a fast device clock and still matches its replay", async () => {
+    const createdAt = "2026-10-16T12:05:01Z";
+    const first = await createCareWork(event({ ...payload(), createdAt }));
+    expect(first.statusCode).toBe(201);
+    const item = records.get(`SITE#site-a/CARE_WORK#${ID}`);
+    expect(item.createdAt).toBe(item.receivedAt);
+    const replay = await createCareWork(event({ ...payload(), createdAt }));
+    expect(replay.statusCode).toBe(200);
+    expect(replay.body).toBe(first.body);
+  });
   it("logs a fixed option without evidence for a year and returns the same record on replay", async () => {
     const first = await createCareWork(event(payload()));
     expect(first.statusCode).toBe(201);

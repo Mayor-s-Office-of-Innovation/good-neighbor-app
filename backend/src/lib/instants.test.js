@@ -28,7 +28,17 @@ describe("external event timestamps", () => {
     expect(parseInstant(value)).toBe("");
     expect(() => eventTimestamp(value, now)).toThrow("invalid_event_timestamp");
   });
-  it("rejects an excessive future clock lead", () => {
-    expect(() => eventTimestamp("2026-12-04T08:05:00.001Z", now)).toThrow();
+  it("uses receipt time for an excessive future clock lead", () => {
+    expect(eventTimestamp("2026-12-04T08:05:00.001Z", now)).toBe(
+      now.toISOString(),
+    );
+  });
+  it("truncates fractions finer than milliseconds", () => {
+    expect(parseInstant("2026-12-03T10:00:00.123456+00:00")).toBe(
+      "2026-12-03T10:00:00.123Z",
+    );
+    expect(parseInstant("2026-12-03T10:00:00.1234567Z")).toBe(
+      "2026-12-03T10:00:00.123Z",
+    );
   });
 });

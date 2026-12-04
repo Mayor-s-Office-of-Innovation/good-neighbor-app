@@ -478,13 +478,7 @@ describe("registerArtifact", () => {
     text: "north gate clear",
   };
 
-  it.each([
-    "",
-    null,
-    "2026-02-30T12:00:00Z",
-    "2026-12-03 16:55:10",
-    "2099-01-01T00:00:00Z",
-  ])(
+  it.each(["", null, "2026-02-30T12:00:00Z", "2026-12-03 16:55:10"])(
     "rejects invalid capturedAt %j without writing or enqueuing",
     async (capturedAt) => {
       const result = await callRegister(

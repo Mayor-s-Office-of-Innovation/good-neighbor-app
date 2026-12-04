@@ -121,6 +121,8 @@ export async function recentCompletionCounts(
     ),
   ];
   const legacyStarts = new Map();
+  /** @type {Set<string>} */
+  const unresolved = new Set();
   for (let offset = 0; offset < legacyIds.length; offset += 100) {
     let keys = legacyIds
       .slice(offset, offset + 100)
@@ -146,12 +148,20 @@ export async function recentCompletionCounts(
       keys = /** @type {typeof keys} */ (
         result.UnprocessedKeys?.[tableName]?.Keys ?? []
       );
+      // Unprocessed keys mean throttling; an immediate retry adds to it.
+      if (keys.length && attempt < 2)
+        await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
     }
-    if (keys.length) throw new Error("Incomplete check start history");
+    // Still throttled: credit those checks to their finish day, as guidance
+    // did before start-day credit, rather than fail the capture start.
+    for (const key of keys) unresolved.add(key.sk);
   }
   for (const item of completions) {
     const start =
-      parseInstant(item.startedAt) || legacyStarts.get(item.checkId);
+      parseInstant(item.startedAt) ||
+      (unresolved.has(checkHeaderKey(siteId, item.checkId).sk)
+        ? item.completedAt
+        : legacyStarts.get(item.checkId));
     if (!start || start > startedAt) continue;
     const index = days.indexOf(completionDay(start));
     if (index >= 0) counts[index] += 1;
