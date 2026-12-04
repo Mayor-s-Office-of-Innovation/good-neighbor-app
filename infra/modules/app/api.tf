@@ -209,6 +209,7 @@ locals {
     "POST /admin/v1/reporting/trends",
     "POST /admin/v1/reporting/exports",
     "POST /admin/v1/reports/insights",
+    "GET /admin/v1/reports/insights",
     "GET /admin/v1/reports/{jobId}",
     "DELETE /admin/v1/reports/{jobId}",
   ]

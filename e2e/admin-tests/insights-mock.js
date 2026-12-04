@@ -698,31 +698,37 @@ const siteRef = {
   manageHref: "/sites/s1",
 };
 
-/** @param {string} state */
-const job = (state) => ({
-  jobId: "mock-job",
-  kind: "export",
-  state,
-  request: { dataset: "issues", period: "month", month: "2026-10" },
-  snapshotId: "mock-snapshot",
-  createdAt: "2026-11-04T20:00:00.000Z",
-  updatedAt: "2026-11-04T20:00:00.000Z",
-  expiresAt: "2026-11-05T20:00:00.000Z",
-  error: null,
-  result:
-    state === "succeeded"
-      ? {
-          filename: "insights-issues.csv",
-          contentType: "text/csv; charset=utf-8",
-          rows: 9,
-          bytes: 2048,
-        }
-      : null,
-  dataQuality: null,
-  downloadUrl:
-    state === "succeeded" ? "/mock-downloads/insights-issues.csv" : null,
-  downloadSeconds: state === "succeeded" ? 300 : null,
-});
+/** @param {string} state @param {boolean} [report] */
+const job = (state, report = false) => {
+  const filename = report ? "insights-report.pdf" : "insights-issues.csv";
+  return {
+    jobId: report ? "mock-report" : "mock-job",
+    kind: report ? "report" : "export",
+    state,
+    request: {
+      ...(report ? { siteIds: [SITE_ID] } : { dataset: "issues" }),
+      period: "month",
+      month: "2026-10",
+    },
+    snapshotId: "mock-snapshot",
+    createdAt: "2026-11-04T20:00:00.000Z",
+    updatedAt: "2026-11-04T20:00:00.000Z",
+    expiresAt: "2026-11-05T20:00:00.000Z",
+    error: null,
+    result:
+      state === "succeeded"
+        ? {
+            filename,
+            contentType: report ? "application/pdf" : "text/csv; charset=utf-8",
+            rows: 9,
+            bytes: 2048,
+          }
+        : null,
+    dataQuality: null,
+    downloadUrl: state === "succeeded" ? `/mock-downloads/${filename}` : null,
+    downloadSeconds: state === "succeeded" ? 300 : null,
+  };
+};
 
 /** @param {Record<string, number>} values */
 const bucket = (values) => ({
@@ -807,13 +813,10 @@ export const insightsReplies = {
   "POST reports/insights": {
     status: 202,
     json: {
-      job: {
-        ...job("queued"),
-        kind: "report",
-        request: { siteIds: [SITE_ID], period: "month", month: "2026-10" },
-      },
+      job: job("queued", true),
     },
   },
+  "GET reports/insights": { json: { reports: [] } },
   "GET reports/{jobId}": { json: { job: job("succeeded") } },
   "DELETE reports/{jobId}": { json: { job: job("cancelled") } },
 };
@@ -838,7 +841,7 @@ const KNOWN = [
   {
     // POST reports/insights is its own route, so "insights" is never a job.
     keys: ["GET reports/{jobId}", "DELETE reports/{jobId}"],
-    ids: ["mock-job"],
+    ids: ["mock-job", "mock-report"],
     error: "job_not_found",
   },
 ];
@@ -895,5 +898,12 @@ export function insightsReply(request) {
   const known = KNOWN.find((k) => k.keys.includes(found.key));
   if (known && !known.ids.includes(id))
     return { status: 404, json: { error: known.error } };
+  if (id === "mock-report" && known) {
+    return {
+      json: {
+        job: job(request.method === "GET" ? "succeeded" : "cancelled", true),
+      },
+    };
+  }
   return copy(insightsReplies[found.key]);
 }

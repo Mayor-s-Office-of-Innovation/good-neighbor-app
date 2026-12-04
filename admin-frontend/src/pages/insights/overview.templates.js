@@ -1,3 +1,8 @@
+import {
+  issuesWithDuePeriods,
+  roundedOverduePercent,
+} from "../../../../frontend/src/domain/reporting-metrics.js";
+import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 // Kept apart from the element, so its markup can be tested without a page.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
@@ -8,13 +13,14 @@ import {
   SHOW,
   sortDir,
 } from "./insights-query.js";
-import { jobButtonView, resultBarView } from "./job-action.js";
+import { jobButtonView } from "./job-action.js";
 import {
   countWords,
   formatCount,
   helpTip,
   noDataFor,
   oneDecimal,
+  periodAlertRow,
   periodLabel,
   severityBand,
 } from "./insights.templates.js";
@@ -78,7 +84,7 @@ export const controlRow = (key, body) =>
 export function filtersView(state, options, me = "") {
   return `<div class="insights__controls">
     ${controlRow("search", `<wa-input id="insights-search" type="search" value="${escapeHtml(state.q)}" placeholder="${escapeHtml(t("admin.insights.search"))}" aria-label="${escapeHtml(t("admin.insights.search"))}" maxlength="${MAX_SEARCH}" size="s" pill with-clear><wa-icon name="magnifying-glass" slot="start" aria-hidden="true"></wa-icon></wa-input>`)}
-    ${controlRow("period", '<div data-region="period"></div>')}
+    ${periodAlertRow()}
     ${controlRow(
       "status",
       `<div class="insights__seg" role="group" aria-labelledby="insights-label-status">${SHOW.map(
@@ -87,11 +93,16 @@ export function filtersView(state, options, me = "") {
       ).join("")}</div>${helpTip(
         "insights-tip-status",
         t("admin.insights.label.status"),
-        t("admin.insights.show.help", {
-          severe: CONCERN_RULES.severeIssues,
-          issues: CONCERN_RULES.issuesPer30Days,
-          days: CONCERN_RULES.unresolvedDays,
-        }),
+        [
+          {
+            title: t("admin.insights.show.top"),
+            body: t("admin.insights.show.helpTop", {
+              severe: CONCERN_RULES.severeIssues,
+              issues: CONCERN_RULES.issuesPer30Days,
+              days: CONCERN_RULES.unresolvedDays,
+            }),
+          },
+        ],
       )}`,
     )}
     ${controlRow(
@@ -110,29 +121,23 @@ const muted = (key) => `<span class="muted">${escapeHtml(t(key))}</span>`;
 const unavailable = () =>
   `<span class="insights__unknown">${escapeHtml(t("admin.insights.unavailable"))}</span>`;
 
-/** Overdue and late both missed the response time, so they count together. @param {SiteRow} row */
-const late = (row) => row.response.overdue + row.response.late;
-
-/** The bar is full at the Site shown with the most, so rows compare at a glance. @param {SiteRow} row @param {number} most */
-function lateCount(row, most) {
-  const count = late(row);
-  const full = most > 0 ? count / most : 0;
-  return `<span class="insights__meter-n" data-late-count>${escapeHtml(formatCount(count))}</span><span class="insights__meter" role="img" aria-label="${escapeHtml(t("admin.insights.lateMeter", { count: formatCount(count), most: formatCount(most) }))}"><span style="inline-size:${Math.round(full * 100)}%"></span></span>`;
+/** @param {SiteRow} row */
+function overduePercent(row) {
+  const total = issuesWithDuePeriods(
+    row.activity.issuesCreated,
+    row.response.notTimed,
+  );
+  if (total <= 0) return muted("admin.insights.none");
+  const count = row.response.overdue;
+  const value = formatCount(roundedOverduePercent(count, total));
+  const label = escapeHtml(
+    t("admin.insights.overdueShare", {
+      count: formatCount(count),
+      total: formatCount(total),
+    }),
+  );
+  return `<span data-overdue-percent title="${label}">${escapeHtml(t("admin.insights.overduePercent", { value }))}</span>`;
 }
-
-/** Issues with no reliable response history could be late too. @param {SiteRow} row */
-function unknownResponses(row) {
-  const count = row.response.unknown ?? 0;
-  return count > 0
-    ? `<div class="insights__unknown" data-response-unknown>${escapeHtml(countWords("admin.insights.responseUnknownCount", count))}</div>`
-    : "";
-}
-
-/** Says why the Site is under Unknown data, since its Checks have no target bar. @param {SiteRow} row */
-const noTerms = (row) =>
-  row.unknownEvidence?.includes("terms")
-    ? `<div class="insights__unknown" data-no-terms>${escapeHtml(t("admin.insights.noTerms"))}</div>`
-    : "";
 
 /** The Site page's Checks a day, so the two pages never disagree. @param {SiteRow} row */
 function checksMeter(row) {
@@ -144,23 +149,50 @@ function checksMeter(row) {
   const owed = row.checksOwedPerDay;
   // A Site that owes no Checks has no target, so a bar would invent one.
   if (owed === null || owed === undefined) return number;
-  const full = owed > 0 ? Math.min(perDay / owed, 1) : 1;
-  return `${number}<span class="insights__meter" role="img" data-checks-meter aria-label="${escapeHtml(t("admin.insights.checksMeter", { value, owed }))}"><span style="inline-size:${Math.round(full * 100)}%"></span></span>`;
+  if (owed <= 0) return number;
+  const completed = Math.round((perDay / owed) * 100);
+  const band =
+    completed <= 25
+      ? "red"
+      : completed <= 50
+        ? "orange"
+        : completed <= 75
+          ? "yellow"
+          : "green";
+  const description = escapeHtml(
+    t("admin.insights.checksMeter", {
+      value,
+      owed,
+      completed: formatCount(completed),
+    }),
+  );
+  return `${number}<span class="insights__meter insights__meter--checks" role="img"
+    data-checks-meter="${band}" aria-label="${description}" title="${description}">
+    <span style="inline-size:${Math.min(100, completed)}%"></span></span>`;
 }
 
-/** @param {string} word @param {string} [kind] */
-const chip = (word, kind = "") =>
-  `<span class="insights__chip${kind ? ` insights__chip--${kind}` : ""}">${escapeHtml(word)}</span>`;
-
-/** The server's rate, so the column matches the Many Issues flag. @param {SiteRow} row @returns {number | null} */
-const per30 = (row) => row.issuesPer30Days ?? null;
-
-/** The bar is full at the busiest Site shown, so rows compare at a glance. @param {number | null} value @param {number} most */
-function issuesPer30(value, most) {
-  if (value === null) return muted("admin.insights.none");
-  const shown = oneDecimal(value);
-  const full = most > 0 ? value / most : 0;
-  return `<span class="insights__meter-n" data-issues-per-30d>${escapeHtml(shown)}</span><span class="insights__meter" role="img" aria-label="${escapeHtml(t("admin.insights.issuesMeter", { value: shown, most: oneDecimal(most) }))}"><span style="inline-size:${Math.round(full * 100)}%"></span></span>`;
+/** @param {SiteRow} row */
+function missingData(row) {
+  const reasons = new Set(row.unknownEvidence ?? []);
+  if (row.status !== "inactive") {
+    if (row.publicContact?.state === "missing") reasons.add("noPublicContact");
+    if (row.siteContact?.state === "missing") reasons.add("noSiteContact");
+  }
+  const pills = [
+    ["publicContact", "admin.insights.unknownReason.publicContact"],
+    ["siteContact", "admin.insights.unknownReason.siteContact"],
+    ["terms", "admin.insights.noTerms"],
+    ["noPublicContact", "admin.insights.noPublicContact"],
+    ["noSiteContact", "admin.insights.unknownReason.noSiteContact"],
+  ].filter(([reason]) => reasons.has(reason));
+  return pills.length
+    ? `<div class="insights__unknown-reasons">${pills
+        .map(([reason, key]) => {
+          const id = `insights-missing-${escapeHtml(row.siteId)}-${reason}`;
+          return `<span class="insights__chip" id="${id}" tabindex="0" data-missing-reason="${reason}">${escapeHtml(t(key))}</span><wa-tooltip for="${id}">${escapeHtml(t(`admin.insights.missingHelp.${reason}`))}</wa-tooltip>`;
+        })
+        .join("")}</div>`
+    : muted("admin.insights.none");
 }
 
 /** @param {string} band minor, moderate, severe or unknown */
@@ -173,31 +205,24 @@ export function severityView(severity) {
   return bandView(severityBand(severity));
 }
 
-/** @param {SiteRow} row @param {{ selected: Set<string>, noData: boolean, siteHref: (id: string) => string, names: Record<string, Map<string, string>>, most: { issues: number, late: number } }} view */
-function siteRow(row, { selected, noData, siteHref, names, most }) {
+/** @param {SiteRow} row @param {{ selected: Set<string>, noData: boolean, siteHref: (id: string) => string, names: Record<string, Map<string, string>> }} view */
+function siteRow(row, { selected, noData, siteHref, names }) {
   // Phones show each row as a labelled card, so cells carry their column name.
   const label = (/** @type {string} */ key) =>
     `data-label="${escapeHtml(t(`admin.insights.col.${key}`))}"`;
   const manager =
     row.managerId && (names.managerId.get(row.managerId) ?? row.managerId);
-  // A closed Site needs no public contact, so it gets no chip.
-  const noPublic =
-    row.status !== "inactive" && row.publicContact?.state === "missing";
   return `<tr role="row" data-site-row="${escapeHtml(row.siteId)}">
     <td role="cell"><wa-checkbox data-select-site="${escapeHtml(row.siteId)}" ${selected.has(row.siteId) ? "checked" : ""}><span class="visually-hidden">${escapeHtml(t("admin.insights.selectSite", { name: row.name ?? row.siteId }))}</span></wa-checkbox></td>
     <th role="rowheader" scope="row" ${label("site")}><a href="${escapeHtml(siteHref(row.siteId))}" data-route data-site-link="${escapeHtml(row.siteId)}">${escapeHtml(row.name ?? row.siteId)}</a>${
       manager
         ? `<div class="muted" data-manager="${escapeHtml(row.managerId)}">${escapeHtml(manager)}</div>`
         : ""
-    }${row.status === "inactive" ? `<div class="muted">${escapeHtml(t("admin.insights.inactive"))}</div>` : ""}${
-      noPublic
-        ? `<div data-no-public>${chip(t("admin.insights.noPublicContact"), "flag")}</div>`
-        : ""
-    }</th>
+    }${row.status === "inactive" ? `<div class="muted">${escapeHtml(t("admin.insights.inactive"))}</div>` : ""}</th>
     <td role="cell" class="insights__num" ${label("checks")} data-checks>${
-      noData ? unavailable() : `${checksMeter(row)}${noTerms(row)}`
+      noData ? unavailable() : checksMeter(row)
     }</td>
-    <td role="cell" class="insights__num" ${label("response")} data-response-cell>${noData ? unavailable() : `${lateCount(row, most.late)}${unknownResponses(row)}`}</td>
+    <td role="cell" class="insights__num" ${label("response")} data-response-cell>${noData ? unavailable() : overduePercent(row)}</td>
     <td role="cell" ${label("severity")} data-issues>${
       noData
         ? unavailable()
@@ -205,17 +230,17 @@ function siteRow(row, { selected, noData, siteHref, names, most }) {
           ? severityView(row.maxSeverity)
           : muted("admin.insights.none")
     }</td>
-    <td role="cell" class="insights__num" ${label("issuesPer30d")} data-issues-rate>${noData ? unavailable() : issuesPer30(per30(row), most.issues)}</td>
+    <td role="cell" ${label("missingData")} data-missing-data>${missingData(row)}</td>
     <td role="cell" class="insights__chev" aria-hidden="true"><wa-icon name="chevron-right"></wa-icon></td>
   </tr>`;
 }
 
 /** Outside the table, so a load leaves them in place. */
 export function overviewBarView() {
-  return resultBarView({
-    start: "",
-    end: jobButtonView("insights-report", t("admin.insights.report.button")),
-  });
+  return `<div class="insights__report-actions">
+    <p role="status" id="insights-count" class="visually-hidden"></p>
+    ${jobButtonView("insights-report", t("admin.insights.report.button"))}
+  </div>`;
 }
 
 /**
@@ -250,7 +275,6 @@ const SORT_COLUMN = {
   checksPerDay: "checks",
   overdueLate: "response",
   maxSeverity: "severity",
-  issuesPer30Days: "issuesPer30d",
 };
 
 /** @param {string} key admin.insights.col.* @param {boolean} num @param {OverviewState} state */
@@ -260,6 +284,7 @@ function columnHead(key, num, state) {
         `insights-tip-col-${key}`,
         t(`admin.insights.col.${key}`),
         t(`admin.insights.colHelp.${key}`),
+        true,
       )
     : "";
   const words = t(`admin.insights.col.${key}`).split(" ");
@@ -277,7 +302,10 @@ function columnHead(key, num, state) {
       : "descending"
     : "none";
   const arrow = sorted ? (dir === "asc" ? "↑" : "↓") : "↕";
-  return `<th role="columnheader" scope="col" ${cls} aria-sort="${ariaSort}"><button type="button" class="btn-plain insights__sort${sorted ? " is-sorted" : ""}" data-sort-key="${sortKey}">${escapeHtml(words.join(" "))} <span class="insights__nowrap" data-sort-last>${escapeHtml(last ?? "")}<span class="insights__sort-arrow" aria-hidden="true">${arrow}</span></span></button>${tip}</th>`;
+  const prefix = words.length
+    ? `<span data-sort-prefix>${escapeHtml(words.join(" "))}</span> `
+    : "";
+  return `<th role="columnheader" scope="col" ${cls} aria-sort="${ariaSort}"><span class="insights__column-heading"><button type="button" class="btn-plain insights__sort${sorted ? " is-sorted" : ""}" data-sort-key="${sortKey}">${prefix}<span class="insights__nowrap" data-sort-last>${escapeHtml(last ?? "")}<span class="insights__sort-arrow" aria-hidden="true">${arrow}</span></span></button>${tip}</span></th>`;
 }
 
 /**
@@ -296,21 +324,24 @@ export function resultsView({
   const selected = new Set(state.selected);
   const noData = noDataFor(reply.meta);
   if (!rows.length) return emptyView(reply, state);
-  const most = {
-    issues: Math.max(0, ...rows.map((row) => per30(row) ?? 0)),
-    late: Math.max(...rows.map(late)),
-  };
-  return `<div class="table-wrap insights__table" data-insights-table>
+  return `<div class="table-wrap insights__table insights__table--overview" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.tableCaption", { period: periodLabel(interval) }))}</caption>
       <thead role="rowgroup"><tr role="row">
         <th role="columnheader" scope="col"><wa-checkbox id="insights-select-all"><span class="visually-hidden">${escapeHtml(t("admin.insights.selectAll"))}</span></wa-checkbox></th>
-        ${columnHead("site", false, state)}${columnHead("checks", true, state)}${columnHead("response", true, state)}${columnHead("severity", false, state)}${columnHead("issuesPer30d", true, state)}
+        ${columnHead("site", false, state)}${columnHead("checks", true, state)}${columnHead("response", true, state)}${columnHead("severity", false, state)}${columnHead("missingData", false, state)}
         <th role="columnheader" scope="col"><span class="visually-hidden">${escapeHtml(t("admin.insights.col.open"))}</span></th>
       </tr></thead>
       <tbody role="rowgroup">${rows
         .slice(0, shown)
-        .map((row) => siteRow(row, { selected, noData, siteHref, names, most }))
+        .map((row) =>
+          siteRow(row, {
+            selected,
+            noData,
+            siteHref,
+            names,
+          }),
+        )
         .join("")}</tbody>
     </table>
   </div>${rows.length > shown ? `<button type="button" class="btn-secondary insights__more" data-more-sites>${escapeHtml(t("admin.status.loadMore"))}</button>` : ""}`;
@@ -326,8 +357,6 @@ function emptyView(reply, state) {
   const showAll = `<button type="button" class="btn-secondary" data-show="all">${escapeHtml(t("admin.insights.showAll"))}</button>`;
   if (!filtered && state.show === "top")
     return `<div class="empty-state" data-insights-empty="top"><p>${escapeHtml(t("admin.insights.empty.top"))}</p>${showAll}</div>`;
-  if (!filtered && state.show === "unknown")
-    return `<div class="empty-state" data-insights-empty="unknown"><p>${escapeHtml(t("admin.insights.empty.unknown"))}</p>${showAll}</div>`;
   if (!filtered)
     return `<p class="empty-state" data-insights-empty="none">${escapeHtml(t("admin.insights.empty.noRows"))}</p>`;
   // Top concerns or Unknown data may be what hides the rows, not the filters.
@@ -349,10 +378,11 @@ export function reportButtonText(selected) {
 
 /** @param {{ count: number }} view */
 export function reportDialogView({ count }) {
-  return `<dialog id="insights-report-dialog" class="places-modal" aria-labelledby="insights-report-title">
+  return `<dialog id="insights-report-dialog" class="places-modal" aria-labelledby="insights-report-title" aria-describedby="insights-report-description">
     <form class="places-modal__card" method="dialog">
       <div class="places-modal__copy">
         <h2 class="places-modal__title" id="insights-report-title">${escapeHtml(t("admin.insights.report.title", { count }))}</h2>
+        <p id="insights-report-description" class="places-modal__text">${escapeHtml(t("admin.insights.report.description"))}</p>
       </div>
       <div class="places-modal__actions">
         <button class="btn-outline" value="cancel">${escapeHtml(t("common.cancel"))}</button>

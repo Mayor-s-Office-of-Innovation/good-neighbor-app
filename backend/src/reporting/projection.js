@@ -15,6 +15,7 @@ import {
   RULE_VERSION,
   assertNoJudgementFields,
 } from "./contract.js";
+import { analysisNeighborhood } from "./neighborhoods.js";
 import { publicContactState, siteContactState, text } from "./indicators.js";
 import {
   ROW_GROUP_SIZE,
@@ -34,14 +35,15 @@ const LAKE_INPUT_SQL = {
     raw->>'$.checkId' AS checkId, raw->>'$.assessmentId' AS assessmentId,
     raw->>'$.conditionId' AS conditionId, raw->>'$.inProgressAt' AS inProgressAt,
     raw->>'$.completedAt' AS completedAt, resolvedAt, raw->>'$.updatedAt' AS updatedAt,
-    raw->>'$.ruleId' AS ruleId,
+    raw->>'$.ruleId' AS ruleId, raw->>'$.phoneNumber' AS phoneNumber,
     TRY_CAST(raw->>'$.maxAcceptableResponseHours' AS DOUBLE) AS maxAcceptableResponseHours
     FROM t`,
   in_conditions: `SELECT siteId, assessmentId, conditionId,
     CASE WHEN json_type(raw->'$.taskIds') = 'ARRAY'
       THEN from_json(raw->'$.taskIds', '["VARCHAR"]') END AS taskIds
     FROM conditions`,
-  in_updates: `SELECT siteId, taskId, updateType AS type, occurredAt FROM task_updates`,
+  in_updates: `SELECT siteId, taskId, updateType AS type, occurredAt, coalesce(TRY_CAST(raw->>'$.propagatedAction' AS BOOLEAN), false) AS propagatedAction,
+    coalesce(TRY_CAST(raw->>'$.hasText' AS BOOLEAN), false) AS hasText FROM task_updates`,
   in_links: `SELECT siteId, taskId, originalTaskId FROM duplicate_links`,
   in_overrides: `SELECT siteId, taskId FROM duplicate_overrides`,
   in_checks: `SELECT siteId, checkId, status, raw->>'$.flowType' AS flowType,
@@ -110,6 +112,7 @@ function buildSiteTables(sites, evaluatedAt, withTerms) {
       programId: s.leadProgramId ?? null,
       department: s.oversight?.managingCityDepartment || null,
       managerId: s.oversight?.cityProgramManagerId || null,
+      neighborhood: analysisNeighborhood(s.location),
       hasLocation:
         Number.isFinite(s.location?.latitude) &&
         Number.isFinite(s.location?.longitude),
@@ -172,6 +175,7 @@ export const TABLE_SCHEMAS = {
     sightings: I,
     followUpTasks: I,
     latestActivityAt: V,
+    firstTierActions: V,
   },
   site_contacts: {
     siteId: V,
@@ -194,6 +198,7 @@ export const TABLE_SCHEMAS = {
     programId: V,
     department: V,
     managerId: V,
+    neighborhood: V,
     hasLocation: B,
     hasPerimeter: B,
     hasTerms: B,
@@ -256,6 +261,7 @@ const INPUT_SCHEMAS = {
     resolvedAt: V,
     updatedAt: V,
     ruleId: V,
+    phoneNumber: V,
     maxAcceptableResponseHours: D,
   },
   in_conditions: {
@@ -264,7 +270,14 @@ const INPUT_SCHEMAS = {
     conditionId: V,
     taskIds: "VARCHAR[]",
   },
-  in_updates: { siteId: V, taskId: V, type: V, occurredAt: V },
+  in_updates: {
+    siteId: V,
+    taskId: V,
+    type: V,
+    occurredAt: V,
+    propagatedAction: B,
+    hasText: B,
+  },
   in_links: { siteId: V, taskId: V, originalTaskId: V },
   in_overrides: { siteId: V, taskId: V },
   in_checks: {

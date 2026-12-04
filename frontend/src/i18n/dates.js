@@ -131,7 +131,7 @@ export function pacificWeekdayIndex(value) {
   return new Date(pacificDayStamp(date)).getUTCDay();
 }
 
-/** Stable Pacific calendar grouping key, independent of display language. */
+/** Stable Pacific calendar grouping key, independent of display language. @param {string | number | Date} value */
 export function pacificDateKey(value) {
   const date = toDate(value);
   return date ? new Date(pacificDayStamp(date)).toISOString().slice(0, 10) : "";

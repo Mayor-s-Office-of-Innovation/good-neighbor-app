@@ -1,3 +1,4 @@
+import { PDFDocument } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -577,7 +578,7 @@ describe("export and report jobs", () => {
     const done = json(
       await h.getJob(event({ path: { jobId: created.job.jobId } })),
     ).job;
-    const csv = [...jobStore.results.values()][0];
+    const csv = String([...jobStore.results.values()][0]);
     expect(csv.split("\r\n")[1]).toMatch(/^t3,/);
     expect(done.result).toMatchObject({
       rows: 1,
@@ -630,7 +631,7 @@ describe("export and report jobs", () => {
       state: "succeeded",
       result: { rows: 3 },
     });
-    const csv = [...jobStore.results.values()][0];
+    const csv = String([...jobStore.results.values()][0]);
     expect(csv.split("\r\n")[1]).toMatch(/^s1,'=HYPERLINK\(1\),/);
   });
 
@@ -700,6 +701,131 @@ describe("export and report jobs", () => {
     expect(json(res).error).toBe("unknown_site");
   });
 
+  it("lists only the requester's completed, unexpired reports with their Sites", async () => {
+    const { h, started, jobStore } = setup();
+    /** @param {string} sub @param {string} id */
+    const create = (sub, id) =>
+      h.postReport(
+        event({
+          sub,
+          headers: { "idempotency-key": id },
+          body: { siteIds: ["s1"], period: "month", month: "2026-10" },
+        }),
+      );
+    const own = json(await create("manager-1", "history-own")).job;
+    await h.runJob(started[started.length - 1]);
+    await create("manager-2", "history-other");
+    await h.runJob(started[started.length - 1]);
+    await create("manager-1", "history-queued");
+    const expired = json(await create("manager-1", "history-expired")).job;
+    await h.runJob(started[started.length - 1]);
+    const expiredRef = started[started.length - 1];
+    const record = await jobStore.get(expiredRef.ownerKey, expired.jobId);
+    await jobStore.put(expiredRef.ownerKey, expired.jobId, {
+      ...record,
+      expiresAt: new Date(NOW - 1).toISOString(),
+    });
+
+    const result = json(await h.listReports(event()));
+    expect(result.reports).toEqual([
+      {
+        jobId: own.jobId,
+        period: {
+          startDay: "2026-10-01",
+          endDay: "2026-11-01",
+          observedTo: "2026-11-01T07:00:00.000Z",
+          incomplete: false,
+        },
+        generatedAt: new Date(NOW).toISOString(),
+        sites: [{ siteId: "s1", name: "Synthetic Site 1" }],
+      },
+    ]);
+    expect(
+      (await h.listReports(event({ groups: "site-manager" }))).statusCode,
+    ).toBe(403);
+  });
+
+  it("keeps completed Raw data exports in Past reports for their requester", async () => {
+    const { h, started } = setup();
+    const request = await h.postExport(
+      event({
+        headers: key,
+        body: { dataset: "issues", period: "month", month: "2026-10" },
+      }),
+    );
+    await h.runJob(started[0]);
+    const jobId = json(request).job.jobId;
+    expect(json(await h.listReports(event())).reports).toEqual([
+      {
+        jobId,
+        exportDataset: "issues",
+        period: {
+          startDay: "2026-10-01",
+          endDay: "2026-11-01",
+          observedTo: "2026-11-01T07:00:00.000Z",
+          incomplete: false,
+        },
+        generatedAt: new Date(NOW).toISOString(),
+        sites: null,
+      },
+    ]);
+    expect(
+      json(await h.getJob(event({ path: { jobId } }))).job.downloadUrl,
+    ).toContain(".csv");
+    expect(
+      json(await h.listReports(event({ sub: "another-manager" }))).reports,
+    ).toEqual([]);
+  });
+
+  it("keeps the stored coverage and lists files with invalid legacy metadata", async () => {
+    const { h, started, jobStore } = setup();
+    const create = (/** @type {string} */ id) =>
+      h.postReport(
+        event({
+          headers: { "idempotency-key": id },
+          body: { siteIds: ["s1"], period: "month", month: "2026-11" },
+        }),
+      );
+    const valid = json(await create("stored-period")).job;
+    await h.runJob(started[0]);
+    const legacy = json(await create("legacy-period")).job;
+    await h.runJob(started[1]);
+    const { ownerKey } = started[1];
+    const record = await jobStore.get(ownerKey, legacy.jobId);
+    await jobStore.put(ownerKey, legacy.jobId, {
+      ...record,
+      reportPeriod: undefined,
+      reportSites: undefined,
+      params: { period: "bad", siteIds: [123] },
+      result: {
+        ...record.result,
+        filename: "legacy.json",
+        contentType: "application/json",
+      },
+    });
+
+    const rows = json(await h.listReports(event())).reports;
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.find((/** @type {any} */ row) => row.jobId === valid.jobId).period,
+    ).toEqual({
+      startDay: "2026-11-01",
+      endDay: "2026-12-01",
+      observedTo: "2026-11-04T19:00:00.000Z",
+      incomplete: true,
+    });
+    expect(
+      rows.find((/** @type {any} */ row) => row.jobId === legacy.jobId),
+    ).toMatchObject({
+      period: null,
+      sites: null,
+    });
+    expect(
+      json(await h.getJob(event({ path: { jobId: legacy.jobId } }))).job
+        .downloadUrl,
+    ).toContain("legacy.json");
+  });
+
   it("builds a report for a quarter, as the dialog asked", async () => {
     const { h, started, jobStore } = setup();
     const res = await h.postReport(
@@ -714,19 +840,28 @@ describe("export and report jobs", () => {
       }),
     );
     await h.runJob(started[0]);
-    const report = JSON.parse([...jobStore.results.values()][0]);
+    const body = [...jobStore.results.values()][0];
     expect(res.statusCode).toBe(202);
-    expect(report.meta.interval).toMatchObject({
-      kind: "quarter",
-      startDay: "2026-10-01",
-      endDay: "2027-01-01",
-    });
-    // s1's November Issue falls inside the quarter, s2's September one outside.
-    expect(
-      report.sites.map(
-        (/** @type {any} */ s) => s.totals.activity.issuesCreated,
+    const jobId = json(res).job.jobId;
+    const done = json(await h.getJob(event({ path: { jobId } }))).job;
+    expect(done.result).toMatchObject({
+      filename: expect.stringMatching(
+        /^insights-report-2026-10-01-to-2026-12-31-.*\.pdf$/,
       ),
-    ).toEqual([4, 1]);
+      contentType: "application/pdf",
+      bytes: Buffer.byteLength(body),
+    });
+    expect(done.downloadUrl).toContain(done.result.filename);
+    expect(Buffer.isBuffer(body)).toBe(true);
+    const pdf = await PDFDocument.load(body);
+    expect(pdf.getTitle()).toBe("Good Neighbor Compliance Summary");
+    expect(pdf.getPages().map((page) => page.getSize())).toEqual([
+      { width: 612, height: 792 },
+      { width: 612, height: 792 },
+    ]);
+    expect(json(await h.listReports(event())).reports[0]).toMatchObject({
+      jobId,
+    });
   });
 
   it("lists only Site IDs and names in scope options, and only when asked", async () => {
@@ -741,16 +876,18 @@ describe("export and report jobs", () => {
     ]);
   });
 
-  it("builds a report dataset with the same counts as Site detail", async () => {
-    const { h, started, jobStore } = setup();
-    await h.postReport(
+  it("includes one detail row per severe issue in the selected site's period", async () => {
+    const { h, started } = setup();
+    const res = await h.postReport(
       event({
         headers: key,
         body: { siteIds: ["s1"], period: "month", month: "2026-10" },
       }),
     );
     await h.runJob(started[0]);
-    const report = JSON.parse([...jobStore.results.values()][0]);
+    const done = json(
+      await h.getJob(event({ path: { jobId: json(res).job.jobId } })),
+    ).job;
     const detail = json(
       await h.getSite(
         event({
@@ -759,7 +896,7 @@ describe("export and report jobs", () => {
         }),
       ),
     );
-    expect(report.sites[0].totals).toEqual(detail.totals);
+    expect(done.result.rows).toBe(1 + detail.totals.activity.severeIssues);
   });
 
   it("answers 503 for jobs, and still serves reads, with no job storage", async () => {

@@ -1,5 +1,4 @@
-// One result bar and job flow for every Insights page that makes a file, so
-// each shows progress the same way, then a small dialog gives the file.
+// Shared job controls and download feedback for Insights pages.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { codeKey } from "./insights.templates.js";
@@ -15,21 +14,6 @@ const BUSY = new Set(["starting", "queued", "running"]);
 
 /** @param {ReportState | null} job */
 const busyOf = (job) => !!job && BUSY.has(job.phase);
-
-/**
- * A grid with equal outer columns, so the count stays centred as words change.
- * @param {{ start: string, end: string }} parts Sort or Group by, then the page's action
- */
-export function resultBarView({ start, end }) {
-  return `<div class="insights__resultbar">
-    <div class="insights__bar-start">${start}</div>
-    <div class="insights__bar-mid">
-      <p role="status" id="insights-count" class="insights__bar-count" tabindex="-1"></p>
-      <p class="muted insights__interval" data-insights-interval></p>
-    </div>
-    <div class="insights__bar-end">${end}</div>
-  </div>`;
-}
 
 /**
  * aria-disabled, not disabled, so hover and focus can still say why it's off.
@@ -84,13 +68,14 @@ export function jobDoneView(id, job, words) {
 export class JobAction {
   /**
    * @param {HTMLElement} host
-   * @param {{ id: string, jobs: ReportJobs, words: JobWords }} options
+   * @param {{ id: string, jobs: ReportJobs, words: JobWords, keepDownload?: boolean }} options
    */
-  constructor(host, { id, jobs, words }) {
+  constructor(host, { id, jobs, words, keepDownload = true }) {
     this.host = host;
     this.id = id;
     this.jobs = jobs;
     this.words = words;
+    this.keepDownload = keepDownload;
     this.dialogMarkup = "";
     // Capture runs before the page's own click handlers on the same host.
     host.addEventListener("click", this.blocked, true);
@@ -157,7 +142,7 @@ export class JobAction {
     const said = stuck ? busyWords : "";
     if (status && status.textContent !== said) status.textContent = said;
     this.drawDialog(job);
-    this.drawKept(job);
+    if (this.keepDownload) this.drawKept(job);
   }
 
   /** @param {ReportState | null} job */

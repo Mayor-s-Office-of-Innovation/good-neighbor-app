@@ -28,7 +28,6 @@ import {
   failedView,
   failureText,
   freshnessView,
-  drawInterval,
   monthOfToday,
   showLoaded,
   showLoading,
@@ -103,6 +102,7 @@ class InsightsOverview extends HTMLElement {
     this.report = new JobAction(this, {
       id: "insights-report",
       jobs: this.session.reportJobs,
+      keepDownload: false,
       words: {
         busy: "admin.insights.report.generating",
         done: "admin.insights.report.done",
@@ -200,7 +200,6 @@ class InsightsOverview extends HTMLElement {
     const { signal, current } = this.loads.start();
     // An old table and interval would claim to match the new filters, so they go now.
     showLoading(this.region("results"));
-    drawInterval(this, null);
     this.setAttribute("aria-busy", "true");
     // Select all and Generate report would act on the old reply's Sites.
     this.drawBar();
@@ -253,8 +252,7 @@ class InsightsOverview extends HTMLElement {
       this.listedIds(),
       siteToFocus(this.session.overview, this.currentPath()),
     );
-    this.region("freshness").innerHTML = freshnessView(reply.meta);
-    drawInterval(this, reply.meta.interval);
+    this.region("freshness").innerHTML = freshnessView(reply.meta, false);
     this.drawPeriod();
     this.drawResults();
     this.drawReport();
@@ -469,6 +467,7 @@ class InsightsOverview extends HTMLElement {
   /** @param {Event} event */
   clicked = (event) => {
     const target = /** @type {Element} */ (event.target);
+    if (target.closest("[data-missing-reason], wa-tooltip")) return;
     const button = target.closest("button, a");
     if (!button) return this.rowClicked(/** @type {MouseEvent} */ (event));
     if (!this.contains(button)) return;
@@ -481,7 +480,10 @@ class InsightsOverview extends HTMLElement {
       this.refocus = inTable;
       return this.refine({ show });
     }
-    if (this.region("period").contains(button)) {
+    if (
+      button.id === "insights-period-warning" ||
+      this.region("period").contains(button)
+    ) {
       periodClicked(this, button, this.region("period"));
       return;
     }
@@ -538,7 +540,7 @@ class InsightsOverview extends HTMLElement {
     this.drawPeriod();
   }
 
-  /** The control the user pressed was redrawn; the count is next to it. */
+  /** Restore focus after the source control was redrawn. */
   restoreFocus() {
     if (!this.refocus) return;
     this.refocus = false;
@@ -550,7 +552,7 @@ class InsightsOverview extends HTMLElement {
     if (header instanceof HTMLElement) return header.focus();
     if (!this.contains(document.activeElement))
       /** @type {HTMLElement | null} */ (
-        this.querySelector("#insights-count")
+        this.querySelector("#insights-report")
       )?.focus();
   }
 

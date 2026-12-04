@@ -9,6 +9,7 @@ import { addDays } from "../lib/pacific-dates.js";
 import { adminPrincipal } from "../lib/admin-auth.js";
 import { logServerError } from "../lib/log-server-error.js";
 import { toCsv } from "../reporting/api/csv.js";
+import { reportPdf } from "../reporting/api/report-pdf.js";
 import {
   inProcessStarter,
   s3JobStore,
@@ -27,6 +28,7 @@ import {
   scopeOptions,
   siteDetail,
   trends,
+  dailyTrends,
 } from "../reporting/api/read-model.js";
 import {
   LIMITS,
@@ -159,13 +161,20 @@ function reportRequest(snap, params) {
  * @param {Snapshot} snap
  * @param {number} now
  * @param {number} maxExportRows
+ * @param {{ jobId: string }} job
  * @returns {Promise<import("../reporting/api/jobs.js").JobOutput>}
  */
-async function renderJob(kind, params, snap, now, maxExportRows) {
+async function renderJob(kind, params, snap, now, maxExportRows, job) {
   const stamp = snap.snapshotId.replace(/[^A-Za-z0-9-]/g, "-");
   // endDay is exclusive; a name ending on it would claim one day too many.
   const span = (/** @type {{ startDay: string, endDay: string }} */ i) =>
     `${i.startDay}-to-${addDays(i.endDay, -1)}`;
+  const periodMetadata = (
+    /** @type {import("../reporting/periods.js").Interval} */ interval,
+  ) => {
+    const { startDay, endDay, observedTo, incomplete } = interval;
+    return { startDay, endDay, observedTo, incomplete };
+  };
   if (kind === "export") {
     const req = exportRequest(snap, params);
     const { columns, rows } = await exportRows(snap, req);
@@ -176,16 +185,25 @@ async function renderJob(kind, params, snap, now, maxExportRows) {
       contentType: "text/csv; charset=utf-8",
       filename: `insights-${req.dataset}-${span(req.interval)}-${stamp}.csv`,
       rows: rows.length,
+      reportPeriod: periodMetadata(req.interval),
     };
   }
   const req = reportRequest(snap, params);
   const dataset = await reportDataset(snap, { ...req, now });
   return {
-    body: JSON.stringify(dataset),
-    contentType: "application/json",
-    filename: `insights-report-${span(req.interval)}-${stamp}.json`,
-    rows: req.siteIds.length,
+    body: await reportPdf(dataset, { jobId: job.jobId, generatedAt: now }),
+    contentType: "application/pdf",
+    filename: `insights-report-${span(req.interval)}-${stamp}-${job.jobId.slice(0, 8)}.pdf`,
+    rows: dataset.sites.reduce(
+      (total, site) => total + 1 + site.severeIssues.length,
+      0,
+    ),
     dataQuality: dataset.meta.dataQuality,
+    reportPeriod: periodMetadata(req.interval),
+    reportSites: dataset.sites.map(({ site }) => ({
+      siteId: site.siteId,
+      name: site.name ?? site.siteId,
+    })),
   };
 }
 
@@ -212,8 +230,8 @@ export function createReportingHandlers({
       snapshots,
       starter,
       now,
-      render: async (kind, params, snap) =>
-        renderJob(kind, params, snap, now(), maxExportRows),
+      render: async (kind, params, snap, job) =>
+        renderJob(kind, params, snap, now(), maxExportRows, job),
       onError: (err, ref) =>
         logServerError("admin-reporting", /** @type {Error} */ (err), {
           extra: { jobId: ref.jobId },
@@ -417,7 +435,10 @@ export function createReportingHandlers({
         /** @type {Record<string, string[]>} */
         const groups = {};
         for (const [dim, values] of Object.entries(raw.groups ?? {})) {
-          if (!SITE_DIMENSIONS.includes(dim))
+          if (
+            !SITE_DIMENSIONS.includes(dim) &&
+            !(params.daily === true && dim === "neighborhood")
+          )
             throw requestError("invalid_group");
           if (
             !Array.isArray(values) ||
@@ -441,7 +462,7 @@ export function createReportingHandlers({
         if (breakdown !== undefined && !SITE_DIMENSIONS.includes(breakdown))
           throw requestError("invalid_breakdown");
         return {
-          body: await trends(snap, {
+          body: await (params.daily === true ? dailyTrends : trends)(snap, {
             interval: intervalFor(snap, params),
             scope: { siteIds, groups },
             breakdown,
@@ -497,6 +518,12 @@ export function createReportingHandlers({
         });
         return { statusCode, body: { job } };
       }),
+
+    /** @param {Event} event */
+    listReports: (event) =>
+      guarded(event, async ({ ownerKey }) => ({
+        body: { reports: await needJobs().listReports(ownerKey) },
+      })),
 
     /** @param {Event} event */
     getJob: (event) =>
@@ -631,6 +658,7 @@ export const getReportingScopeOptions = route("getScopeOptions");
 export const postReportingTrends = route("postTrends");
 export const postReportingExport = route("postExport");
 export const postInsightsReport = route("postReport");
+export const listInsightsReports = route("listReports");
 export const getReportJob = route("getJob");
 export const cancelReportJob = route("cancelJob");
 export const runReportJob = route("runJob");
@@ -647,6 +675,7 @@ export const reportingRoutes = Object.freeze({
   "POST /admin/v1/reporting/trends": postReportingTrends,
   "POST /admin/v1/reporting/exports": postReportingExport,
   "POST /admin/v1/reports/insights": postInsightsReport,
+  "GET /admin/v1/reports/insights": listInsightsReports,
   "GET /admin/v1/reports/{jobId}": getReportJob,
   "DELETE /admin/v1/reports/{jobId}": cancelReportJob,
 });

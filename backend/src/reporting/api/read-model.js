@@ -1,3 +1,4 @@
+import { issuesWithDuePeriods } from "../../../../frontend/src/domain/reporting-metrics.js";
 // Counts come as the projection built them, so screens, CSVs and reports can't disagree.
 
 import {
@@ -13,6 +14,7 @@ import { comparisonFor, previousOf } from "../periods.js";
 import {
   bucketSums,
   categoryCounts,
+  dailyTrendRows,
   checkIssues,
   issueBands,
   owedSums,
@@ -119,7 +121,7 @@ export function dataQuality(snap, interval, now) {
 function meta(snap, interval, now) {
   return {
     apiVersion: API_VERSION,
-    contractVersion: CONTRACT_VERSION,
+    contractVersion: snap.manifest.contractVersion ?? CONTRACT_VERSION,
     // Never today's rules: an older snapshot may have been built under others.
     ruleVersion: snap.manifest.ruleVersion ?? null,
     snapshotId: snap.snapshotId,
@@ -397,7 +399,7 @@ function siteDims(site) {
   };
 }
 
-// One builder for Overview and its CSV, so the two always agree.
+// One builder for Overview and its report, so the two always agree.
 /**
  * @param {Query} q
  * @param {Snapshot} snap
@@ -702,7 +704,7 @@ export const SITE_ROW_FILTERS = {
 };
 
 /**
- * Overview and its CSV keep the same Sites, with totals over only those.
+ * Overview and its report keep the same Sites, with totals over only those.
  * @param {Query} q
  * @param {Snapshot} snap
  * @param {Interval} interval
@@ -734,8 +736,13 @@ function outcomeFilters(filters) {
 const SITE_SORT_VALUE = {
   /** @param {any} r */ name: (r) => r.name ?? r.siteId,
   // Each column sorts by the number it shows, so none ranks by a hidden total.
-  /** @param {any} r */ overdueLate: (r) =>
-    r.response.overdue + r.response.late,
+  /** @param {any} r */ overdueLate: (r) => {
+    const timed = issuesWithDuePeriods(
+      r.activity.issuesCreated,
+      r.response.notTimed,
+    );
+    return timed > 0 ? r.response.overdue / timed : null;
+  },
   /** @param {any} r */ maxSeverity: (r) => r.maxSeverity,
   /** @param {any} r */ checksPerDay: (r) => r.checksPerDay,
   /** @param {any} r */ issuesPer30Days: (r) => r.issuesPer30Days,
@@ -1064,7 +1071,9 @@ export function checkDetail(snap, checkId, { siteId, now = Date.now() }) {
 export async function scopeOptions(snap, { now, include }) {
   /** @type {Record<string, { value: string, sites: number }[]>} */
   const groups = {};
-  for (const dim of SITE_DIMENSIONS) {
+  for (const dim of include === "trend"
+    ? [...SITE_DIMENSIONS, "neighborhood"]
+    : SITE_DIMENSIONS) {
     /** @type {Map<string, number>} */
     const counts = new Map();
     for (const s of snap.sites)
@@ -1080,6 +1089,27 @@ export async function scopeOptions(snap, { now, include }) {
     // From the data, so the Category filter offers only names Issues carry.
     categories: snap.categories,
     // Only for a screen that picks Sites by name; Overview's filters don't need it.
+    ...(include === "trend" && {
+      sites: snap.sites.map(
+        ({
+          siteId,
+          name,
+          neighborhood,
+          managerId,
+          programId,
+          providerId,
+          department,
+        }) => ({
+          siteId,
+          name,
+          neighborhood,
+          managerId,
+          programId,
+          providerId,
+          department,
+        }),
+      ),
+    }),
     ...(include === "sites" && {
       sites: snap.sites.map((s) => ({ siteId: s.siteId, name: s.name })),
     }),
@@ -1104,6 +1134,42 @@ function scopeSites(snap, scope) {
       (groups.length > 0 &&
         groups.every(([dim, values]) => values.includes(s[dim]))),
   );
+}
+
+/** @param {Snapshot} snap @param {{interval: Interval, scope: TrendScope, now: number}} req */
+export function dailyTrends(snap, { interval, scope, now }) {
+  return snap.hold(async (q) => {
+    const sites = scopeSites(snap, scope);
+    const { sql, params } = dailyTrendRows(idsOf(snap, sites), interval);
+    const rows = new Map((await q(sql, params)).map((row) => [row.day, row]));
+    const snapshotDay = pacificDateKey(snap.manifest.evaluatedAt);
+    const observedEnd = addDays(snapshotDay, 1);
+    const end = interval.endDay < observedEnd ? interval.endDay : observedEnd;
+    return {
+      meta: meta(snap, interval, now),
+      scope: {
+        siteCount: sites.length,
+        siteIds: sites.map((site) => site.siteId),
+      },
+      actionsAvailable: snap.manifest.contractVersion === CONTRACT_VERSION,
+      days: dayKeysBetween(interval.startDay, end).map((day) => {
+        const row = rows.get(day);
+        const covered =
+          snap.coverageStart !== null && day >= snap.coverageStart;
+        return {
+          day,
+          partial: interval.incomplete && day === snapshotDay,
+          checks: covered ? Number(row?.checks ?? 0) : null,
+          issues: covered ? Number(row?.issues ?? 0) : null,
+          severity: row?.severity ?? null,
+          categories: row?.categories ?? [],
+          actions: JSON.parse(row?.actions ?? "{}"),
+          resolutionHours: row?.resolutionHours ?? null,
+          resolutionByAction: JSON.parse(row?.resolutionByAction ?? "{}"),
+        };
+      }),
+    };
+  });
 }
 
 // From the period's own first day, so current and prior buckets line up.
@@ -1459,10 +1525,11 @@ export function reportDataset(snap, { siteIds: asked, interval, now }) {
     return {
       meta: meta(snap, interval, now),
       sites: sites.map((site) => {
+        const siteFacts = /** @type {SiteFacts} */ (facts.get(site.siteId));
         const detail = siteSummary(
           snap,
           site,
-          /** @type {SiteFacts} */ (facts.get(site.siteId)),
+          siteFacts,
           comparisonFrom(snap, cmp, bySite?.get(site.siteId) ?? null),
           { interval, now },
         );
@@ -1475,6 +1542,8 @@ export function reportDataset(snap, { siteIds: asked, interval, now }) {
             detail.publicContact.state === "missing",
           siteContact: detail.siteContact,
           totals: detail.totals,
+          maxSeverity: siteFacts.maxSeverity,
+          hasTerms: site.hasTerms,
           checksPerDay: detail.checksPerDay,
           checksOwedPerDay: detail.checksOwedPerDay,
           checksPerOwedDay: detail.checksPerOwedDay,

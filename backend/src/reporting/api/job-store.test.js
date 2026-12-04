@@ -41,6 +41,13 @@ function fakeS3() {
           ETag: etags.get(input.Key),
         };
       }
+      if (cmd.constructor.name === "ListObjectsV2Command") {
+        return {
+          Contents: [...objects.keys()]
+            .filter((key) => key.startsWith(input.Prefix))
+            .map((Key) => ({ Key, LastModified: new Date() })),
+        };
+      }
       if (cmd.constructor.name === "DeleteObjectCommand") {
         objects.delete(input.Key);
         return {};
@@ -71,6 +78,18 @@ describe("s3JobStore", () => {
     const store = s3JobStore({ s3: fakeS3(), bucket: "lake" });
     await store.put("o", "j1", record);
     expect(await store.get("o", "j1")).toEqual(record);
+  });
+
+  it("lists readable jobs even if another history object contains invalid JSON", async () => {
+    const s3 = fakeS3();
+    const store = s3JobStore({ s3, bucket: "lake" });
+    const validId = "a".repeat(32);
+    const invalidId = "b".repeat(32);
+    await store.create("owner1", validId, { ...record, jobId: validId });
+    s3.objects.set(`insights-jobs/owner1/${invalidId}.json`, "{invalid");
+    expect(await store.list("owner1", 0)).toEqual([
+      { ...record, jobId: validId },
+    ]);
   });
 
   it("writes over a job only at the version it read", async () => {

@@ -2,7 +2,14 @@
 
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isRequestError, queryHash, requestError } from "./requests.js";
+import {
+  LIMITS,
+  isRequestError,
+  parseIdList,
+  parsePeriodParams,
+  queryHash,
+  requestError,
+} from "./requests.js";
 
 export const JOB_LIMITS = Object.freeze({
   ttlMs: 24 * 3_600_000,
@@ -13,6 +20,8 @@ export const JOB_LIMITS = Object.freeze({
   queueWaitMs: 15 * 60_000,
   downloadSeconds: 300,
 });
+
+/** @typedef {Pick<import("../periods.js").Interval, "startDay" | "endDay" | "observedTo" | "incomplete">} ReportPeriod */
 
 /** @typedef {"queued" | "running" | "succeeded" | "failed" | "cancelled"} JobState */
 
@@ -33,30 +42,33 @@ export const JOB_LIMITS = Object.freeze({
  * @property {"queued" | "running" | null} [timedOutIn] the state a status poll timed it out from
  * @property {{ filename: string, contentType: string, rows: number, bytes: number } | null} result
  * @property {Record<string, any> | null} dataQuality
+ * @property {{siteId: string, name: string}[]} [reportSites]
+ * @property {ReportPeriod} [reportPeriod]
  */
 
 /** @typedef {{ record: JobRecord, version: string }} VersionedJob */
 
 /**
  * @typedef {object} JobStore
+ * @property {(owner: string, since: number) => Promise<JobRecord[]>} list
  * @property {(owner: string, jobId: string, record: JobRecord) => Promise<boolean>} create false if it already exists
  * @property {(owner: string, jobId: string) => Promise<JobRecord | null>} get
  * @property {(owner: string, jobId: string) => Promise<VersionedJob | null>} read
  * @property {(owner: string, jobId: string, record: JobRecord, version?: string) => Promise<string | null>} put the new version, or null if `version` is no longer current
- * @property {(owner: string, jobId: string, body: string, contentType: string) => Promise<void>} putResult
+ * @property {(owner: string, jobId: string, body: string | Buffer, contentType: string) => Promise<void>} putResult
  * @property {(owner: string, jobId: string) => Promise<void>} deleteResult
  * @property {(owner: string, jobId: string, filename: string, seconds: number) => Promise<string>} resultUrl
  */
 
 /**
- * @typedef {{ body: string, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any> }} JobOutput
+ * @typedef {{ body: string | Buffer, contentType: string, filename: string, rows: number, dataQuality?: Record<string, any>, reportSites?: {siteId: string, name: string}[], reportPeriod?: ReportPeriod }} JobOutput
  */
 
-/** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string> }} */
+/** @returns {JobStore & { records: Map<string, JobRecord>, results: Map<string, string | Buffer> }} */
 export function memoryJobStore() {
   /** @type {Map<string, JobRecord>} */
   const records = new Map();
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, string | Buffer>} */
   const results = new Map();
   /** @type {Map<string, string>} */
   const versions = new Map();
@@ -79,6 +91,11 @@ export function memoryJobStore() {
   return {
     records,
     results,
+    async list(owner) {
+      return [...records]
+        .filter(([key]) => key.startsWith(`${owner}/`))
+        .map(([, record]) => copy(record));
+    },
     async create(owner, jobId, record) {
       if (records.has(k(owner, jobId))) return false;
       save(k(owner, jobId), record);
@@ -117,7 +134,7 @@ export function memoryJobStore() {
  * @param {{
  *   store: JobStore,
  *   snapshots: { current: () => Promise<import("./snapshot.js").Snapshot>, byPrefix: (prefix: string, snapshotId: string) => Promise<import("./snapshot.js").Snapshot> },
- *   render: (kind: JobRecord["kind"], params: Record<string, any>, snap: import("./snapshot.js").Snapshot) => Promise<JobOutput>,
+ *   render: (kind: JobRecord["kind"], params: Record<string, any>, snap: import("./snapshot.js").Snapshot, job: JobRecord) => Promise<JobOutput>,
  *   starter: (ref: { ownerKey: string, jobId: string }) => Promise<void>,
  *   now?: () => number,
  *   onError?: (err: unknown, ref: { jobId: string }) => void,
@@ -330,6 +347,69 @@ export function createJobs({
   return {
     create,
 
+    /** @param {string} ownerKey */
+    async listReports(ownerKey) {
+      const time = now();
+      const records = (await store.list(ownerKey, time - JOB_LIMITS.ttlMs))
+        .filter(
+          (record) =>
+            record?.state === "succeeded" &&
+            record.result &&
+            typeof record.updatedAt === "string" &&
+            Date.parse(record.expiresAt) > time,
+        )
+        .sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) ||
+            a.jobId.localeCompare(b.jobId),
+        );
+      const fallback = records.some(
+        (record) => !record.reportSites && record.params?.siteIds !== undefined,
+      )
+        ? await snapshots.current().catch(() => null)
+        : null;
+      return records.map((record) => {
+        /** @type {{ startDay: string, endDay: string, observedTo?: string, incomplete?: boolean } | null} */
+        let period = record.reportPeriod ?? null;
+        let sites = record.reportSites ?? null;
+        const params = record.params;
+        // Legacy jobs have their requested dates only. The finish time cannot
+        // reconstruct the data cutoff, so expose it only for new jobs.
+        if (!period && params && (params.period || params.month)) {
+          try {
+            const { startDay, endDay } = parsePeriodParams(
+              params,
+              record.updatedAt,
+            );
+            period = { startDay, endDay };
+          } catch (err) {
+            if (!isRequestError(err)) throw err;
+          }
+        }
+        if (!sites && params?.siteIds !== undefined) {
+          try {
+            sites = parseIdList(params.siteIds, LIMITS.maxReportSites).map(
+              (siteId) => ({
+                siteId,
+                name: fallback?.sitesById.get(siteId)?.name ?? siteId,
+              }),
+            );
+          } catch (err) {
+            if (!isRequestError(err)) throw err;
+          }
+        }
+        return {
+          ...(record.kind === "export" && {
+            exportDataset: params?.dataset ?? "unknown",
+          }),
+          period,
+          jobId: record.jobId,
+          generatedAt: record.updatedAt,
+          sites,
+        };
+      });
+    },
+
     /**
      * @param {string} ownerKey
      * @param {string} jobId
@@ -394,7 +474,7 @@ export function createJobs({
           record.snapshotPrefix,
           record.snapshotId,
         );
-        const out = await render(record.kind, record.params, snap);
+        const out = await render(record.kind, record.params, snap, record);
         await store.putResult(ownerKey, jobId, out.body, out.contentType);
         latest = await update(ownerKey, claim, (r) =>
           r.state === "cancelled"
@@ -405,6 +485,8 @@ export function createJobs({
                 error: null,
                 updatedAt: iso(),
                 dataQuality: out.dataQuality ?? null,
+                ...(out.reportSites && { reportSites: out.reportSites }),
+                ...(out.reportPeriod && { reportPeriod: out.reportPeriod }),
                 result: {
                   filename: out.filename,
                   contentType: out.contentType,

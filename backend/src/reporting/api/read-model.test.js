@@ -9,6 +9,7 @@ import {
   CONCERN_RULES,
   checkDetail,
   dataQuality,
+  dailyTrends,
   exportRowCount,
   exportRows,
   issueDetail,
@@ -27,9 +28,12 @@ import {
   closeTestSnapshots,
   openTables,
   syntheticProjection,
+  syntheticInputs,
 } from "./test-projection.js";
 
 /** @typedef {import("./snapshot.js").Snapshot} Snapshot */
+
+import { buildFromRows } from "../test-build.js";
 
 const NOW = Date.parse("2026-11-04T20:00:00.000Z");
 const { manifest, tables } = syntheticProjection();
@@ -310,25 +314,23 @@ describe("overview", () => {
     expect(res.sites.map((s) => s.siteId)).toEqual(["s2"]);
   });
 
-  it("sorts by overdue and late Issues together, ties by name", async () => {
-    // s1 has one overdue, s2 one late, s3 neither.
+  it("sorts by overdue share, placing Sites without Issues last", async () => {
     const res = await overview(snap, {
       interval: october,
       filter: {},
       list: list("sites", { sort: "overdueLate", dir: "asc" }),
       now: NOW,
     });
-    // The cell's number only: s1's long-unresolved Issue doesn't break the tie.
     expect(
       res.sites.map((s) => [
         s.siteId,
-        s.response.overdue + s.response.late,
-        s.longUnresolved,
+        s.response.overdue,
+        s.activity.issuesCreated,
       ]),
     ).toEqual([
+      ["s2", 0, 1],
+      ["s1", 1, 3],
       ["s3", 0, 0],
-      ["s1", 1, 1],
-      ["s2", 1, 0],
     ]);
   });
 
@@ -2014,5 +2016,120 @@ describe("records of a Site missing from sites", () => {
     );
     const citywide = { interval: october, scope: {}, now: NOW };
     expect(await trends(gone, citywide)).toEqual(await trends(snap, citywide));
+  });
+});
+
+describe("daily trends", () => {
+  it("uses action and resolution dates independently and counts each matching resolution once", async () => {
+    const inputs = syntheticInputs();
+    const resolvedAt = "2026-10-22T17:00:00.000Z";
+    Object.assign(inputs.tasks?.[0] ?? {}, { status: "completed", resolvedAt });
+    Object.assign(inputs.tasks?.[1] ?? {}, {
+      createdAt: "2026-10-20T17:00:00.000Z",
+    });
+    const update = {
+      siteId: "s1",
+      taskId: "t3",
+      occurredAt: "2026-10-22T02:00:00.000Z",
+    };
+    inputs.updates?.push(
+      { ...update, type: "task_completed" },
+      {
+        ...update,
+        type: "task_completed",
+        occurredAt: "2026-10-22T03:00:00.000Z",
+      },
+      { ...update, type: "note_photo_update" },
+      { ...update, type: "task_completed", propagatedAction: true },
+      { ...update, type: "issue_resolved" },
+    );
+    const projection = await buildFromRows(inputs, TEST_EVALUATED_AT);
+    const snapshot = await openTables(projection);
+    const interval = parsePeriodParams(
+      { period: "custom", from: "2026-10-20", to: "2026-10-23" },
+      TEST_EVALUATED_AT,
+    );
+    const res = await dailyTrends(snapshot, {
+      interval,
+      scope: { siteIds: ["s1"] },
+      now: NOW,
+    });
+    expect(res.days).toMatchObject([
+      {
+        day: "2026-10-20",
+        checks: 0,
+        issues: 2,
+        severity: 3.5,
+        categories: ["Debris", "Unsecured gate"],
+        actions: {},
+        resolutionHours: null,
+      },
+      {
+        day: "2026-10-21",
+        checks: 0,
+        issues: 0,
+        severity: null,
+        categories: [],
+        actions: { onsite: 2 },
+        resolutionHours: null,
+      },
+      {
+        day: "2026-10-22",
+        actions: {},
+        resolutionHours: 264,
+        resolutionByAction: { onsite: 48, file311: 480 },
+      },
+    ]);
+  });
+
+  it("counts only completed perimeter checks and marks the observed partial day", async () => {
+    const interval = parsePeriodParams(
+      { period: "month", month: "2026-11" },
+      TEST_EVALUATED_AT,
+    );
+    const { days } = await dailyTrends(snap, {
+      interval,
+      scope: { siteIds: ["s1"] },
+      now: NOW,
+    });
+    expect(days.slice(-2)).toMatchObject([
+      { day: "2026-11-03", checks: 1, partial: false },
+      { day: "2026-11-04", checks: 0, partial: true },
+    ]);
+  });
+
+  it("intersects groups, adds explicit Sites once, and derives neighborhood options", async () => {
+    const scope = await scopeOptions(snap, { include: "trend", now: NOW });
+    const neighborhood = scope.groups.neighborhood[0].value;
+    expect(neighborhood).toBe("Mission");
+    expect(scope.groups.neighborhood).toEqual([
+      { value: neighborhood, sites: 2 },
+    ]);
+    const res = await dailyTrends(snap, {
+      interval: october,
+      now: NOW,
+      scope: {
+        siteIds: ["s1", "s2"],
+        groups: {
+          neighborhood: [neighborhood],
+          department: ["Example Department"],
+        },
+      },
+    });
+    expect(res.scope.siteIds).toEqual(["s1", "s2", "s3"]);
+    const empty = await dailyTrends(snap, {
+      interval: october,
+      now: NOW,
+      scope: {
+        groups: {
+          neighborhood: [neighborhood],
+          department: ["Other Department"],
+        },
+      },
+    });
+    expect(empty.scope.siteIds).toEqual([]);
+    expect(
+      empty.days.every((day) => day.checks === 0 && day.issues === 0),
+    ).toBe(true);
   });
 });

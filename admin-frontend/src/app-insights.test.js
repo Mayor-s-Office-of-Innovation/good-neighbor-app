@@ -10,6 +10,7 @@ import {
   routeTo,
   settle,
   text,
+  tick,
   window,
 } from "../test-support/admin-dom.js";
 import { mountAdmin, waitFor } from "../test-support/app-mount.js";
@@ -125,6 +126,49 @@ test("Insights pages keep the period when moving between them", async () => {
   assert.equal(heading(), t("admin.insights.trends"));
   await click(insightsTab);
   assert.equal(url(), "/insights?period=2026-09");
+});
+
+test("Trend scope picks coalesce into one request and cancel on navigation", async () => {
+  const { api } = await mountAdmin("/insights/trends?period=2026-10", {
+    insights: true,
+    setup(api) {
+      api.on("GET", /^reporting\/scope-options\?include=trend$/, {
+        json: {
+          groups: { neighborhood: [{ value: "Mission", sites: 1 }] },
+          sites: [
+            { siteId: "s1", name: "Example Site", neighborhood: "Mission" },
+          ],
+        },
+      });
+      api.on("POST", /^reporting\/trends$/, (request) => {
+        const reply = api.reply(request);
+        return {
+          ...reply,
+          json: { ...reply.json, days: [], actionsAvailable: true },
+        };
+      });
+    },
+  });
+  const calls = () => api.calls("POST", /^reporting\/trends$/);
+  const checkbox = '[data-scope-group="neighborhood"]';
+  await click("#trend-edit");
+  await fill(checkbox, true);
+  await tick(200);
+  await fill(checkbox, false);
+  await fill(checkbox, true);
+  assert.ok(!missing('[data-remove-value="Mission"]'));
+  await tick(299);
+  assert.equal(calls().length, 1);
+  await tick(1);
+  assert.equal(calls().length, 2);
+  assert.deepEqual(calls().at(-1).body.scope.groups, {
+    neighborhood: ["Mission"],
+  });
+
+  await fill(checkbox, false);
+  await routeTo("/insights");
+  await tick(300);
+  assert.equal(calls().length, 2);
 });
 
 test("record pages name their record", async () => {

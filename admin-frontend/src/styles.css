@@ -591,14 +591,21 @@ body {
   gap: 10px;
 }
 
-.directory-filters wa-select {
+.directory-filters wa-select,
+insights-overview .insights__cbody > wa-select[data-filter],
+insights-raw-list :is(.insights__cbody > wa-select, #insights-group) {
   flex: 0 1 auto;
   width: max-content;
   min-width: 0;
   max-width: 100%;
 }
 
-.directory-filters wa-select::part(display-input) {
+.directory-filters wa-select::part(display-input),
+insights-overview
+  .insights__cbody
+  > wa-select[data-filter]::part(display-input),
+insights-raw-list
+  :is(.insights__cbody > wa-select, #insights-group)::part(display-input) {
   field-sizing: content;
   width: auto;
 }

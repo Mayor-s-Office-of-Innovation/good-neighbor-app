@@ -1,4 +1,4 @@
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -18,7 +18,7 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => {});
   send.mockReset().mockImplementation(
     /**
-     * @param {GetCommand | TransactWriteCommand} command
+     * @param {GetCommand | import("@aws-sdk/lib-dynamodb").TransactWriteCommand} command
      * @returns {Promise<object>} Simulated database result.
      */
     async (command) => {
