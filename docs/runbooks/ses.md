@@ -26,14 +26,13 @@ changes in the environment.
 
 ## Verify sending readiness
 
-After AWS SSO login, run for each profile (`default` for dev, `nst-prod`
-for prod):
+Run in each AWS account (dev and prod), signed in to that account:
 
 ```sh
 aws sesv2 get-email-identity --email-identity goodneighborsf.org \
-  --profile default --region us-west-2 \
+  --region us-west-2 \
   --query '{verified:VerifiedForSendingStatus,dkim:DkimAttributes.Status}'
-aws sesv2 get-account --profile default --region us-west-2 \
+aws sesv2 get-account --region us-west-2 \
   --query '{sending:SendingEnabled,production:ProductionAccessEnabled}'
 ```
 

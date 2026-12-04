@@ -1,8 +1,8 @@
 # Recovery drills: queues and database
 
 Use this runbook with [observability.md](observability.md) and the
-[media safeguards](media-safeguards.md). Aaron Hans is the production primary;
-Beaudry Kock is secondary. Record the incident/drill owner, AWS account, region,
+[media safeguards](media-safeguards.md). The Mayor's Office of Innovation is the
+production responder. Record the incident/drill owner, AWS account, region,
 target names, timestamps, observations, and cleanup in an issue. Keep credentials,
 enrollment links, message text, and private media out of incident records.
 
@@ -62,6 +62,53 @@ Duplicate detection has its own queues and recovery semantics; use the
    known synthetic fixtures using supported app cleanup after the drill. Do not
    delete real evidence, empty shared DLQs, or shorten queue retention.
 
+### Stream failures in the submissions DLQ
+
+The worker also reads the application table's DynamoDB stream. That mapping
+forwards revocation, compliance-letter and 311 outbox rows to the queues,
+queues thumbnail jobs for new media, and updates the System status projection.
+
+A record that fails is retried until it succeeds or is 23 hours old. There is
+no retry cap, so a worker or queue outage heals on its own: once the fault is
+fixed, the waiting records are dispatched in order. Nothing is lost while
+records are only waiting.
+
+While a record keeps failing, the records behind it on the same shard wait.
+
+- `<prefix>-worker-stream-age` is the first signal: the worker is more than 5
+  minutes behind the stream. Read the worker log group for the error
+  (`level = "ERROR"`, `messageId`).
+  - The worker is throttled or cannot keep up: nothing is failing. Wait, or
+    remove the cause of the throttling.
+  - Many records fail (usually a bad release, or a queue the worker cannot
+    reach): fix or roll back the worker. The waiting records then go through.
+    No re-send is needed.
+  - One record fails every time and the rest would succeed: fix the worker so
+    it can process that record and deploy. If a fix cannot ship soon, a
+    reviewed, temporary change of `maximum_retry_attempts` on the stream
+    mapping (`infra/modules/app/lambda.tf`) skips the record. Set it back to
+    `-1` in the next release. Then follow the skipped-record steps below.
+- A record is skipped only when it reaches 23 hours old, or after the
+  temporary change above. Each skip puts a message in
+  `<prefix>-submissions-dlq`, so `submissions-dlq-not-empty` fires. The
+  message has a `DDBStreamBatchInfo` block (stream ARN, shard id, start and end
+  sequence numbers) and no job body. It is a pointer, not a job: **do not
+  redrive it**; the worker cannot process it and it will return to the DLQ.
+  Exclude it from any managed move task.
+- To find what was skipped, read the record from the stream. The stream keeps
+  a record for 24 hours from when it was **written**, not from when it was
+  skipped. A record given up at the 23-hour age limit has about one hour left.
+  Get a shard iterator for that shard with type `AT_SEQUENCE_NUMBER` and the
+  start sequence number, then get records up to the end sequence number. Each
+  record's keys name the row. Once the stream no longer has the record, look
+  instead for outbox rows still `pending` from that period.
+- A skipped outbox row stays `pending` in the table. For a revocation or
+  a compliance letter, re-create the request through the app (revoke again,
+  re-issue the letter). For a 311 filing, tapping "File 311 ticket" again does
+  **not** help: the task is already marked `queued`, so the app returns it
+  unchanged and writes no new job. Prepare a reviewed targeted operation that
+  sends the pending job. There is no tool that re-sends a pending row yet.
+
 ### SF311 closure recovery
 
 The 311 team confirmed that tickets owned by our agency (76) do not appear in
@@ -86,6 +133,9 @@ updates. `CreateSR` is non-idempotent; preserve pending/uncertain creation
 checkpoints and reconcile them rather than blindly issuing another creation.
 
 ## Database point-in-time recovery
+
+This section is the rehearsal, which never touches the live table. For a real
+loss of data, use [database restore](database-restore.md).
 
 The application table is `good-neighbor-app-prod-app` in `us-west-2`.
 Terraform enables DynamoDB point-in-time recovery (PITR); it is not an hourly
@@ -112,10 +162,9 @@ and [restore procedure](https://docs.aws.amazon.com/amazondynamodb/latest/develo
 1. Pick a known timestamp (for example, one hour before the drill) inside the
    verified recovery window and record it. Agree on acceptable data loss (RPO)
    and recovery time (RTO); these targets are not established by enabling PITR.
-2. Prepare a reviewed, temporary CI restore operation using a unique
-   `good-neighbor-app-prod-recovery-drill-<id>` target. Keep the live source table
-   outside that operation's managed resources. Constrain its role and cleanup
-   to the exact target. Retain KMS encryption and all required CCSF tags:
+2. Restore to a unique `good-neighbor-app-prod-recovery-drill-<id>` target with
+   the command in [database restore](database-restore.md), step 1. Have a
+   second person check the command before it runs. Retain KMS encryption and all required CCSF tags:
    `Application`, `ApplicationOwner`, `Environment`, `DataClassification`,
    `InternetExposure`, `AssetCriticality`, `Compliance`.
 3. Restore only to that isolated target. Do not point application Lambdas,
@@ -139,8 +188,7 @@ and [restore procedure](https://docs.aws.amazon.com/amazondynamodb/latest/develo
    targets. A real cutover additionally needs write quiescence, Lambda/table
    reference and IAM changes, stream/outbox/analytics reconciliation, rollback,
    and approved CI deployment. Do not exercise those on production for this drill.
-8. Remove the isolated restored table through its reviewed cleanup operation
-   after retaining only non-sensitive drill evidence. Verify the source table,
+8. Delete the isolated restored table after retaining only non-sensitive drill evidence. Verify the source table,
    PITR, and application configuration remain unchanged.
 
 ### Media and recovery limits

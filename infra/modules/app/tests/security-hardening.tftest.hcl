@@ -117,6 +117,9 @@ run "storage_and_transport_hardening" {
     target = [
       aws_acm_certificate.sf311_media,
       aws_cloudfront_function.sf311_media_path,
+      aws_cloudwatch_metric_alarm.admin_health_check,
+      aws_cloudwatch_metric_alarm.cloudfront_5xx,
+      aws_cloudwatch_metric_alarm.stream_age,
       aws_cognito_user_pool.users,
       aws_cognito_user_pool_client.admin,
       aws_dynamodb_table.app,
@@ -129,6 +132,7 @@ run "storage_and_transport_hardening" {
       aws_iam_role_policy.support,
       aws_kms_key.alarms_us_east_1,
       aws_kms_key.app,
+      aws_lambda_event_source_mapping.revocation_outbox,
       aws_lambda_function.api,
       aws_lambda_function.support,
       aws_lambda_permission.analytics_lake_s3,
@@ -148,6 +152,49 @@ run "storage_and_transport_hardening" {
   assert {
     condition     = aws_dynamodb_table.app.deletion_protection_enabled == true
     error_message = "The application DynamoDB table must have deletion protection enabled."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_event_source_mapping.revocation_outbox.bisect_batch_on_function_error == true
+      && aws_lambda_event_source_mapping.revocation_outbox.maximum_retry_attempts == -1
+      && aws_lambda_event_source_mapping.revocation_outbox.maximum_record_age_in_seconds == 82800
+      && one(one(aws_lambda_event_source_mapping.revocation_outbox.destination_config).on_failure).destination_arn == aws_sqs_queue.submissions_dlq.arn
+    )
+    error_message = "The outbox stream mapping must bisect failed batches, keep retrying with no retry cap so an outage heals on its own, and leave a dead-letter message for a record it gives up on at 23 hours."
+  }
+
+  assert {
+    condition = alltrue([
+      for key in ["worker", "duplicate-dispatch"] :
+      aws_cloudwatch_metric_alarm.stream_age[key].metric_name == "IteratorAge"
+      && aws_cloudwatch_metric_alarm.stream_age[key].threshold == 300000
+      && aws_cloudwatch_metric_alarm.stream_age[key].treat_missing_data == "notBreaching"
+    ])
+    error_message = "Both DynamoDB stream consumers must alarm when they fall more than 5 minutes behind."
+  }
+
+  assert {
+    condition = (
+      aws_route53_health_check.admin.resource_path == "/"
+      && aws_cloudwatch_metric_alarm.admin_health_check.metric_name == "HealthCheckStatus"
+      && aws_cloudwatch_metric_alarm.admin_health_check.treat_missing_data == "breaching"
+      && aws_cloudwatch_metric_alarm.admin_health_check.alarm_actions == toset([aws_sns_topic.alarms_us_east_1.arn])
+    )
+    error_message = "The admin hostname must have its own uptime check that alarms, including when the check reports nothing."
+  }
+
+  assert {
+    condition = alltrue([
+      for key in ["app", "admin"] :
+      aws_cloudwatch_metric_alarm.cloudfront_5xx[key].threshold == 5
+      && alltrue([
+        for query in aws_cloudwatch_metric_alarm.cloudfront_5xx[key].metric_query :
+        one(query.metric).period == 60 if length(query.metric) > 0
+      ])
+      && aws_cloudwatch_metric_alarm.cloudfront_5xx[key].alarm_actions == toset([aws_sns_topic.alarms_us_east_1.arn])
+    ])
+    error_message = "Both CloudFront distributions must alarm on 5xx responses, counted one minute at a time."
   }
 
   assert {

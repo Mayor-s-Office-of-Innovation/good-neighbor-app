@@ -434,6 +434,33 @@ resource "aws_lambda_event_source_mapping" "revocation_outbox" {
   batch_size              = 10
   function_response_types = ["ReportBatchItemFailures"]
 
+  # A whole-batch failure (crash, timeout) is split so one bad record cannot
+  # hold back the records around it.
+  bisect_batch_on_function_error = true
+
+  # No retry cap (-1 = keep retrying). A worker or queue outage then heals on
+  # its own: the waiting records are dispatched once the fault is fixed. A cap
+  # would skip every record written during the outage, and nothing re-sends a
+  # skipped outbox row, so its revocation, compliance letter or 311 job would
+  # stay "pending". The cost: one record that can never succeed holds back the
+  # records behind it on its shard until a person acts. The stream-age alarm
+  # announces that. See docs/runbooks/recovery.md.
+  maximum_retry_attempts = -1
+
+  # The only automatic give-up. DynamoDB Streams keeps records for 24 hours;
+  # giving up at 23 leaves a trace in the dead-letter queue instead of the
+  # record silently ageing out of the stream.
+  maximum_record_age_in_seconds = 82800
+
+  # The message holds the shard and sequence numbers of the failed records,
+  # not the records. It is evidence, not something to redrive: see
+  # docs/runbooks/recovery.md.
+  destination_config {
+    on_failure {
+      destination_arn = aws_sqs_queue.submissions_dlq.arn
+    }
+  }
+
   filter_criteria {
     filter {
       pattern = jsonencode({ eventName = ["INSERT", "MODIFY"], dynamodb = { NewImage = { pk = { S = [{ prefix = "SITE#" }] } } } })

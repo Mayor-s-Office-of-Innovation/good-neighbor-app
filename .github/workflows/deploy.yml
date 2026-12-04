@@ -253,7 +253,14 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: bash "$GITHUB_WORKSPACE/infra/scripts/relinquish-dev-cost-tag.sh"
 
+      # PROD's root uses these three names to create the read-only plan role for
+      # plan-prod.yml. DEV's root declares none of them, and Terraform
+      # ignores a TF_VAR_ with no matching variable.
       - name: Plan
+        env:
+          TF_VAR_terraform_lock_table: ${{ vars.TF_LOCK_TABLE }}
+          TF_VAR_terraform_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_terraform_state_kms_key_alias: ${{ vars.TF_STATE_KMS_KEY_ALIAS }}
         run: terraform plan -out=tfplan
 
       - name: Reject linked-account cost-tag activation changes
@@ -283,6 +290,8 @@ jobs:
               api_url: .api_url.value,
               bucket: .frontend_bucket_name.value,
               dist_id: .cloudfront_distribution_id.value,
+              domain: .cloudfront_domain_name.value,
+              admin_domain: .admin_cloudfront_domain_name.value,
               admin_bucket: .admin_frontend_bucket_name.value,
               admin_dist_id: .admin_cloudfront_distribution_id.value,
               admin_cognito_client_id: .admin_cognito_client_id.value,
@@ -446,3 +455,29 @@ jobs:
           done
           echo "API error responses must be JSON, got: $content_type" >&2
           exit 1
+
+      # /health proves the API answers, not that the page loads. These fail the
+      # deploy when the published page is not the one just built, or when a
+      # script, stylesheet or manifest it references is missing or served as
+      # something else (the blank-screen case). Retries cover the invalidations
+      # above. The script does not run the page's JavaScript.
+      - name: Smoke test app shell
+        working-directory: ${{ github.workspace }}
+        env:
+          FRONTEND_DOMAIN: ${{ steps.tf.outputs.domain }}
+        run: |
+          set -euo pipefail
+          node scripts/check-web-shell.mjs \
+            --url "https://$FRONTEND_DOMAIN/" \
+            --expect-index frontend/dist/index.html \
+            --require-script /sw.js
+
+      - name: Smoke test admin shell
+        working-directory: ${{ github.workspace }}
+        env:
+          ADMIN_DOMAIN: ${{ steps.tf.outputs.admin_domain }}
+        run: |
+          set -euo pipefail
+          node scripts/check-web-shell.mjs \
+            --url "https://$ADMIN_DOMAIN/" \
+            --expect-index admin-frontend/dist/index.html

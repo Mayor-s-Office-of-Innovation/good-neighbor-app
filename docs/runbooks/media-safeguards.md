@@ -281,8 +281,8 @@ Terraform creates a warning-only AWS COST budget per UTC day: **USD 50 in PROD**
 and **USD 100 in DEV**. The shared module's `daily_cost_warning_usd` input controls
 both the budget amount and the absolute ACTUAL-cost notification threshold.
 PROD explicitly sets 50; DEV retains the default of 100. Notifications go to
-`alarm_emails`: `aaron.hans@sf.gov` (primary) and `beaudry.kock@sfgov.org` (secondary)
-in PROD, and the independently configured DEV list. Budget notifications are
+the PROD `alarm_emails` list (Mayor's Office of Innovation responders) and the
+independently configured DEV list. Budget notifications are
 configured directly as email subscribers, separately from the two SNS topic
 confirmations. It has no budget actions and cannot stop uploads, revoke
 permissions, or throttle processing.

@@ -106,4 +106,5 @@ module "app" {
   # Dev only: plan-dev.yml plans dev, and prod plans run in its own deploy job.
   plan_role_github_subject = "repo:Mayor-s-Office-of-Innovation/good-neighbor-app:environment:dev-plan"
   plan_role_state_object   = "good-neighbor-app-terraform-state/dev/terraform.tfstate"
+  plan_role_lock_table     = "good-neighbor-app-terraform-locks"
 }

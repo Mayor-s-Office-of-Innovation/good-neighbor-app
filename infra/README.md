@@ -115,6 +115,32 @@ The first plan may fail with AccessDenied while refreshing the CloudWatch Omni a
 and resource address but not the action, so work out the action from that `omni.tf` resource
 and add it to the `plan` policy in `plan-role.tf`.
 
+## Reading a prod plan before it applies
+
+**Plan prod** (`plan-prod.yml`) does the same for production. `deploy.yml` plans and applies in
+one job, so this is the only way to read a production plan first. Use it before a risky release
+and after a Terraform state repair (see
+[the Terraform failure runbook](../docs/runbooks/terraform-failure.md)). It prints the same
+filtered summary as Plan dev and never takes the state lock.
+
+It needs a `prod-plan` GitHub Environment, set up once:
+
+1. Create the Environment with **required reviewers** and **Prevent self-review** on, for the
+   reasons given above for `dev-plan`. Limit its deployment branches and tags to `main` and the
+   release tag pattern.
+2. Give it the variables `AWS_REGION`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE` and
+   `TF_STATE_KMS_KEY_ALIAS`, with the same values as the `prod` Environment, and the secret
+   `AWS_ACCOUNT_ID`.
+3. Deploy to production once. `deploy.yml` passes the state bucket, key alias and lock table to
+   Terraform, which creates the read-only role and lets it decrypt the state through S3 only.
+   The role can read one item in the lock table: the state's checksum. So a plan refuses a
+   state whose checksum is wrong, as a deploy does.
+4. Set the secret `AWS_PLAN_ROLE_ARN` to the `terraform_plan_role_arn` output of that deploy.
+
+The first run has the same risks as the first Plan dev: an AccessDenied while refreshing a
+service `ReadOnlyAccess` does not cover means adding that action to the `plan` policy in
+`plan-role.tf`.
+
 ## Production DNS bootstrap
 
 The **Provision goodneighbor.sf.gov DNS zone** and

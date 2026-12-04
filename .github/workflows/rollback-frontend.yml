@@ -1,0 +1,218 @@
+name: Roll back frontend
+
+# Put the field app and the admin site back to the files that were live at a
+# chosen time, without touching the backend or Terraform. Manual only.
+#
+# It restores earlier S3 versions of the unhashed files (index.html, sw.js,
+# the manifest, icons, the admin config.js) as one set; hashed files under
+# assets/ are never deleted by a deploy, so the older page still finds them.
+# See scripts/restore-web-assets.mjs.
+#
+# Run it first with "apply" off to read the plan in the job log, then again
+# with it on. To undo a rollback, run it again with a time between the bad
+# deploy and the rollback.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+      as_of:
+        description: "Restore the files that were live at this UTC time, e.g. 2026-12-01T17:30:00Z. Pick a time after the last good deploy finished and before the bad one started."
+        required: true
+        type: string
+      apply:
+        description: Make the change. Leave off to only list what would be restored.
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Roll back frontend (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    # Same Environment gate as a deploy: its role, account and, for prod, the
+    # required-reviewer approval.
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    # Shares the deploy job's lock so a rollback never interleaves with a
+    # deploy that is publishing the same buckets.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infra/environments/${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate deployment configuration
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          if [ -z "$EXPECTED_ACCOUNT_ID" ]; then
+            echo "AWS_ACCOUNT_ID is not configured for this GitHub Environment" >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+
+      - name: Verify AWS account boundary
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          if [ "$actual_account_id" != "$EXPECTED_ACCOUNT_ID" ]; then
+            echo "Authenticated AWS account does not match the configured environment" >&2
+            exit 1
+          fi
+
+      # No npm install: the restore script uses only Node built-ins and the
+      # AWS CLI, so a registry problem cannot block a rollback.
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
+      # Same backend setup as deploy.yml. Only `terraform output` runs here:
+      # it reads state and never plans, applies or takes the state lock.
+      - name: Init
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          AWS_REGION_NAME: ${{ vars.AWS_REGION }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_STATE_KMS_KEY_ALIAS: ${{ vars.TF_STATE_KMS_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ "$DEPLOY_ENVIRONMENT" = "prod" ]; then
+            test -n "$TF_STATE_BUCKET" || { echo "TF_STATE_BUCKET is not configured for PROD" >&2; exit 1; }
+            test -n "$TF_LOCK_TABLE" || { echo "TF_LOCK_TABLE is not configured for PROD" >&2; exit 1; }
+            test -n "$TF_STATE_KMS_KEY_ALIAS" || { echo "TF_STATE_KMS_KEY_ALIAS is not configured for PROD" >&2; exit 1; }
+            state_kms_key_arn="$(aws kms describe-key \
+              --key-id "$TF_STATE_KMS_KEY_ALIAS" \
+              --query KeyMetadata.Arn \
+              --output text)"
+            test -n "$state_kms_key_arn"
+            test "$state_kms_key_arn" != "None"
+            terraform init -reconfigure \
+              -backend-config="bucket=$TF_STATE_BUCKET" \
+              -backend-config="key=app/terraform.tfstate" \
+              -backend-config="region=$AWS_REGION_NAME" \
+              -backend-config="dynamodb_table=$TF_LOCK_TABLE" \
+              -backend-config="kms_key_id=$state_kms_key_arn" \
+              -backend-config="encrypt=true"
+          else
+            terraform init
+          fi
+
+      - name: Read publish targets from Terraform state
+        id: tf
+        run: |
+          set -euo pipefail
+          terraform output -json > "$RUNNER_TEMP/good-neighbor-tf-outputs.json"
+          jq -er '
+            {
+              bucket: .frontend_bucket_name.value,
+              dist_id: .cloudfront_distribution_id.value,
+              domain: .cloudfront_domain_name.value,
+              admin_bucket: .admin_frontend_bucket_name.value,
+              admin_dist_id: .admin_cloudfront_distribution_id.value,
+              admin_domain: .admin_cloudfront_domain_name.value
+            }
+            | to_entries[]
+            | if (.value | type) == "string" and (.value | length) > 0
+              then "\(.key)=\(.value)"
+              else error("Missing Terraform output: " + .key)
+              end
+          ' "$RUNNER_TEMP/good-neighbor-tf-outputs.json" >> "$GITHUB_OUTPUT"
+
+      # Always list both buckets first. A bad time fails here, before either
+      # bucket changes. Inputs reach the script through the environment, never
+      # through shell interpolation.
+      - name: Plan (no changes)
+        working-directory: ${{ github.workspace }}
+        env:
+          AS_OF: ${{ inputs.as_of }}
+          FRONTEND_BUCKET: ${{ steps.tf.outputs.bucket }}
+          ADMIN_BUCKET: ${{ steps.tf.outputs.admin_bucket }}
+        run: |
+          set -euo pipefail
+          node scripts/restore-web-assets.mjs --bucket "$FRONTEND_BUCKET" --as-of "$AS_OF"
+          node scripts/restore-web-assets.mjs --bucket "$ADMIN_BUCKET" --as-of "$AS_OF"
+
+      - name: Restore frontend
+        if: ${{ inputs.apply }}
+        working-directory: ${{ github.workspace }}
+        env:
+          AS_OF: ${{ inputs.as_of }}
+          FRONTEND_BUCKET: ${{ steps.tf.outputs.bucket }}
+        run: node scripts/restore-web-assets.mjs --bucket "$FRONTEND_BUCKET" --as-of "$AS_OF" --apply
+
+      - name: Restore admin frontend
+        if: ${{ inputs.apply }}
+        working-directory: ${{ github.workspace }}
+        env:
+          AS_OF: ${{ inputs.as_of }}
+          ADMIN_BUCKET: ${{ steps.tf.outputs.admin_bucket }}
+        run: node scripts/restore-web-assets.mjs --bucket "$ADMIN_BUCKET" --as-of "$AS_OF" --apply
+
+      # Each invalidation is waited for, so the check below reads the restored
+      # files and not a cached copy of the release being rolled back. The
+      # waiter gives up after 10 minutes; by then the buckets are already
+      # restored, so re-run the workflow to invalidate and check again.
+      - name: Invalidate CloudFront and wait
+        if: ${{ inputs.apply }}
+        env:
+          DIST_ID: ${{ steps.tf.outputs.dist_id }}
+          ADMIN_DIST_ID: ${{ steps.tf.outputs.admin_dist_id }}
+        run: |
+          set -euo pipefail
+          app_id="$(aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*" --query Invalidation.Id --output text)"
+          admin_id="$(aws cloudfront create-invalidation --distribution-id "$ADMIN_DIST_ID" --paths "/*" --query Invalidation.Id --output text)"
+          aws cloudfront wait invalidation-completed --distribution-id "$DIST_ID" --id "$app_id"
+          aws cloudfront wait invalidation-completed --distribution-id "$ADMIN_DIST_ID" --id "$admin_id"
+
+      # Confirms each served page is the restored one (it references the same
+      # files as the index.html now in the bucket) and that every script,
+      # stylesheet and manifest it references is served correctly. It does not
+      # run the page's JavaScript; also check on a phone as the rollback
+      # runbook describes.
+      - name: Check both restored pages are complete
+        if: ${{ inputs.apply }}
+        working-directory: ${{ github.workspace }}
+        env:
+          FRONTEND_BUCKET: ${{ steps.tf.outputs.bucket }}
+          ADMIN_BUCKET: ${{ steps.tf.outputs.admin_bucket }}
+          FRONTEND_DOMAIN: ${{ steps.tf.outputs.domain }}
+          ADMIN_DOMAIN: ${{ steps.tf.outputs.admin_domain }}
+        run: |
+          set -euo pipefail
+          aws s3 cp "s3://$FRONTEND_BUCKET/index.html" "$RUNNER_TEMP/restored-app-index.html" --only-show-errors
+          aws s3 cp "s3://$ADMIN_BUCKET/index.html" "$RUNNER_TEMP/restored-admin-index.html" --only-show-errors
+          node scripts/check-web-shell.mjs --url "https://$FRONTEND_DOMAIN/" --expect-index "$RUNNER_TEMP/restored-app-index.html" --require-script /sw.js
+          node scripts/check-web-shell.mjs --url "https://$ADMIN_DOMAIN/" --expect-index "$RUNNER_TEMP/restored-admin-index.html"
