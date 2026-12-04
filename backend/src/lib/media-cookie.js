@@ -1,3 +1,4 @@
+import { displayKeyFor } from "./media-display.js";
 // CloudFront signed cookies for check media (notes/media-signed-cookies-plan.md,
 // infra/modules/app/media.tf). Card photos are plain `/checks/<site>/...` paths
 // on the app origin, the object key itself; the edge admits them only with these cookies, which
@@ -59,7 +60,7 @@ export function mediaCookiesEnabled(env = process.env) {
  * photo stands in for the original exactly as the presign route does.
  * @param {Record<string, any> | undefined} artifact
  * @param {{ siteId: string, checkId: string, env?: NodeJS.ProcessEnv }} scope
- * @returns {{ mediaPath?: string, thumbnailPath?: string }}
+ * @returns {{ mediaPath?: string, thumbnailPath?: string, originalMediaPath?: string }}
  */
 export function mediaPathsFor(
   artifact,
@@ -75,16 +76,18 @@ export function mediaPathsFor(
     !key.includes("..")
       ? `/${key}`
       : undefined;
-  const original =
-    artifact.entityType === "task_update_media" &&
-    typeof artifact.displayS3Key === "string" &&
-    artifact.displayS3Key === `${artifact.s3Key}.display.jpg`
-      ? artifact.displayS3Key
-      : artifact.s3Key;
+  const original = displayKeyFor(artifact);
   const mediaPath = pathFor(original);
   if (!mediaPath) return {};
   const thumbnailPath = pathFor(artifact.thumbS3Key);
-  return thumbnailPath ? { mediaPath, thumbnailPath } : { mediaPath };
+  return {
+    mediaPath,
+    ...(thumbnailPath ? { thumbnailPath } : {}),
+    ...(original !== artifact.s3Key &&
+    ["image/heic", "image/heif"].includes(artifact.contentType)
+      ? { originalMediaPath: pathFor(artifact.s3Key) }
+      : {}),
+  };
 }
 
 /**

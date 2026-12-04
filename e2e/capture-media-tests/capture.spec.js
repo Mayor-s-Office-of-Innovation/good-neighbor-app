@@ -1562,3 +1562,64 @@ test("single-issue grid preserves capture order and existing images through upda
     scanners: 2,
   });
 });
+
+test("HEIC viewer offers the original with a compatible fallback and retains keyboard access", async ({
+  page,
+}) => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2e8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page.route("**/synthetic-compatible.png", (route) =>
+    route.fulfill({ contentType: "image/png", body: png }),
+  );
+  await page.route("**/synthetic-original.heic", (route) =>
+    route.fulfill({ status: 404, body: "Synthetic unavailable original" }),
+  );
+  await page.evaluate(async () => {
+    const { openPhotoLightbox } = await import(
+      "/src/components/photo-lightbox.js"
+    );
+    const host = document.querySelector("#test");
+    host.innerHTML =
+      '<button data-photo-lightbox data-full-src="/synthetic-compatible.png" data-original-src="/synthetic-original.heic"><img src="/synthetic-compatible.png" alt="Synthetic photo"></button>';
+    const trigger = host.querySelector("button");
+    trigger.onclick = () => void openPhotoLightbox(host, trigger);
+  });
+  await page.locator("#test > button").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("photo-lightbox dialog")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.locator("photo-lightbox img").evaluate((img) => img.naturalWidth),
+    )
+    .toBe(1);
+  // Exercise the same failure recovery even in browsers that skip HEIC sources.
+  await page.evaluate(
+    () =>
+      document.querySelector("photo-lightbox source").hasAttribute("srcset") &&
+      document
+        .querySelector("photo-lightbox img")
+        .dispatchEvent(new Event("error")),
+  );
+  await expect(page.locator("photo-lightbox source")).not.toHaveAttribute(
+    "srcset",
+  );
+  await expect
+    .poll(() =>
+      page.locator("photo-lightbox img").evaluate((img) => img.naturalWidth),
+    )
+    .toBe(1);
+  await expect(page.locator(".photo-lightbox__recovery")).toBeHidden();
+  const accessibility = await new AxeBuilder({ page })
+    .include("photo-lightbox")
+    .analyze();
+  expect(accessibility.violations).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("photo-lightbox dialog")).not.toBeVisible();
+  await expect(page.locator("#test > button")).toBeFocused();
+  await expect(page.locator("photo-lightbox source")).not.toHaveAttribute(
+    "srcset",
+  );
+  await expect(page.locator("photo-lightbox img")).not.toHaveAttribute("src");
+});

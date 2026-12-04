@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getUploadRequestId } from "../db.js";
 import { trackEvent } from "./analytics.js";
@@ -7,6 +9,8 @@ vi.mock("./analytics.js", () => ({
 import {
   ApiError,
   dataUrlToBlob,
+  contentTypeFromBlob,
+  contentTypeFromDataUrl,
   editAnalysisCondition,
   getSiteSettings,
   getMediaUrl,
@@ -1490,4 +1494,90 @@ it("uploads the original binary file without base64 conversion", async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe("HEIC original uploads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const fixture = () =>
+    readFile(
+      new URL(
+        "../../../backend/src/media/fixtures/synthetic.heic",
+        import.meta.url,
+      ),
+    );
+  it.each(["image/heic", "image/heif", "image/jpeg", ""])(
+    "recognizes HEVC bytes despite the supplied label %s",
+    async (type) => {
+      const bytes = await fixture();
+      expect(await contentTypeFromBlob(new Blob([bytes], { type }))).toBe(
+        "image/heic",
+      );
+      const data = `data:${type || "application/octet-stream"};base64,${bytes.toString("base64")}`;
+      expect(contentTypeFromDataUrl(data)).toBe("image/heic");
+      if (type.startsWith("image/")) {
+        const blob = await dataUrlToBlob(data);
+        expect(blob.type).toBe("image/heic");
+        expect(Buffer.from(await blob.arrayBuffer())).toEqual(bytes);
+      }
+    },
+  );
+  it.each(["image/avif", "image/gif", "image/tiff"])(
+    "does not disguise unsupported %s as JPEG",
+    async (type) => {
+      expect(
+        await contentTypeFromBlob(new Blob(["unsupported"], { type })),
+      ).toBe(type);
+      expect(contentTypeFromDataUrl(`data:${type};base64,dGVzdA==`)).toBe(type);
+    },
+  );
+  it("uses a new HEIC reservation when resuming a wrongly labeled JPEG upload", async () => {
+    const bytes = await fixture();
+    const original = new File([bytes], "synthetic.heic", {
+      type: "image/heic",
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            artifactId: "new-heic",
+            s3Key: "checks/site/check/new-heic",
+            uploadUrl: "https://example.test/upload",
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response(""))
+      .mockResolvedValueOnce(new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    const result = await uploadArtifact("check", {
+      blob: original,
+      tag: "item",
+      checkpoint: {
+        artifactId: "old-jpeg",
+        s3Key: "old-key",
+        bytesUploaded: true,
+        contentType: "image/jpeg",
+      },
+    });
+    expect(vi.mocked(getUploadRequestId)).toHaveBeenCalledWith(
+      "check:check:item:heic",
+      expect.stringMatching(/^image\/heic:/),
+    );
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      contentType: "image/heic",
+      contentLength: bytes.length,
+    });
+    expect(fetch.mock.calls[1][1].body).toBe(original);
+    expect(
+      Buffer.from(await fetch.mock.calls[1][1].body.arrayBuffer()),
+    ).toEqual(bytes);
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+      artifactId: "new-heic",
+      contentType: "image/heic",
+    });
+    expect(result).toMatchObject({
+      artifactId: "new-heic",
+      contentType: "image/heic",
+    });
+  });
 });

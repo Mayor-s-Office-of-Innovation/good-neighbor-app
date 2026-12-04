@@ -62,6 +62,33 @@ describe("mediaCookiesEnabled", () => {
 describe("mediaPathsFor", () => {
   const scope = { siteId: "site-1", checkId: "chk_01", env: enabledEnv() };
 
+  it("exposes both the compatible HEIC rendition and preserved original, within the same tenant", () => {
+    const s3Key = "checks/site-1/chk_01/a";
+    expect(
+      mediaPathsFor(
+        {
+          s3Key,
+          contentType: "image/heic",
+          displayS3Key: `${s3Key}.display.webp`,
+        },
+        scope,
+      ),
+    ).toEqual({
+      mediaPath: `/${s3Key}.display.webp`,
+      originalMediaPath: `/${s3Key}`,
+    });
+    expect(
+      mediaPathsFor(
+        {
+          s3Key,
+          contentType: "image/heic",
+          displayS3Key: "checks/site-2/chk_01/a.display.webp",
+        },
+        scope,
+      ),
+    ).toEqual({ mediaPath: `/${s3Key}` });
+  });
+
   it("returns nothing when the feature is off", () => {
     expect(
       mediaPathsFor(

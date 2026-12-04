@@ -31,7 +31,7 @@ import {
 // analysisGeneration are needed to select current rows, including legacy data.
 const CARD_EVIDENCE_PROJECTION = {
   ProjectionExpression:
-    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key",
+    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key, displayS3Key",
   ExpressionAttributeNames: { "#text": "text" },
 };
 
@@ -587,6 +587,7 @@ export const getCheckEvidenceBatch = async (event) => {
               contentType,
               mediaPath,
               thumbnailPath,
+              originalMediaPath,
             }) => ({
               artifactId,
               text,
@@ -596,6 +597,7 @@ export const getCheckEvidenceBatch = async (event) => {
               contentType,
               ...(mediaPath ? { mediaPath } : {}),
               ...(thumbnailPath ? { thumbnailPath } : {}),
+              ...(originalMediaPath ? { originalMediaPath } : {}),
             }),
           ),
           analyses: detail.analyses.map(

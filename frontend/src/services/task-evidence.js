@@ -126,19 +126,26 @@ async function withSignedMedia(task, evidence, artifactId) {
  * presign route serves that artifact meanwhile).
  * @param {string} checkId
  * @param {string} artifactId
- * @param {{ mediaPath?: string, thumbnailPath?: string }} paths
+ * @param {{ mediaPath?: string, thumbnailPath?: string, originalMediaPath?: string }} paths
  * @returns {MediaUrls | null}
  */
 export function registerMediaPaths(checkId, artifactId, paths) {
   const mediaPath = paths?.mediaPath;
   if (typeof mediaPath !== "string" || !mediaPath.startsWith("/")) return null;
   const key = `${checkId}:${artifactId}`;
-  MEDIA_PATHS.set(key, { mediaPath, thumbnailPath: paths.thumbnailPath });
+  MEDIA_PATHS.set(key, {
+    mediaPath,
+    thumbnailPath: paths.thumbnailPath,
+    originalMediaPath: paths.originalMediaPath,
+  });
   const cooldown = MEDIA_PATH_COOLDOWN.get(key);
   if (cooldown > Date.now()) return null;
   MEDIA_PATH_COOLDOWN.delete(key);
   const urls = {
     downloadUrl: mediaPath,
+    ...(paths.originalMediaPath?.startsWith("/")
+      ? { originalUrl: paths.originalMediaPath }
+      : {}),
     thumbnailUrl:
       typeof paths.thumbnailPath === "string" &&
       paths.thumbnailPath.startsWith("/")
@@ -151,7 +158,11 @@ export function registerMediaPaths(checkId, artifactId, paths) {
     consumers: 0,
     pending: false,
     fromPath: true,
-    paths: { mediaPath, thumbnailPath: urls.thumbnailUrl },
+    paths: {
+      mediaPath,
+      thumbnailPath: urls.thumbnailUrl,
+      originalMediaPath: paths.originalMediaPath,
+    },
     expiresAt: Infinity,
     promise: Promise.resolve(urls),
   });
@@ -203,6 +214,9 @@ async function hydrateTaskFromArtifacts(task, artifacts) {
     text: artifact.text || "",
     kind: artifact.contentType?.startsWith?.("image/") ? "photo" : "text",
     ...(artifact.mediaPath ? { mediaPath: artifact.mediaPath } : {}),
+    ...(artifact.originalMediaPath
+      ? { originalMediaPath: artifact.originalMediaPath }
+      : {}),
     ...(artifact.thumbnailPath
       ? { thumbnailPath: artifact.thumbnailPath }
       : {}),
@@ -285,8 +299,9 @@ async function loadArtifactsForChecks(ids, batch) {
 }
 
 /**
- * @typedef {{ downloadUrl: string, thumbnailUrl?: string, expiresAt:number }} MediaUrls
- *   `downloadUrl` is the original; `thumbnailUrl` the small card variant when
+ * @typedef {{ downloadUrl: string, thumbnailUrl?: string, originalUrl?: string, expiresAt:number }} MediaUrls
+ *   `downloadUrl` is a compatible full image; `originalUrl` optionally preserves HEIC.
+ *   `thumbnailUrl` is the small card variant when
  *   the backend has one for this photo.
  */
 
@@ -334,7 +349,7 @@ export async function cachedMediaUrls(checkId, artifactId, options = {}) {
     getMediaUrl(checkId, artifactId, { signal: controller.signal }),
     deadline,
   ])
-    .then(({ downloadUrl, thumbnailUrl, expiresIn }) => {
+    .then(({ downloadUrl, thumbnailUrl, originalUrl, expiresIn }) => {
       // Start the clock before the request and renew 30 seconds before expiry.
       // Short TTLs keep a proportional margin instead of becoming instantly stale.
       const ttl =
@@ -346,7 +361,12 @@ export async function cachedMediaUrls(checkId, artifactId, options = {}) {
       if (cooldown) entry.expiresAt = Math.min(entry.expiresAt, cooldown);
       entry.pending = false;
       if (MEDIA_URL_CACHE.get(key) === entry) MEDIA_FAILURES.delete(key);
-      return { downloadUrl, thumbnailUrl, expiresAt: entry.expiresAt };
+      return {
+        downloadUrl,
+        thumbnailUrl,
+        ...(originalUrl ? { originalUrl } : {}),
+        expiresAt: entry.expiresAt,
+      };
     })
     .catch((error) => {
       if (MEDIA_URL_CACHE.get(key) === entry) {
@@ -475,7 +495,8 @@ export function needsTaskEvidenceHydration(task) {
     if (cached?.fromPath)
       return (
         cached.paths?.mediaPath !== task.evidence.mediaPath ||
-        cached.paths?.thumbnailPath !== task.evidence.thumbnailPath
+        cached.paths?.thumbnailPath !== task.evidence.thumbnailPath ||
+        cached.paths?.originalMediaPath !== task.evidence.originalMediaPath
       );
     return !hasRegisteredMediaPath(task.checkId, task.evidence.artifactId);
   }

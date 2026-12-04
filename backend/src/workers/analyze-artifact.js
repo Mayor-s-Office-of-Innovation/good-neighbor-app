@@ -1,3 +1,4 @@
+import { storeDisplayImage, recordDisplayImage } from "../media/display.js";
 import {
   claimAnalysis,
   publishAnalysis,
@@ -398,6 +399,20 @@ async function analyzeArtifact(
       }),
     );
     normalizedBytes = bytes;
+    if (["image/heic", "image/heif"].includes(object.contentType ?? "")) {
+      // Required for portable viewing. Transient storage failures retain normal
+      // queue retries; neither this write nor normalization replaces the source.
+      const displayS3Key = await storeDisplayImage({
+        bucket: uploadBucket,
+        s3Key: msg.s3Key,
+        bytes,
+      });
+      await recordDisplayImage({
+        tableName: dynamoTable,
+        key: artifactKey(msg.siteId, msg.checkId, msg.artifactId),
+        displayS3Key,
+      });
+    }
   }
   if (typeof msg.text === "string" && msg.text.length > 0) {
     media.push({ type: "text", text: msg.text });

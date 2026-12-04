@@ -57,7 +57,7 @@ const entries = [
   {
     name: "sf311-worker",
     entry: resolve(backendRoot, "src/lambda/sf311-worker.js"),
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "warning-digest",
@@ -71,7 +71,7 @@ const entries = [
   {
     name: "duplicate-worker",
     entry: resolve(backendRoot, "src/lambda/duplicate-worker.js"),
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "api",
@@ -105,7 +105,7 @@ const entries = [
     entry: resolve(backendRoot, "src/lambda/worker.js"),
     // Native addons can't be bundled — keep the import as a runtime require
     // resolved against the copied node_modules (see copy step below).
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "analytics-export",
@@ -243,12 +243,14 @@ if (!sharpSrc) {
   }
 }
 
-// Keep the HEIC WASM decoder self-contained and lazy-loaded in the API only.
+// Every image processor can decode HEIC; keep the WASM codec external and lazy.
 const heifSrc = findPkg("libheif-js");
 if (!heifSrc) throw new Error("[build-lambdas] libheif-js not found");
-await cp(heifSrc, join(distDir, "api", "node_modules", "libheif-js"), {
-  recursive: true,
-});
+for (const target of sharpTargets) {
+  await cp(heifSrc, join(distDir, target, "node_modules", "libheif-js"), {
+    recursive: true,
+  });
+}
 
 // Copy @duckdb/node-api + its native bindings into the analytics dists.
 // Same resolution logic as sharp: workspace-root node_modules first.

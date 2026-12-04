@@ -7,6 +7,25 @@ quality 80, and converts that result to the analyzer's base64 request format
 ([ADR 0012](adr/0012-sharp-downscale.md)). Server-generated 480-pixel WebP
 thumbnails are separate from the original.
 
+HEIC/HEIF originals are identified from their bytes and uploaded with an accurate
+content type. A shared HEVC decoder supplies pixels to analysis and duplicate
+matching; both use their existing normalized JPEG inputs. The analysis worker
+also stores a metadata-free `<s3Key>.display.webp` viewer copy from the same
+normalized image, capped at 1568 pixels. This copy is recorded as `displayS3Key`
+and does not replace the original or change its retention. Task-update photos
+retain their existing 2048-pixel `.display.jpg` rendition. All image-processing
+Lambda bundles include the existing libheif WASM codec, loaded only for HEIC.
+
+Media responses return the compatible full image as `downloadUrl` and, when a
+HEIC rendition exists, the preserved original as `originalUrl`. Cookie-backed
+responses use `mediaPath` and `originalMediaPath` respectively. Both have the
+same authorization boundary. The lightbox offers HEIC through a typed picture
+source, so supporting browsers can display the original. Other browsers use the
+compatible full image. If native decoding fails, the viewer tries that compatible
+image before the existing saved-preview recovery. Closing releases both sources.
+No codec is added to the browser bundle. Local previews remain best effort on
+browsers without HEIC decoding; server thumbnails become available after upload.
+
 ## Local data lifetime
 
 IndexedDB version 7 adds `captureMedia`, separate from draft/review metadata.
@@ -45,7 +64,7 @@ thumbnail caching and retains the same original-release and deletion rules.
   placeholder/server-thumbnail path working. There is no main-thread resizing
   fallback and no full-original download for a tile. Server thumbnails use bounded
   retries and are cached locally.
-- A lightbox action obtains the original from S3 on demand. Offline, an unsent
+- A lightbox action obtains the full image from S3 on demand. Offline, an unsent
   original or cached thumbnail can be used; thumbnail-only viewing is labeled.
   Closing/removing the lightbox releases its image reference and any object URL.
   Only the latest selection may open; closing the viewer or leaving its screen

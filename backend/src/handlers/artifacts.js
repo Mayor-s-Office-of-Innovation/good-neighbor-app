@@ -1,3 +1,4 @@
+import { displayKeyFor } from "../lib/media-display.js";
 import {
   evidenceDeletionKey,
   evidencePublicationGuards,
@@ -48,6 +49,8 @@ const ALLOWED_CONTENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
+  "image/heic",
+  "image/heif",
 ]);
 
 // Upload URLs are write-capable and carry a quota reservation, so they stay
@@ -140,14 +143,10 @@ export const presignUpload = async (event) => {
       body ?? {}
     );
 
-  // Task documentation also accepts HEIC/HEIF. Analysis registration below
-  // deliberately retains the narrower analyzer-supported content types.
+  // HEIC originals are decoded only in the background image processors.
   if (
     typeof contentType !== "string" ||
-    !(
-      ALLOWED_CONTENT_TYPES.has(contentType) ||
-      ["image/heic", "image/heif"].includes(contentType)
-    )
+    !ALLOWED_CONTENT_TYPES.has(contentType)
   ) {
     return rejectUpload(
       "Unsupported or missing contentType",
@@ -1109,15 +1108,14 @@ export const presignMedia = async (event) => {
     artifact.thumbS3Key.startsWith(tenantPrefix)
       ? artifact.thumbS3Key
       : undefined;
-  const [downloadUrl, thumbnailUrl] = await Promise.all([
-    sign(
-      artifact.entityType === "task_update_media" &&
-        typeof artifact.displayS3Key === "string" &&
-        artifact.displayS3Key === `${artifact.s3Key}.display.jpg`
-        ? artifact.displayS3Key
-        : artifact.s3Key,
-    ),
+  const displayKey = displayKeyFor(artifact);
+  const [downloadUrl, thumbnailUrl, originalUrl] = await Promise.all([
+    sign(displayKey),
     thumbS3Key ? sign(thumbS3Key).catch(() => undefined) : undefined,
+    displayKey !== artifact.s3Key &&
+    ["image/heic", "image/heif"].includes(artifact.contentType)
+      ? sign(artifact.s3Key)
+      : undefined,
   ]);
 
   return jsonResponse(200, {
@@ -1125,6 +1123,7 @@ export const presignMedia = async (event) => {
     s3Key: artifact.s3Key,
     downloadUrl,
     thumbnailUrl,
+    ...(originalUrl ? { originalUrl } : {}),
     expiresIn,
   });
 };
@@ -1141,6 +1140,10 @@ async function removeArtifactObjects({ siteId, checkId, artifact }) {
   if (typeof s3Key !== "string" || !s3Key.startsWith(tenantPrefix)) return;
   const { uploadBucket } = getConfig();
   const keys = new Set([s3Key, thumbnailKeyFor(s3Key)]);
+  if (["image/heic", "image/heif"].includes(artifact?.contentType))
+    keys.add(`${s3Key}.display.webp`);
+  const displayKey = displayKeyFor(artifact ?? {});
+  if (displayKey !== s3Key) keys.add(displayKey);
   if (
     typeof artifact?.thumbS3Key === "string" &&
     artifact.thumbS3Key.startsWith(tenantPrefix)

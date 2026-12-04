@@ -3,7 +3,10 @@
 Captured photos are private, KMS-encrypted S3 objects. Clients receive five-minute,
 single-key PUT URLs; registration verifies the object's type, exact byte count, and signed
 declared-size metadata. Analyzer input is independently decoded and re-encoded as JPEG, which
-strips metadata and applies orientation while enforcing byte, pixel, edge, and single-page limits.
+strips metadata and applies orientation while enforcing byte, pixel, and edge limits.
+JPEG, PNG and WebP are decoded by sharp. HEIC/HEIF uses the shared HEVC decoder,
+selecting the primary photo (not auxiliary depth/thumbnail images) before normalization.
+The original upload remains unchanged in private S3.
 
 ## Limits
 
@@ -64,18 +67,26 @@ To find the source, check the two log markers:
 - `MediaRejected` (perimeter-check worker only) carries the safe IDs: `siteId`, `checkId`,
   `artifactId`, and `reason`. Use it when the burst is on perimeter checks.
 - `ImageRejected` (every Lambda that runs downscale) carries `reason`, `stage` (`signature`: the
-  leading bytes are not an accepted JPEG/PNG/WebP, or the file is HEIC/HEIF, so sharp never parsed
-  it; `decode`:
-  sharp rejected it), `declaredType`, `signature`, `brand` (the container brand for HEIC-family
+  leading bytes are unsupported or disagree with the declared type; `decode`: sharp or the
+  HEIC decoder rejected the file), `declaredType`, `signature`, `brand` (the container brand for HEIC-family
   files), and the byte size. It has no Site or upload IDs, so narrow it down by the Lambda log group
   and the time window. Find entries with CloudWatch Logs Insights:
   `filter marker = "ImageRejected" | stats count() by stage, reason, declaredType, brand`.
 
-HEIC/HEIF photos are always rejected by downscale at the `signature` stage. The libvips bundled
-with sharp has no HEVC decoder, so it cannot decode a real HEIC photo, and the only HEIF it can
-decode is AVIF, which an uploader can disguise as HEIC. A steady stream of `declaredType:
-"image/heic"` rejections therefore means users are uploading HEIC photos on a path that needs them
-converted first, not an attack.
+HEIC/HEIF is accepted on check-artifact uploads and decoded for analysis, duplicate
+matching, thumbnails and 311 model inputs. The original bytes are retained; only
+working copies are converted. The existing task-photo display path uses the same
+decoder. The decoder rejects AVIF, including AV1 files disguised with HEIC brands.
+HEIC input is limited to 10 MiB, 40 million pixels and 12,000 pixels per edge.
+
+A rejection with `declaredType=image/jpeg` and `signature=image/heic` means
+the label and bytes disagree. The corrected browser inspects the file header and
+uses its actual type; it never fixes this by just renaming HEIC to JPEG. Pending
+local uploads with a mismatched checkpoint get a new reservation. Already registered
+objects with incorrect metadata still fail validation and need separate, deliberate
+recovery; deploying codec support does not rewrite historical objects. Retry,
+queue and alarm policies are unchanged. Regular alarm bursts can reflect repeated
+processing of the same files without any new user activity.
 
 `MediaQuotaExceeded` alarms after five rejected reservations in five minutes. Determine which
 check or device counter is near its conditional limit from the Site's
