@@ -191,6 +191,7 @@ class InsightsLoggedActivity extends HTMLElement {
       "",
       `${location.pathname}${params.size ? `?${params}` : ""}`,
     );
+    this.dispatchEvent(new CustomEvent("insights-url", { bubbles: true }));
     this.region("tabs").innerHTML = rawTabsView(
       this.kind,
       carriedQuery(location.search),
@@ -206,6 +207,8 @@ class InsightsLoggedActivity extends HTMLElement {
     this.controller = controller;
     const { signal } = controller;
     const results = this.region("results");
+    const focusedMore =
+      cursor && document.activeElement === this.querySelector("#activity-more");
     this.loading = true;
     showLoading(results);
     this.drawExport();
@@ -218,6 +221,11 @@ class InsightsLoggedActivity extends HTMLElement {
         signal,
       );
       if (signal.aborted) return;
+      const firstNewRow = this.rows.length;
+      const restoreFocus =
+        focusedMore &&
+        (document.activeElement === document.body ||
+          document.activeElement === this.querySelector("#activity-more"));
       this.reply = reply;
       this.rows = cursor ? [...this.rows, ...reply.records] : reply.records;
       this.region("freshness").innerHTML = freshnessView(reply.meta, false);
@@ -227,6 +235,16 @@ class InsightsLoggedActivity extends HTMLElement {
       drawInterval(this, reply.meta.interval);
       drawPeriodControl(this, this.region("period"));
       this.drawRows(reply, results, notice);
+      if (restoreFocus) {
+        const row = results.querySelectorAll("tbody tr")[firstNewRow];
+        const target = /** @type {HTMLElement | null} */ (
+          row?.querySelector(".activity-detail-button") ??
+            row ??
+            this.querySelector("#activity-more") ??
+            this.querySelector("#insights-count")
+        );
+        target?.focus();
+      }
     } catch (error) {
       if (signal.aborted) return;
       if (cursor && restartsPaging(errorCode(error))) {
@@ -278,7 +296,7 @@ class InsightsLoggedActivity extends HTMLElement {
             (
               row,
               index,
-            ) => `<tr ${care ? "" : `data-complaint-row="${index}"`}><td>${care ? escapeHtml(formatInstant(row.submittedAt)) : `<button type="button" class="btn-plain activity-detail-button" aria-label="${escapeHtml(t("admin.insights.activity.openComplaint", { site: row.siteName, date: formatInstant(row.submittedAt) }))}">${escapeHtml(formatInstant(row.submittedAt))}</button>`}</td>
+            ) => `<tr ${care ? 'tabindex="-1"' : `data-complaint-row="${index}"`}><td>${care ? escapeHtml(formatInstant(row.submittedAt)) : `<button type="button" class="btn-plain activity-detail-button" aria-label="${escapeHtml(t("admin.insights.activity.openComplaint", { site: row.siteName, date: formatInstant(row.submittedAt) }))}">${escapeHtml(formatInstant(row.submittedAt))}</button>`}</td>
           <td>${escapeHtml(row.siteName)}</td><td>${care ? careLabel(row.activityType) : summaryLabel(row.status)}</td></tr>`,
           )
           .join("")}</tbody>

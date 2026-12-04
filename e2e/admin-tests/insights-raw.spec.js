@@ -301,3 +301,44 @@ test("activity paging preserves rows on failure and restarts after a snapshot ch
   await expect(record).toBeVisible();
   await expect(more).toHaveCount(0);
 });
+
+test("changing the complaint period updates the Trend analysis sidebar link", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.goto("/insights/raw/complaints?period=2026-10");
+  await page.locator('[data-period-step="-1"]').click();
+  const trends = page.getByRole("link", { name: t("admin.insights.trends") });
+  await expect(trends).toHaveAttribute(
+    "href",
+    "/insights/trends?period=2026-09",
+  );
+  await trends.click();
+  await expect(page).toHaveURL(/\/insights\/trends\?period=2026-09$/);
+});
+
+test("keyboard paging focuses the first newly added complaint on the last page", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  const first = insightsReplies["GET reporting/activity"].json;
+  await page.route("**/admin/v1/reporting/activity?*", (route) => {
+    if (!new URL(route.request().url()).searchParams.has("cursor"))
+      return route.fulfill({
+        json: { ...first, total: 2, nextCursor: "next-page" },
+      });
+    return route.fulfill({
+      json: {
+        ...first,
+        total: 2,
+        records: [{ ...first.records[0], activityId: "second-complaint" }],
+      },
+    });
+  });
+  await page.goto("/insights/raw/complaints?period=2026-10");
+  const more = page.locator("#activity-more");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".activity-detail-button").nth(1)).toBeFocused();
+  await expect(more).toHaveCount(0);
+});

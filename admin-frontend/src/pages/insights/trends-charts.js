@@ -4,7 +4,7 @@ import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { formatCount, formatDay } from "./insights.templates.js";
 
-/** @typedef {{day: string, partial?: boolean, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>, care?: Record<string, number>, complaints?: number}} TrendDay */
+/** @typedef {{day: string, partial?: boolean, checks: number | null, issues: number | null, severity: number | null, categories: string[], actions: Record<string, number>, resolutionHours: number | null, resolutionByAction: Record<string, number>, care?: Record<string, number>, complaints?: number, activityPartial?: boolean}} TrendDay */
 /** @typedef {{ day: string, endDay?: string, partial?: boolean, value: number | string[] | null }} Point */
 /** @typedef {{ metric: string, kind: "bar" | "line" | "category", points: Point[], unavailable?: boolean }} Chart */
 
@@ -206,7 +206,7 @@ function plot(points, kind, metric) {
       ${hoverDays}
     </svg></div>
     ${trend.length ? `<p class="trends__legend"><span aria-hidden="true"></span>${word("linearTrend")}</p>` : ""}
-    ${!partialPoints.length ? "" : `<p class="trends__muted">${word(weekly ? "partialWeekNote" : "partialDayNote")}</p>`}`;
+    ${!partialPoints.length ? "" : `<p class="trends__muted">${word(weekly ? "partialWeekNote" : metric === "care" || metric === "complaints" ? "partialActivityDayNote" : "partialDayNote")}</p>`}`;
 }
 
 /** @param {Chart} chart */
@@ -296,9 +296,9 @@ export function trendCharts(days, action, resolutionAction, actionsAvailable) {
 /** @param {TrendDay[]} days @param {string} careType @param {boolean} available @returns {Chart[]} */
 export function loggedActivityCharts(days, careType, available) {
   const weekly = days.length > 42;
-  const care = days.map(({ day, partial, care }) => ({
+  const care = days.map(({ day, partial, activityPartial, care }) => ({
     day,
-    partial,
+    partial: Boolean(partial || activityPartial),
     value:
       care === undefined
         ? null
@@ -313,16 +313,15 @@ export function loggedActivityCharts(days, careType, available) {
     const bucket = days.slice(i, i + step);
     const first = bucket[0];
     const last = bucket[bucket.length - 1];
+    const partial = bucket.some((day) => day.partial || day.activityPartial);
     const observed = bucket.filter((day) => day.complaints !== undefined);
     complaints.push({
       day: first.day,
       ...(weekly ? { endDay: last.day } : {}),
       partial: weekly
         ? observed.length > 0 &&
-          (observed.length < bucket.length ||
-            bucket.length < step ||
-            Boolean(last.partial))
-        : first.partial,
+          (observed.length < bucket.length || bucket.length < step || partial)
+        : partial,
       value: observed.length
         ? observed.reduce((sum, day) => sum + (day.complaints ?? 0), 0)
         : null,

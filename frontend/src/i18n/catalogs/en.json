@@ -742,6 +742,7 @@
   "admin.insights.trend.onsite": "On-site action",
   "admin.insights.trend.otherAction": "Other action",
   "admin.insights.trend.otherCall": "Other call",
+  "admin.insights.trend.partialActivityDayNote": "Shaded days have incomplete data and are excluded from the fitted trend.",
   "admin.insights.trend.partialDay": "Partial day",
   "admin.insights.trend.partialDayNote": "The shaded day is incomplete and excluded from the fitted trend.",
   "admin.insights.trend.partialWeek": "Partial week",

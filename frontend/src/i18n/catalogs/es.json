@@ -733,6 +733,7 @@
   "admin.insights.trend.issuesHelp": "Count of issues by day of reporting.",
   "admin.insights.trend.keyboardDays": "Use the left and right arrow keys to explore the daily values.",
   "admin.insights.trend.keyboardWeeks": "Use the left and right arrow keys to explore the weekly values.",
+  "admin.insights.trend.partialActivityDayNote": "Shaded days have incomplete data and are excluded from the fitted trend.",
   "admin.insights.trend.partialDay": "Partial day",
   "admin.insights.trend.partialDayNote": "The shaded day is incomplete and excluded from the fitted trend.",
   "admin.insights.trend.linearTrend": "Linear trend",

@@ -7,6 +7,7 @@ import {
   dayCountBetween,
   dayKeysBetween,
   pacificDateKey,
+  pacificDayStartIso,
 } from "../../lib/pacific-dates.js";
 import { SITE_DAY_METRICS, compareTotals } from "../activity.js";
 import { API_VERSION, CONTRACT_VERSION, RESPONSE_STATES } from "../contract.js";
@@ -994,6 +995,10 @@ export function listIssues(snap, { interval, filter, list, now }) {
   });
 }
 
+/** @param {Snapshot} snap */
+const activityRetentionStart = (snap) =>
+  Date.parse(snap.manifest.evaluatedAt) - 365 * DAY_MS;
+
 /** @param {Snapshot} snap @param {Interval} interval */
 function activityCoverage(snap, interval) {
   if (
@@ -1001,7 +1006,7 @@ function activityCoverage(snap, interval) {
     !Object.hasOwn(snap.manifest.rowCounts ?? {}, "logged_activity")
   )
     return null;
-  const earliest = addDays(pacificDateKey(snap.manifest.evaluatedAt), -365);
+  const earliest = pacificDateKey(new Date(activityRetentionStart(snap)));
   return interval.endDay > earliest ? earliest : null;
 }
 
@@ -1330,6 +1335,9 @@ export function dailyTrends(
       includeActivity && sites.length ? activityCoverage(snap, interval) : null;
     const firstSiteDay = sites.map(addedDay).sort()[0];
     const activityStart = coverage ? laterDay(coverage, firstSiteDay) : null;
+    const retentionPartial =
+      coverage !== null &&
+      activityRetentionStart(snap) > Date.parse(pacificDayStartIso(coverage));
     const where = activityWhere(interval, idsOf(snap, sites));
     const logged = new Map();
     if (activityStart) {
@@ -1365,6 +1373,9 @@ export function dailyTrends(
           partial: interval.incomplete && day === snapshotDay,
           ...(activityStart && day >= activityStart
             ? {
+                ...(retentionPartial && day === coverage
+                  ? { activityPartial: true }
+                  : {}),
                 care: logged.get(day)?.care ?? {},
                 complaints: logged.get(day)?.complaints ?? 0,
               }

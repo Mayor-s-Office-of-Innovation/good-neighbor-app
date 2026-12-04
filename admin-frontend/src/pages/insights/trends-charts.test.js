@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
-import { chartData, loggedActivityCharts } from "./trends-charts.js";
+import {
+  chartData,
+  loggedActivityCharts,
+  trendCharts,
+} from "./trends-charts.js";
 
 it("shows the partial day but ends the linear fit at the last complete day", () => {
   const html = chartData({
@@ -47,4 +51,30 @@ it("filters care by type and buckets complaint submissions with partial coverage
   expect(chartData(complaints)).toContain(
     t("admin.insights.trend.partialWeek"),
   );
+});
+
+it("keeps the retention edge out of activity fits without marking Checks partial", () => {
+  const days = Array.from({ length: 45 }, (_, index) => ({
+    day: new Date(Date.UTC(2026, 9, index + 1)).toISOString().slice(0, 10),
+    checks: 2,
+    issues: 0,
+    severity: null,
+    categories: [],
+    actions: {},
+    resolutionHours: null,
+    resolutionByAction: {},
+    care: { power_washed: 2 },
+    complaints: 2,
+    activityPartial: index === 0,
+  }));
+  const [care, complaints] = loggedActivityCharts(days, "", true);
+  expect(care.points.slice(0, 2)).toMatchObject([
+    { value: 2, partial: true },
+    { value: 2, partial: false },
+  ]);
+  expect(complaints.points.slice(0, 2)).toMatchObject([
+    { value: 14, partial: true },
+    { value: 14, partial: false },
+  ]);
+  expect(trendCharts(days, "", "", true)[0].points[0].partial).toBeUndefined();
 });

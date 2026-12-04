@@ -154,6 +154,29 @@ it("reconciles submitted activity across the lake, site, trends, list, and CSV",
         complaints: 2,
         care: { power_washed: 1, offered_help: 1 },
       });
+      const retentionSite = snap.sites.find((site) => site.siteId === "s1");
+      if (!retentionSite) throw new Error("Expected seeded site");
+      retentionSite.createdAt = "2025-01-01T00:00:00Z";
+      const retained = await dailyTrends(snap, {
+        interval: parsePeriodParams(
+          { period: "month", month: "2025-11" },
+          evaluatedAt,
+        ),
+        now,
+        scope: { siteIds: ["s1"] },
+        includeActivity: true,
+      });
+      const firstRetainedDay = retained.days.find(
+        ({ day }) => day === "2025-11-04",
+      );
+      expect(firstRetainedDay).toMatchObject({
+        partial: false,
+        activityPartial: true,
+        complaints: 0,
+      });
+      expect(
+        retained.days.find(({ day }) => day === "2025-11-05"),
+      ).not.toHaveProperty("activityPartial");
     } finally {
       snap.release();
       await snap.disposed;
