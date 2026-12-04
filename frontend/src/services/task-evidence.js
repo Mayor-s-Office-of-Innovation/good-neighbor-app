@@ -286,7 +286,8 @@ async function loadArtifactsForChecks(ids, batch) {
 
 /**
  * @typedef {{ downloadUrl: string, thumbnailUrl?: string, expiresAt:number }} MediaUrls
- *   `downloadUrl` is the original; `thumbnailUrl` the small card variant when
+ *   `downloadUrl` is the full image (a HEIC photo's JPEG display copy);
+ *   `thumbnailUrl` the small card variant when
  *   the backend has one for this photo.
  */
 

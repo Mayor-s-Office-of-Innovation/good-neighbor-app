@@ -905,3 +905,45 @@ it("discards late results after the active generation changes", async () => {
   await invoke({ ...baseMsg, analysisGeneration: "generation-1" });
   expect(enqueueTranslateArtifact).not.toHaveBeenCalled();
 });
+
+it("reads a HEIC photo's display copy instead of decoding the original again", async () => {
+  const { downscaleImage } = await import("../media/downscale.js");
+  vi.mocked(downscaleImage).mockResolvedValueOnce({
+    bytes: Buffer.from("normalized"),
+    contentType: "image/jpeg",
+  });
+  getObjectBytes.mockResolvedValueOnce({
+    bytes: Buffer.from("display-jpeg"),
+    contentType: "image/jpeg",
+  });
+  analyze.mockResolvedValueOnce(singleLowConcernResponse);
+  ddbSend.mockResolvedValue({});
+  const displayS3Key = `${baseMsg.s3Key}.display.jpg`;
+  await invoke({ ...baseMsg, displayS3Key });
+  expect(getObjectBytes).toHaveBeenCalledOnce();
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: displayS3Key,
+  });
+  // Derivatives stay named after the original.
+  expect(storeThumbnail).toHaveBeenCalledWith(
+    expect.objectContaining({ s3Key: baseMsg.s3Key }),
+  );
+});
+
+it("never reads a display key that is not the original's own sibling", async () => {
+  getObjectBytes.mockResolvedValueOnce({
+    bytes: Buffer.from("original"),
+    contentType: "image/jpeg",
+  });
+  analyze.mockResolvedValueOnce(singleLowConcernResponse);
+  ddbSend.mockResolvedValue({});
+  await invoke({
+    ...baseMsg,
+    displayS3Key: "checks/other-site/chk/photo.display.jpg",
+  });
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: baseMsg.s3Key,
+  });
+});
