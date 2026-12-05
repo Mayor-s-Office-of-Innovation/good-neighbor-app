@@ -15,7 +15,16 @@ import {
   showLoaded,
   showLoading,
 } from "./insights.templates.js";
-import { chartData, trendCharts } from "./trends-charts.js";
+import {
+  CARE_KINDS,
+  careOptions,
+  activityWord,
+} from "./logged-activity.templates.js";
+import {
+  chartData,
+  loggedActivityCharts,
+  trendCharts,
+} from "./trends-charts.js";
 
 const GROUPS = [
   "neighborhood",
@@ -70,6 +79,7 @@ class InsightsTrends extends HTMLElement {
   search = "";
   action = "";
   resolutionAction = "";
+  careType = "";
 
   connectedCallback() {
     this.period = readPeriod(location.search);
@@ -224,6 +234,7 @@ class InsightsTrends extends HTMLElement {
         {
           ...periodApiParams(this.period),
           daily: true,
+          includeActivity: true,
           scope: {
             ...(this.siteIds.size ? { siteIds: [...this.siteIds] } : {}),
             groups: this.groups,
@@ -399,6 +410,12 @@ class InsightsTrends extends HTMLElement {
       this.action,
       this.resolutionAction,
       actionsAvailable,
+    ).concat(
+      loggedActivityCharts(
+        days,
+        this.careType,
+        Boolean(this.reply.activityStart),
+      ),
     );
     showLoaded(
       this.region("results"),
@@ -418,16 +435,23 @@ class InsightsTrends extends HTMLElement {
           </wa-select>`
               : ""
           }
+        ${
+          chart.metric === "care" && !chart.unavailable
+            ? `<wa-select size="s" class="trends__chart-filter" data-trend-filter="care" label="${activityWord("activity.workType")}">${careOptions()}</wa-select>`
+            : ""
+        }
         <div data-trend-chart="${chart.metric}">${chartData(chart)}</div>
         </section>`;
         })
         .join("")}</div>`,
     );
     for (const control of this.querySelectorAll("[data-trend-filter]")) {
+      const metric = control.getAttribute("data-trend-filter");
       /** @type {Control} */ (control).value =
-        (control.getAttribute("data-trend-filter") === "actions"
-          ? this.action
-          : this.resolutionAction) || "all";
+        metric === "care"
+          ? this.careType || "all"
+          : (metric === "actions" ? this.action : this.resolutionAction) ||
+            "all";
     }
   }
 
@@ -547,6 +571,19 @@ class InsightsTrends extends HTMLElement {
   changed = (event) => {
     const control = /** @type {Control} */ (event.target);
     const metric = control.dataset.trendFilter;
+    if (metric === "care" && this.reply) {
+      if (control.value !== "all" && !CARE_KINDS.includes(control.value))
+        return;
+      this.careType = control.value === "all" ? "" : control.value;
+      const [chart] = loggedActivityCharts(
+        this.reply.days,
+        this.careType,
+        Boolean(this.reply.activityStart),
+      );
+      const region = this.querySelector('[data-trend-chart="care"]');
+      if (region) region.innerHTML = chartData(chart);
+      return;
+    }
     if ((metric === "actions" || metric === "resolution") && this.reply) {
       // Resolve a DOM value to a predefined action before rendering markup.
       const action = ACTIONS.find((option) => option === control.value);

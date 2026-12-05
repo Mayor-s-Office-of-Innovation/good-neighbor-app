@@ -189,16 +189,19 @@ export function rawHeadView() {
   </div>`;
 }
 
-/** Links, not tabs, so each list has its own address to share. @param {RawKind} kind @param {string} query the carried period */
+/** Links, not tabs, so each list has its own address to share. @param {string} kind @param {string} query the carried period */
 export function rawTabsView(kind, query) {
-  return `<nav class="entity-tabs" aria-label="${escapeHtml(t("admin.insights.rawLabel"))}">${
-    /** @type {RawKind[]} */ (["issues", "checks"])
-      .map(
-        (k) =>
-          `<a href="/insights/raw/${k}${escapeHtml(query)}" data-route data-insights-raw="${k}" ${k === kind ? 'aria-current="page"' : ""}>${escapeHtml(t(`admin.insights.${k}`))}</a>`,
-      )
-      .join("")
-  }</nav>`;
+  return `<nav class="entity-tabs" aria-label="${escapeHtml(t("admin.insights.rawLabel"))}">${[
+    "issues",
+    "checks",
+    "proactive-care",
+    "complaints",
+  ]
+    .map(
+      (k) =>
+        `<a href="/insights/raw/${k}${escapeHtml(query)}" data-route data-insights-raw="${k}" ${k === kind ? 'aria-current="page"' : ""}>${escapeHtml(t(`admin.insights.${k}`))}</a>`,
+    )
+    .join("")}</nav>`;
 }
 
 /** Grouping controls and result summary. @param {RawKind} kind @param {RawState} state */
@@ -218,7 +221,11 @@ export function rawBarView(kind, state) {
           .join("")}</wa-select>`
       : "";
   return `${group ? `<div class="insights__bar-start">${group}</div>` : ""}
-    <div class="insights__resultbar">
+    ${rawResultBarView()}`;
+}
+
+export function rawResultBarView() {
+  return `<div class="insights__resultbar">
       <div>
         <p role="status" id="insights-count" class="insights__bar-count" tabindex="-1"></p>
         <p class="muted insights__interval" data-insights-interval></p>
@@ -248,7 +255,7 @@ export function exportWhyOff(total) {
   return "";
 }
 
-/** @param {{ kind: RawKind, count: number }} view */
+/** @param {{ kind: string, count: number }} view */
 export function exportDialogView({ kind, count }) {
   return `<dialog id="insights-export-dialog" class="places-modal" aria-labelledby="insights-export-title" aria-describedby="insights-export-copy">
     <form class="places-modal__card" method="dialog">

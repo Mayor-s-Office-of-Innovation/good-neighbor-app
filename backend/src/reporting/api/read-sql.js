@@ -38,7 +38,7 @@ const DATED = { site_days: "day", checks: "day", issues: "createdDay" };
 /**
  * The statements that open a snapshot: its macros, a view per table and the
  * Site name ranks' table. The only text spliced in is the reader's own paths.
- * @param {{ schema: string, pathOf: (table: string) => string, evaluatedAt: string, hasTrendColumns: boolean, unresolvedDays: number }} opts
+ * @param {{ schema: string, pathOf: (table: string) => string, evaluatedAt: string, hasTrendColumns: boolean, hasLoggedActivity?: boolean, unresolvedDays: number }} opts
  * @returns {string[]}
  */
 export function openSql({
@@ -46,6 +46,7 @@ export function openSql({
   pathOf,
   evaluatedAt,
   hasTrendColumns,
+  hasLoggedActivity,
   unresolvedDays,
 }) {
   /** @param {string} table */
@@ -60,9 +61,14 @@ export function openSql({
     ),
     ...Object.keys(TABLE_SCHEMAS)
       .filter((table) => !DATED[table])
-      .map(
-        (table) =>
-          `CREATE VIEW ${table} AS SELECT *${table === "sites" && !hasTrendColumns ? ", NULL::VARCHAR AS neighborhood" : ""} FROM ${file(table)}`,
+      .map((table) =>
+        table === "logged_activity" && !hasLoggedActivity
+          ? `CREATE VIEW logged_activity AS SELECT ${Object.entries(
+              TABLE_SCHEMAS.logged_activity,
+            )
+              .map(([col, type]) => `NULL::${type} AS ${col}`)
+              .join(", ")} WHERE false`
+          : `CREATE VIEW ${table} AS SELECT *${table === "sites" && !hasTrendColumns ? ", NULL::VARCHAR AS neighborhood" : ""} FROM ${file(table)}`,
       ),
     `CREATE VIEW all_site_days AS SELECT * FROM ${file("site_days")}`,
     `CREATE VIEW all_checks AS SELECT * FROM ${file("checks")}`,

@@ -172,7 +172,7 @@ export class RecordPanel {
     }
     body.innerHTML = loadingView();
     // Started now, so photos don't wait for the record's own reply.
-    const photos = readRecordPhotos(this.host, hop, signal);
+    const photos = readRecordPhotos(hop, signal);
     /** @type {Record<string, any>} */
     let reply;
     try {

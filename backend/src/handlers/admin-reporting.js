@@ -23,6 +23,9 @@ import {
   issueDetail,
   listChecks,
   listIssues,
+  listLoggedActivity,
+  countActivityExport,
+  activityExport,
   overview,
   reportDataset,
   scopeOptions,
@@ -121,6 +124,30 @@ const pick = (params, keys) =>
 const intervalFor = (snap, params) =>
   parsePeriodParams(params, snap.manifest.evaluatedAt, snap.dataDays);
 
+/** @param {Snapshot} snap @param {Record<string, unknown>} params */
+function activityRequest(snap, params) {
+  const { dataset, activityType } = params;
+  if (dataset !== "proactive-care" && dataset !== "complaints")
+    throw requestError("invalid_dataset");
+  if (
+    activityType !== undefined &&
+    (dataset !== "proactive-care" ||
+      typeof activityType !== "string" ||
+      !/^[a-z_]{1,64}$/.test(activityType))
+  )
+    throw requestError("invalid_activity_type");
+  return {
+    dataset,
+    activityType,
+    interval: intervalFor(snap, params),
+    filter: parseSiteFilter(params),
+  };
+}
+
+/** @param {unknown} value */
+const isActivity = (value) =>
+  value === "proactive-care" || value === "complaints";
+
 /**
  * @param {Snapshot} snap
  * @param {Record<string, unknown>} params
@@ -176,8 +203,13 @@ async function renderJob(kind, params, snap, now, maxExportRows, job) {
     return { startDay, endDay, observedTo, incomplete };
   };
   if (kind === "export") {
-    const req = exportRequest(snap, params);
-    const { columns, rows } = await exportRows(snap, req);
+    const req = isActivity(params.dataset)
+      ? activityRequest(snap, params)
+      : exportRequest(snap, params);
+    const { columns, rows } =
+      "list" in req
+        ? await exportRows(snap, req)
+        : await activityExport(snap, req, maxExportRows);
     if (rows.length > maxExportRows)
       throw requestError("export_too_large", 413);
     return {
@@ -368,6 +400,7 @@ export function createReportingHandlers({
         const snap = await snapshots.current();
         return {
           body: await siteDetail(snap, pathParam(event, "siteId"), {
+            includeActivity: params.includeActivity === "1",
             interval: intervalFor(snap, params),
             now: now(),
           }),
@@ -390,6 +423,19 @@ export function createReportingHandlers({
         return {
           body: await issueDetail(snap, pathParam(event, "issueId"), {
             siteId: optionalSiteId(params),
+            now: now(),
+          }),
+        };
+      }),
+
+    /** @param {Event} event */
+    listActivity: (event) =>
+      guarded(event, async ({ params }) => {
+        const snap = await snapshots.current();
+        return {
+          body: await listLoggedActivity(snap, {
+            ...activityRequest(snap, params),
+            list: parseListQuery("checks", params),
             now: now(),
           }),
         };
@@ -465,6 +511,7 @@ export function createReportingHandlers({
           body: await (params.daily === true ? dailyTrends : trends)(snap, {
             interval: intervalFor(snap, params),
             scope: { siteIds, groups },
+            includeActivity: params.includeActivity === true,
             breakdown,
             now: now(),
           }),
@@ -478,6 +525,7 @@ export function createReportingHandlers({
         const key = idempotencyKey(event);
         const stored = pick(params, [
           "dataset",
+          "activityType",
           ...PERIOD_PARAMS,
           ...LIST_PARAMS,
         ]);
@@ -488,10 +536,9 @@ export function createReportingHandlers({
           // Refused before it is queued, on the snapshot the job will read.
           check: async (snap, asked) => {
             const resolved = withDefaultMonth(asked, snap.manifest.evaluatedAt);
-            const rows = await exportRowCount(
-              snap,
-              exportRequest(snap, resolved),
-            );
+            const rows = isActivity(resolved.dataset)
+              ? await countActivityExport(snap, activityRequest(snap, resolved))
+              : await exportRowCount(snap, exportRequest(snap, resolved));
             if (rows > maxExportRows)
               throw requestError("export_too_large", 413);
             return resolved;
@@ -652,6 +699,7 @@ export const getReportingOverview = route("getOverview");
 export const getReportingSite = route("getSite");
 export const listReportingIssues = route("listIssues");
 export const getReportingIssue = route("getIssue");
+export const listReportingActivity = route("listActivity");
 export const listReportingChecks = route("listChecks");
 export const getReportingCheck = route("getCheck");
 export const getReportingScopeOptions = route("getScopeOptions");
@@ -669,6 +717,7 @@ export const reportingRoutes = Object.freeze({
   "GET /admin/v1/reporting/sites/{siteId}": getReportingSite,
   "GET /admin/v1/reporting/issues": listReportingIssues,
   "GET /admin/v1/reporting/issues/{issueId}": getReportingIssue,
+  "GET /admin/v1/reporting/activity": listReportingActivity,
   "GET /admin/v1/reporting/checks": listReportingChecks,
   "GET /admin/v1/reporting/checks/{checkId}": getReportingCheck,
   "GET /admin/v1/reporting/scope-options": getReportingScopeOptions,

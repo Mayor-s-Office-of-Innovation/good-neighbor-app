@@ -9,7 +9,7 @@ vi.mock("../config.js", () => ({
 vi.mock("../s3.js", () => ({
   presignGet: vi.fn(async ({ key }) => `https://example.test/${key}`),
 }));
-import { getRecordPhotos } from "./record-photos.js";
+import { getAdminComplaint, getRecordPhotos } from "./record-photos.js";
 import { recordPhotosReply } from "../../../e2e/admin-tests/insights-mock.js";
 
 /**
@@ -202,12 +202,20 @@ const edit = (key, fields) => Object.assign(rows.get(key) ?? {}, fields);
 const ids = (photos) => photos.map((p) => [p.artifactId, p.source]);
 
 describe("getRecordPhotos", () => {
-  it("refuses compliance managers before reading, as the admin's photo route does", async () => {
+  it("refuses callers without Insights access before reading", async () => {
     const res = await call(
-      event({ checkId: "c1" }, { role: "compliance-manager" }),
+      event({ checkId: "c1" }, { role: "unrelated-role" }),
     );
     expect(res.status).toBe(403);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("allows compliance managers to read check evidence", async () => {
+    const res = await call(
+      event({ checkId: "c1" }, { role: "compliance-manager" }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.photos).toHaveLength(1);
   });
 
   it("needs exactly one of a Check or an Issue", async () => {
@@ -484,4 +492,26 @@ describe("getRecordPhotos", () => {
       });
     }
   });
+});
+
+it.each([
+  ["compliance-manager", 200],
+  ["compliance-supervisor", 200],
+  ["unrelated-role", 403],
+])("returns %s the expected complaint detail status", async (role, status) => {
+  rows.set("SITE#s1|COMPLAINT#c1", {
+    status: "ready",
+    gsi1sk: "2026-10-01T00:00:00Z#c1",
+    expiresAt: Math.floor(Date.now() / 1000) + 300,
+    detail: "Synthetic summary",
+  });
+  const request = event({}, { role });
+  request.pathParameters.complaintId = "c1";
+  const reply = /** @type {any} */ (
+    await getAdminComplaint(request, /** @type {any} */ ({}), () => {})
+  );
+  expect(reply.statusCode).toBe(status);
+  if (status === 200)
+    expect(JSON.parse(reply.body).fields.detail).toBe("Synthetic summary");
+  else expect(send).not.toHaveBeenCalled();
 });

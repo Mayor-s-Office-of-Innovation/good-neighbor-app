@@ -4,8 +4,14 @@
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { DuckDBInstance } from "@duckdb/node-api";
+import { STATE_KEY } from "../analytics/backfill.js";
+import { logServerError } from "../lib/log-server-error.js";
 import { createViews } from "../analytics/lake-views.js";
 import { LATEST_PROJECTION_KEY, S3_TIMEOUTS } from "./contract.js";
 import { buildProjection } from "./projection.js";
@@ -86,6 +92,26 @@ export async function publishProjection({
   return { prefix, snapshotId };
 }
 
+/** @param {Sender} s3 @param {string} bucket */
+async function loggedActivityReady(s3, bucket) {
+  try {
+    const state = await s3.send(
+      new GetObjectCommand({ Bucket: bucket, Key: STATE_KEY }),
+    );
+    // Format 6 introduced these records. A newer format backfill does not erase them.
+    return (
+      JSON.parse(await state.Body.transformToString("utf8")).formatVersion >= 6
+    );
+  } catch (error) {
+    if (!(error instanceof Error && error.name === "NoSuchKey"))
+      logServerError(
+        "analytics-projection converter state",
+        /** @type {Error} */ (error),
+      );
+    return false;
+  }
+}
+
 /**
  * Tests pass `prepare` to read a local lake.
  * @param {{ s3?: Sender, bucket?: string, endpoint?: string, now?: () => Date, prepare?: (conn: any) => Promise<any> }} [opts]
@@ -117,6 +143,11 @@ export async function buildLatestProjection({
       max_temp_directory_size: DUCKDB_SPILL_LIMIT,
     });
     conn = await instance.connect();
+    // In Lambda, historical zeroes would be misleading before the initial backfill.
+    const activityReady =
+      prepare || !process.env.AWS_LAMBDA_FUNCTION_NAME
+        ? true
+        : await loggedActivityReady(s3, bucket);
     await (prepare
       ? prepare(conn)
       : createViews(conn, bucket, { s3, endpoint }));
@@ -124,6 +155,7 @@ export async function buildLatestProjection({
     const { manifest, written } = await buildProjection(conn, dir, {
       evaluatedAt,
       snapshotId: snapshotIdFor(evaluatedAt),
+      activityReady,
     });
     // DuckDB keeps its memory until closed, and the upload needs room too.
     conn.closeSync();
