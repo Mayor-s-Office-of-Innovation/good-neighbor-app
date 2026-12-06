@@ -22,10 +22,11 @@ export function discardChangesDialog() {
  * Open the discard-changes dialog inside `page`. True when the user picks Discard;
  * false when they keep editing, or when the page drew no dialog to ask with.
  * @param {ParentNode} page
+ * @param {string} [selector]
  * @returns {Promise<boolean>}
  */
-export function confirmDiscardChanges(page) {
-  const dialog = page.querySelector("#site-unsaved-dialog");
+export function confirmDiscardChanges(page, selector = "#site-unsaved-dialog") {
+  const dialog = page.querySelector(selector);
   if (!(dialog instanceof HTMLDialogElement)) return Promise.resolve(false);
   const asked = openPrompts.get(dialog);
   if (asked) return asked;

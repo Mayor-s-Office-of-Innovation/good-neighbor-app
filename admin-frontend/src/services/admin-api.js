@@ -121,6 +121,23 @@ export const adminApi = {
     }),
   getPolicyDraft: () =>
     adminFetch("/admin/v1/policy/draft", { cache: "no-store" }),
+  deletePolicyDraft: (revision) =>
+    adminFetch("/admin/v1/policy/draft", {
+      method: "DELETE",
+      body: JSON.stringify({ revision }),
+    }),
+  startPolicyDraft: () =>
+    adminFetch("/admin/v1/policy/draft/start", { method: "POST" }),
+  reviewPolicyTranslations: (revision) =>
+    adminFetch("/admin/v1/policy/draft/review-translations", {
+      method: "POST",
+      body: JSON.stringify({ revision }),
+    }),
+  validateSavedPolicy: (revision) =>
+    adminFetch("/admin/v1/policy/validate", {
+      method: "POST",
+      body: JSON.stringify({ revision }),
+    }),
   savePolicyDraft: (document, revision) =>
     adminFetch("/admin/v1/policy/draft", {
       method: "PUT",

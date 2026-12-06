@@ -1,9 +1,10 @@
+import { rulebookKey } from "../../frontend/src/i18n/rulebook.js";
 import { loadCatalog } from "../../frontend/src/i18n/i18n.js";
 import { TRANSLATE_LIMITS } from "../../backend/src/analysis/contract.js";
 
 export const POLICY_LOCALES = ["es", "fil", "vi", "zh-Hant"];
 
-function translationFields(document) {
+export function translationFields(document) {
   const questionIds = new Set(document.rules.map((rule) => rule.questionId));
   return [
     ...document.categories.map(({ id, name }) => [
@@ -35,7 +36,64 @@ export async function loadPolicyCatalogs() {
   return { english, translated };
 }
 
-export function prefillPolicyTranslations(document, { english, translated }) {
+function bundledTranslation(source, scope, catalog) {
+  const key = rulebookKey(source, `rulebook.${scope}`);
+  return catalog[key] || source;
+}
+
+export function changedTranslationFields(document, live, { translated }) {
+  const liveSources = new Map(translationFields(live));
+  return translationFields(document).flatMap(([field, source, scope]) => {
+    const locales =
+      liveSources.get(field) !== source
+        ? POLICY_LOCALES
+        : POLICY_LOCALES.filter((locale, index) => {
+            const current = document.translations[locale]?.[field]?.trim();
+            const previous = live.translations[locale]?.[field]?.trim();
+            if (previous) return current !== previous;
+            return (
+              current &&
+              current !==
+                bundledTranslation(source, scope, translated[index]).trim()
+            );
+          });
+    return locales.length ? [[field, source, scope, locales]] : [];
+  });
+}
+
+// The bundled rubric can use catalog text or English fallbacks at runtime.
+// Freeze those existing values in a release without generating replacement text.
+export function preserveLiveTranslationFallbacks(
+  document,
+  live,
+  { translated },
+) {
+  const liveSources = new Map(translationFields(live));
+  let count = 0;
+  for (const [field, source, scope] of translationFields(document)) {
+    if (liveSources.get(field) !== source) continue;
+    POLICY_LOCALES.forEach((locale, index) => {
+      if (
+        document.translations[locale]?.[field]?.trim() ||
+        live.translations[locale]?.[field]?.trim()
+      )
+        return;
+      (document.translations[locale] ??= {})[field] = bundledTranslation(
+        source,
+        scope,
+        translated[index],
+      );
+      count++;
+    });
+  }
+  return count;
+}
+
+export function prefillPolicyTranslations(
+  document,
+  { english, translated },
+  fields = translationFields(document),
+) {
   const byScope = new Map();
   for (const [key, source] of Object.entries(english)) {
     const [namespace, scope] = key.split(".");
@@ -45,10 +103,14 @@ export function prefillPolicyTranslations(document, { english, translated }) {
     byScope.set(scope, index);
   }
   let count = 0;
-  for (const [field, source, scope] of translationFields(document)) {
+  for (const [field, source, scope, locales = POLICY_LOCALES] of fields) {
     const keys = byScope.get(scope)?.get(source) ?? [];
     POLICY_LOCALES.forEach((locale, index) => {
-      if (document.translations[locale]?.[field]?.trim()) return;
+      if (
+        !locales.includes(locale) ||
+        document.translations[locale]?.[field]?.trim()
+      )
+        return;
       const candidates = new Set(
         keys
           .map((key) => translated[index][key]?.trim())
@@ -67,14 +129,18 @@ export async function suggestMissingTranslations(
   request,
   isCurrent,
   pending = [],
+  fields = translationFields(document),
 ) {
-  const fields = translationFields(document);
   const results = await Promise.all(
     POLICY_LOCALES.map(async (locale) => {
       const missing = new Map();
       let incomplete = false;
-      for (const [field, source] of fields) {
-        if (document.translations[locale]?.[field]?.trim()) continue;
+      for (const [field, source, , locales = POLICY_LOCALES] of fields) {
+        if (
+          !locales.includes(locale) ||
+          document.translations[locale]?.[field]?.trim()
+        )
+          continue;
         if ([...source].length > TRANSLATE_LIMITS.maxDescriptionLength) {
           incomplete = true;
           continue;

@@ -1,3 +1,4 @@
+import { confirmDiscardChanges } from "./pages/shared.templates.js";
 import { adminApi } from "./services/admin-api.js";
 import { escapeHtml as e } from "./dom.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
@@ -16,15 +17,28 @@ import {
   POLICY_LOCALES,
   applyPolicySuggestions,
   loadPolicyCatalogs,
-  policyTranslationSource,
   prefillPolicyTranslations,
   suggestMissingTranslations,
+  changedTranslationFields,
+  preserveLiveTranslationFallbacks,
 } from "./policy-translations.js";
 import "./policy-editor.css";
 
+function stablePolicyJson(value) {
+  return JSON.stringify(value, (_, entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(
+          Object.keys(entry)
+            .sort()
+            .map((key) => [key, entry[key]]),
+        )
+      : entry,
+  );
+}
+
 const text = (key, params = {}) => e(t(`admin.policy.${key}`, params));
 const button = (id, key, disabled = false) =>
-  `<button type="button" class="${id === "policy-save" ? "btn-primary" : "btn-secondary"}" id="${id}" ${disabled ? "disabled" : ""}>${text(key)}</button>`;
+  `<button type="button" class="${["policy-done", "policy-release", "policy-start-draft", "policy-review-complete", "policy-get-ready"].includes(id) ? "btn-primary" : "btn-secondary"}" id="${id}" ${disabled ? "disabled" : ""}>${text(key)}</button>`;
 const input = (path, key, value, type = "text") =>
   `<wa-input label="${text(key)}" data-path="${e(path)}" ${type === "number" ? 'type="number" step="any"' : `type="${type}"`} value="${e(value === null ? "" : String(value))}"></wa-input>`;
 const area = (path, key, value) =>
@@ -47,16 +61,29 @@ class PolicyEditor extends HTMLElement {
   preview = null;
   releases = [];
   releaseCursor = null;
+  inspectedRelease = null;
   dirty = false;
   busy = false;
   error = "";
   message = "";
   reason = "";
   search = "";
-  includeTranslations = false;
+  mode = "live";
+  stage = "edit";
+  saveTimer = null;
+  savingDraft = null;
+  saveFeedbackUntil = 0;
+  saveFeedbackTimer = null;
+  editGeneration = 0;
+  autosaveError = "";
+  draftPromptOpen = false;
+  sharedDraft = null;
+  live = null;
+  savedChanges = false;
+  reviewedRevision = null;
+  validatedRevision = null;
   suggestions = [];
   translationJob = null;
-  requestedTranslationSource = null;
   translationMessage = "";
   scenario = { severity: 1, reportedAt: new Date().toISOString(), answers: {} };
   constructor() {
@@ -64,6 +91,17 @@ class PolicyEditor extends HTMLElement {
     this.addEventListener("change", (event) => this.change(event));
     this.addEventListener("input", (event) => this.change(event, false));
     this.addEventListener("click", (event) => this.click(event));
+    this.addEventListener("keydown", (event) => {
+      if (!(event.target instanceof HTMLElement)) return;
+      if (!event.target.matches(".policy-edit-tabs [role=tab]")) return;
+      const { key } = event;
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+      event.preventDefault();
+      const compare = key === "End" || (key !== "Home" && !this.comparing);
+      this.querySelector(
+        compare ? "#policy-compare" : "#policy-make-edits",
+      )?.click();
+    });
   }
 
   /** @param {{ name: string }} route */
@@ -90,11 +128,16 @@ class PolicyEditor extends HTMLElement {
   }
 
   async confirmLeave() {
-    if (this.busy && this.navigation.editing) return false;
-    if (this.hasUnsavedChanges() && !window.confirm(t("admin.policy.discard")))
-      return false;
-    this.dirty = false;
-    return true;
+    if (this.busy || this.draftPromptOpen) return false;
+    try {
+      await this.flushDraft();
+    } catch {
+      if (!window.confirm(t("admin.policy.discard"))) return false;
+      this.dirty = false;
+    }
+    return (
+      !this.suggestions.length || window.confirm(t("admin.policy.discard"))
+    );
   }
 
   connectedCallback() {
@@ -102,7 +145,15 @@ class PolicyEditor extends HTMLElement {
     else void this.load();
   }
 
-  async load() {
+  disconnectedCallback() {
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.saveFeedbackTimer);
+  }
+
+  async load(mode = this.mode) {
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.saveFeedbackTimer);
+    this.saveFeedbackUntil = 0;
     await this.run(async () => {
       const [response, history, catalogs] = await Promise.all([
         adminApi.getPolicyDraft(),
@@ -111,11 +162,25 @@ class PolicyEditor extends HTMLElement {
       ]);
       if (!this.isConnected) return;
       this.navigation = new PolicyEditStack();
-      this.document = response.draft.document;
+      this.stage = "edit";
+      this.reason = "";
+      this.autosaveError = "";
+      this.live = response.live;
+      this.draftVersionNumber = response.draftVersionNumber;
+      this.sharedDraft = response.draft.revision ? response.draft : null;
+      this.mode = mode;
+      this.inspectedRelease = null;
+      this.document = structuredClone(
+        this.mode === "draft" && this.sharedDraft
+          ? this.sharedDraft.document
+          : this.live.document,
+      );
       this.policyCatalogs = catalogs;
       this.resetTranslationReview();
-      const prefilled = prefillPolicyTranslations(this.document, catalogs);
-      this.revision = response.draft.revision;
+      this.revision = this.sharedDraft?.revision ?? 0;
+      this.savedChanges = response.draftDiffersFromLive;
+      this.reviewedRevision = this.sharedDraft?.reviewedRevision;
+      this.validatedRevision = this.sharedDraft?.validatedRevision;
       this.referenceRules = structuredClone(this.document.rules);
       this.activeVersion = response.activeVersion;
       this.activePolicy = response.active;
@@ -123,11 +188,12 @@ class PolicyEditor extends HTMLElement {
       this.releases = history.releases;
       this.releaseCursor = history.nextCursor ?? null;
       this.categoryId = this.document.categories[0]?.id ?? "";
-      this.dirty = this.revision > 0 && prefilled > 0;
+      this.dirty = false;
       this.report = null;
+      this.comparing = false;
     });
   }
-  async run(fn) {
+  async run(fn, focusTarget = "#policy-view-title") {
     if (this.busy) return;
     this.busy = true;
     this.error = "";
@@ -140,22 +206,36 @@ class PolicyEditor extends HTMLElement {
       this.error =
         error.message === "policy_base_changed"
           ? t("admin.policy.baseChanged")
-          : error.message === "policy_publication_failed"
-            ? t("admin.policy.publicationFailed")
-            : error.status === 409
-              ? t("admin.policy.conflict")
-              : t("admin.policy.requestFailed");
+          : error.message === "policy_translations_incomplete"
+            ? t("admin.policy.reviewTranslationsRequired")
+            : error.message === "policy_validation_required"
+              ? t("admin.policy.validateForPublishing")
+              : error.message === "policy_publication_failed"
+                ? t("admin.policy.publicationFailed")
+                : error.status === 409
+                  ? t("admin.policy.conflict")
+                  : t("admin.policy.requestFailed");
     } finally {
       this.busy = false;
       if (this.isConnected) {
         this.render();
-        this.focusControl("#policy-view-title");
+        this.focusControl(
+          this.querySelector(focusTarget)
+            ? focusTarget
+            : this.mode === "draft" && !this.sharedDraft && this.document
+              ? "#policy-start-draft"
+              : "#policy-view-title",
+        );
       }
     }
   }
   changed() {
     this.dirty = true;
+    this.editGeneration++;
+    this.autosaveError = "";
+    this.scheduleAutosave();
     this.report = null;
+    this.comparing = false;
     this.preview = null;
     this.message = "";
     const rule = this.document?.rules.find((r) => r.id === this.ruleId);
@@ -165,18 +245,286 @@ class PolicyEditor extends HTMLElement {
       });
     this.querySelector("#policy-validation")?.remove();
     this.querySelector("#policy-scenario-result")?.remove();
-    const status = this.querySelector("#policy-save-state");
-    if (status) status.textContent = t("admin.policy.unsaved");
-    const release = this.querySelector("#policy-release");
-    if (release) release.disabled = true;
+    this.updateDraftControls();
     this.updateInlineSuggestions();
   }
+  scheduleAutosave() {
+    clearTimeout(this.saveTimer);
+    if (
+      !this.dirty ||
+      this.mode !== "draft" ||
+      !this.isConnected ||
+      this.draftPromptOpen
+    )
+      return;
+    const { kind, categoryId, ruleId } = this.navigation.current;
+    const snapshot = this.navigation.snapshot;
+    if (
+      snapshot &&
+      kind === "category" &&
+      !snapshot.categories.some((c) => c.id === categoryId) &&
+      !this.document.categories.find((c) => c.id === categoryId)?.name.trim()
+    )
+      return;
+    if (
+      snapshot &&
+      kind === "rule" &&
+      !snapshot.rules.some((r) => r.id === ruleId) &&
+      !this.document.rules.find((r) => r.id === ruleId)?.label.trim()
+    )
+      return;
+    this.saveTimer = setTimeout(() => {
+      if (!this.busy && !this.draftPromptOpen)
+        void this.flushDraft(true).catch(() => {});
+      else this.scheduleAutosave();
+    }, 800);
+  }
+
+  async flushDraft(debounced = false) {
+    clearTimeout(this.saveTimer);
+    while (this.savingDraft || this.dirty) {
+      if (this.savingDraft) {
+        await this.savingDraft;
+        continue;
+      }
+      const generation = this.editGeneration;
+      const document = structuredClone(this.document);
+      const revision = this.revision;
+      this.autosaveError = "";
+      clearTimeout(this.saveFeedbackTimer);
+      this.saveFeedbackUntil = Date.now() + 250;
+      const save = (async () => {
+        try {
+          const { draft } = await adminApi.savePolicyDraft(document, revision);
+          this.sharedDraft = draft;
+          this.revision = draft.revision;
+          this.savedChanges =
+            stablePolicyJson(draft.document) !==
+            stablePolicyJson(this.live.document);
+          this.reviewedRevision = draft.reviewedRevision;
+          this.validatedRevision = null;
+          if (this.navigation.editing) {
+            this.navigation.snapshot = structuredClone(draft.document);
+            this.navigation.priorDirty = false;
+          }
+          if (generation === this.editGeneration) {
+            this.document = draft.document;
+            this.dirty = false;
+          }
+        } catch (error) {
+          this.autosaveError = t(
+            error.status === 409
+              ? "admin.policy.conflict"
+              : "admin.policy.autosaveFailed",
+          );
+          throw error;
+        } finally {
+          this.savingDraft = null;
+          this.updateDraftControls();
+          const remaining = this.saveFeedbackUntil - Date.now();
+          if (remaining > 0 && !this.autosaveError)
+            this.saveFeedbackTimer = setTimeout(
+              () => this.updateDraftControls(),
+              remaining,
+            );
+        }
+      })();
+      this.savingDraft = save;
+      this.updateDraftControls();
+      await save;
+      // Background requests leave newer input to its own debounce.
+      if (generation !== this.editGeneration && debounced) {
+        this.scheduleAutosave();
+        return;
+      }
+    }
+  }
+
+  updateDraftControls() {
+    const status = this.querySelector("#policy-save-state");
+    if (
+      status &&
+      (status.dataset.state !== this.saveIndicatorState() ||
+        status.textContent.trim() !== this.draftStatus())
+    ) {
+      status.dataset.state = this.saveIndicatorState();
+      status.innerHTML = this.saveIndicatorContent();
+      if (status.dataset.state === "saved") status.title = this.savedTooltip();
+      else status.removeAttribute("title");
+    }
+    const error = this.querySelector("#policy-autosave-error");
+    if (error) {
+      error.textContent = this.autosaveError;
+      error.hidden = !this.autosaveError || Boolean(this.error);
+    }
+    const publish = this.querySelector("#policy-release");
+    if (publish) publish.disabled = !this.canPublish();
+    const prepare = this.querySelector("#policy-get-ready");
+    if (prepare) prepare.disabled = !this.canEnterStage("publish");
+    this.querySelectorAll("[data-policy-stage]").forEach((control) => {
+      control.disabled = !this.canEnterStage(control.dataset.policyStage);
+    });
+  }
+
+  saveIndicatorState() {
+    if (this.autosaveError) return "error";
+    if (this.savingDraft || Date.now() < this.saveFeedbackUntil)
+      return "saving";
+    return this.dirty ? "pending" : "saved";
+  }
+
+  saveIndicatorContent() {
+    const state = this.saveIndicatorState();
+    const glyph =
+      state === "saving"
+        ? '<wa-spinner aria-hidden="true"></wa-spinner>'
+        : `<wa-icon name="${state === "error" ? "triangle-exclamation" : state === "pending" ? "pen-to-square" : "check"}" aria-hidden="true"></wa-icon>`;
+    return `${glyph}<span class="policy-sr-only">${e(this.draftStatus())}</span>`;
+  }
+
+  savedTooltip() {
+    const saved = t("admin.policy.latestChangesSavedCloud");
+    const user = this.sharedDraft?.updatedBy;
+    return user
+      ? `${saved} · ${t("admin.policy.lastSavedBy", { user })}`
+      : saved;
+  }
+
+  draftHeader() {
+    return `<div class="policy-draft-heading">
+        <div class="policy-rubric-identity">
+          <h1 id="policy-view-title" tabindex="-1">${text("sharedDraft")}</h1>
+          <span id="policy-save-state" class="policy-save-indicator" data-state="${this.saveIndicatorState()}" ${this.saveIndicatorState() === "saved" ? `title="${e(this.savedTooltip())}"` : ""} role="status">${this.saveIndicatorContent()}</span>
+          <span class="policy-rubric-version">${text("pendingVersion", { version: `v${this.draftVersionNumber}` })}</span>
+        </div>
+        <div class="policy-draft-actions">
+          <button id="policy-reload" class="btn-icon" type="button" aria-label="${text("reload")}" title="${text("reload")}" ${this.busy ? "disabled" : ""}>
+            <wa-icon name="rotate" aria-hidden="true"></wa-icon></button>
+          <button id="policy-delete-draft" class="btn-icon policy-delete-icon" type="button" aria-label="${text("deleteDraft")}" title="${text("deleteDraft")}" ${this.busy ? "disabled" : ""}>
+            <wa-icon name="trash" aria-hidden="true"></wa-icon></button>
+        </div>
+      </div>
+      <p id="policy-autosave-error" class="error" role="alert" ${this.autosaveError && !this.error ? "" : "hidden"}>${e(this.autosaveError)}</p>`;
+  }
+
+  draftStatus() {
+    return (
+      this.autosaveError ||
+      t(
+        `admin.policy.${this.saveIndicatorState() === "saving" ? "savingDraft" : this.dirty ? "unsaved" : this.savedChanges ? "sharedChangesSaved" : "matchesLive"}`,
+      )
+    );
+  }
+
+  canEnterStage(stage) {
+    if (this.busy) return false;
+    if (stage === "edit") return true;
+    if (this.document?.baseVersion !== this.activeVersion) return false;
+    if (stage === "translations")
+      return (
+        Boolean(this.sharedDraft) &&
+        (this.dirty
+          ? stablePolicyJson(this.document) !==
+            stablePolicyJson(this.live.document)
+          : this.savedChanges)
+      );
+    if (stage === "validate") return this.canValidate();
+    return this.canValidate() && this.validatedRevision === this.revision;
+  }
+
+  async goToStage(stage) {
+    if (!this.canEnterStage(stage) || stage === this.stage) return;
+    if (stage === "publish" || stage === "edit") {
+      this.stage = stage;
+      this.render();
+      await this.focusControl("#policy-stage-title");
+      return;
+    }
+    if (stage === "validate") {
+      await this.validateStage();
+      return;
+    }
+    await this.run(async () => {
+      await this.flushDraft();
+      if (!this.savedChanges) return;
+      this.navigation = new PolicyEditStack();
+      this.stage = "translations";
+      if (
+        prefillPolicyTranslations(
+          this.document,
+          this.policyCatalogs,
+          this.translationChanges(),
+        )
+      )
+        this.changed();
+      const fields = this.translationChanges();
+      if (
+        POLICY_LOCALES.some((locale) =>
+          this.missingTranslations(locale, fields),
+        )
+      )
+        await this.generateTranslations();
+      else
+        this.translationMessage = t("admin.policy.translationSuggestionsNone");
+    }, "#policy-review-title");
+  }
+
+  async validateStage(confirmTranslations = false) {
+    await this.run(async () => {
+      if (confirmTranslations) {
+        const reviewFields = new Map(
+          this.translationChanges().map(([field, , , locales]) => [
+            field,
+            locales,
+          ]),
+        );
+        const suggestions = this.suggestions.map((suggestion) => ({
+          ...suggestion,
+          fields: suggestion.fields.filter((field) =>
+            reviewFields.get(field)?.includes(suggestion.locale),
+          ),
+        }));
+        const inherited = preserveLiveTranslationFallbacks(
+          this.document,
+          this.live.document,
+          this.policyCatalogs,
+        );
+        if (applyPolicySuggestions(this.document, suggestions) || inherited)
+          this.changed();
+        this.suggestions = [];
+        await this.flushDraft();
+        const review = await adminApi.reviewPolicyTranslations(this.revision);
+        this.reviewedRevision = review.reviewedRevision;
+      }
+      this.stage = "validate";
+      this.navigation = new PolicyEditStack();
+      this.comparing = false;
+      this.render();
+      this.report = await adminApi.validateSavedPolicy(this.revision);
+      this.validatedRevision = this.report.validatedRevision;
+    }, "#policy-validation-title");
+  }
+
+  async confirmDraftAction(action) {
+    this.draftPromptOpen = true;
+    clearTimeout(this.saveTimer);
+    // A write already accepted by the server is part of the saved draft.
+    await this.savingDraft?.catch(() => {});
+    const confirmed = await confirmDiscardChanges(
+      this,
+      `#policy-${action}-dialog`,
+    );
+    this.draftPromptOpen = false;
+    if (!confirmed) this.scheduleAutosave();
+    return confirmed;
+  }
+
   change(event, renderChanges = true) {
     const target = event.target;
-    if (!this.document) return;
+    if (!this.document || this.mode === "live") return;
     if (
       !renderChanges &&
-      (!["WA-INPUT", "WA-TEXTAREA"].includes(target.tagName) ||
+      (!["WA-INPUT", "WA-TEXTAREA", "TEXTAREA"].includes(target.tagName) ||
         !(
           target.dataset.path ||
           target.dataset.translation ||
@@ -255,11 +603,22 @@ class PolicyEditor extends HTMLElement {
         : rule.schedule.days.filter((d) => d !== day);
       this.changed();
     } else if (target.dataset.suggestion) {
-      this.suggestions[Number(target.dataset.suggestion)].value = target.value;
+      const index = Number(target.dataset.suggestion);
+      this.suggestions[index].value = target.value;
+      this.querySelectorAll(`[data-suggestion="${index}"]`).forEach(
+        (control) => {
+          if (control !== target) control.value = target.value;
+        },
+      );
     } else if (target.dataset.translation) {
       const locale = target.dataset.locale;
       (this.document.translations[locale] ??= {})[target.dataset.translation] =
         target.value;
+      this.querySelectorAll(
+        `[data-translation="${CSS.escape(target.dataset.translation)}"][data-locale="${CSS.escape(locale)}"]`,
+      ).forEach((control) => {
+        if (control !== target) control.value = target.value;
+      });
       this.changed();
     } else if (target.id === "policy-agency-preset") {
       const [agency, phone, agencyCode] = JSON.parse(target.value);
@@ -281,15 +640,14 @@ class PolicyEditor extends HTMLElement {
     } else if (target.id === "policy-rule") {
       this.ruleId = target.value;
       this.render();
-    } else if (target.id === "policy-reason") this.reason = target.value;
-    else if (target.id === "policy-search") {
+    } else if (target.id === "policy-reason") {
+      this.reason = target.value;
+      const publish = this.querySelector("#policy-release");
+      if (publish) publish.disabled = !this.canPublish();
+    } else if (target.id === "policy-search") {
       this.search = target.value;
       this.render();
       this.focusControl("#policy-search");
-    } else if (target.id === "policy-translations-check") {
-      this.includeTranslations = target.checked;
-      this.report = null;
-      this.render();
     } else if (target.id === "scenario-severity")
       this.scenario.severity = Number(target.value);
     else if (target.id === "scenario-time")
@@ -316,13 +674,49 @@ class PolicyEditor extends HTMLElement {
       else this.openHelp.delete(description.id);
       return;
     }
-    if (this.busy) return;
+    if (this.busy || this.draftPromptOpen) return;
+    if (target.id === "policy-start-draft") {
+      let opened = false;
+      await this.run(async () => {
+        if (!this.sharedDraft) await adminApi.startPolicyDraft();
+        opened = true;
+      });
+      if (opened) await this.load("draft");
+      return;
+    }
+    if (target.dataset.policyView) {
+      if (this.mode === target.dataset.policyView) return;
+      if (this.mode === "draft" && !(await this.confirmLeave())) return;
+      await this.load(target.dataset.policyView);
+      return;
+    }
+    if (this.mode === "live" && target.dataset.liveCategory) {
+      this.navigation.push({
+        kind: "category",
+        categoryId: target.dataset.liveCategory,
+        ruleId: "",
+      });
+      this.syncView();
+      return;
+    }
     if (target.id === "policy-reload") {
-      if (
-        !this.hasUnsavedChanges() ||
-        window.confirm(t("admin.policy.discard"))
-      )
+      if (!this.sharedDraft || (await this.confirmDraftAction("restore")))
         await this.load();
+      return;
+    }
+    if (target.id === "policy-delete-draft") {
+      if (!(await this.confirmDraftAction("delete"))) return;
+      let deleted = false;
+      await this.run(async () => {
+        await adminApi.deletePolicyDraft(this.revision);
+        deleted = true;
+      });
+      if (deleted) await this.load("live");
+      else this.scheduleAutosave();
+      return;
+    }
+    if (target.dataset.policyStage) {
+      await this.goToStage(target.dataset.policyStage);
       return;
     }
     if (!this.document) return;
@@ -347,32 +741,45 @@ class PolicyEditor extends HTMLElement {
       if (reset) await this.load();
       return;
     }
-    if (target.dataset.activation) {
-      const action = target.dataset.activation;
-      if (
-        !this.activationAvailable ||
-        this.hasUnsavedChanges() ||
-        !window.confirm(
-          t(
-            `admin.policy.${action === "publish" ? "confirmPublish" : "confirmRollback"}`,
-          ),
-        )
-      )
+    if (target.dataset.inspectRelease !== undefined) {
+      const id = target.dataset.inspectRelease;
+      await this.run(async () => {
+        const summary = this.releases.find(
+          (release) => release.releaseId === id,
+        );
+        const { package: snapshot } = await adminApi.getPolicyRelease(
+          id || "bundled",
+        );
+        this.inspectedRelease = { id, summary, snapshot };
+      }, "#policy-release-detail-title");
+      return;
+    }
+    if (target.id === "policy-release-list") {
+      const id = this.inspectedRelease.id;
+      this.inspectedRelease = null;
+      this.render();
+      await this.focusControl(`[data-inspect-release="${CSS.escape(id)}"]`);
+      return;
+    }
+    if (target.dataset.activation === "rollback") {
+      const release = this.inspectedRelease;
+      if (!release || !this.canRestoreRelease(release)) return;
+      if (!(await confirmDiscardChanges(this, "#policy-rollback-dialog"))) {
+        await this.focusControl("#policy-make-live");
         return;
+      }
       let completed = false;
       await this.run(async () => {
         await adminApi.changeActivePolicy(
-          action,
-          target.dataset.release || null,
+          "rollback",
+          release.id || null,
           this.activePolicy.revision,
         );
         completed = true;
       });
       if (completed) {
-        await this.load();
-        this.message = t(
-          `admin.policy.${action === "publish" ? "publishComplete" : "rollbackComplete"}`,
-        );
+        await this.load("releases");
+        this.message = t("admin.policy.rollbackComplete");
         this.render();
         this.focusControl("#policy-view-title");
       }
@@ -391,7 +798,7 @@ class PolicyEditor extends HTMLElement {
       );
       return;
     }
-    if (target.dataset.editCategory) {
+    if (target.dataset.editCategory && this.mode === "draft") {
       this.openEdit("category", target.dataset.editCategory);
       return;
     }
@@ -404,7 +811,7 @@ class PolicyEditor extends HTMLElement {
       this.syncView();
       return;
     }
-    if (target.dataset.editRule) {
+    if (target.dataset.editRule && this.mode === "draft") {
       this.openEdit("rule", this.categoryId, target.dataset.editRule);
       return;
     }
@@ -447,62 +854,63 @@ class PolicyEditor extends HTMLElement {
         this.message = t("admin.policy.removalPending");
         this.render();
         break;
-      case "policy-save":
+      case "policy-done":
         await this.run(async () => {
-          if (prefillPolicyTranslations(this.document, this.policyCatalogs))
-            this.changed();
-          const result = await adminApi.savePolicyDraft(
-            this.document,
-            this.revision,
-          );
-          this.document = result.draft.document;
-          this.revision = result.draft.revision;
-          this.report = null;
-          this.dirty = false;
-          this.message = t("admin.policy.saved");
+          await this.flushDraft();
           if (this.navigation.editing) {
             this.navigation.saved();
             this.syncView(false);
           }
-          if (this.isConnected) void this.generateTranslations();
         });
+        break;
+      case "policy-make-edits":
+        if (!this.comparing) break;
+        this.comparing = false;
+        this.report = null;
+        this.error = "";
+        this.render();
+        await this.focusControl("#policy-make-edits");
+        break;
+      case "policy-compare":
+        if (this.comparing && !this.error) break;
+        this.comparing = true;
+        this.report = null;
+        if (
+          this.document.baseVersion !== this.activeVersion ||
+          (!this.dirty && !this.savedChanges)
+        ) {
+          this.render();
+          await this.focusControl("#policy-compare");
+        } else {
+          await this.run(async () => {
+            this.report = await adminApi.validatePolicy(this.document);
+          }, "#policy-compare");
+        }
         break;
       case "policy-fill-translations":
-        if (this.busy || this.translationJob) break;
-        if (prefillPolicyTranslations(this.document, this.policyCatalogs))
-          this.changed();
-        void this.generateTranslations({ manual: true });
+        await this.run(async () => {
+          if (
+            prefillPolicyTranslations(
+              this.document,
+              this.policyCatalogs,
+              this.translationChanges(),
+            )
+          )
+            this.changed();
+          await this.generateTranslations();
+        }, "#policy-review-title");
         break;
       case "policy-review-suggestions":
-        this.cancelEdit();
-        if (!this.navigation.editing) this.focusControl("#policy-review-title");
+        await this.goToStage("translations");
         break;
-      case "policy-accept-suggestions":
-        if (this.translationJob) break;
-        if (applyPolicySuggestions(this.document, this.suggestions)) {
-          this.changed();
-          this.translationMessage = t(
-            "admin.policy.translationSuggestionsAccepted",
-          );
-        } else this.translationMessage = "";
-        this.suggestions = [];
-        this.render();
-        this.focusControl("#policy-fill-translations");
-        break;
-      case "policy-discard-suggestions":
-        if (this.translationJob) break;
-        this.suggestions = [];
-        this.translationMessage = "";
-        this.render();
-        this.focusControl("#policy-fill-translations");
+      case "policy-review-complete":
+        if (!this.translationJob) await this.validateStage(true);
         break;
       case "policy-validate":
-        await this.run(async () => {
-          this.report = await adminApi.validatePolicy(
-            this.document,
-            this.includeTranslations,
-          );
-        });
+        if (this.canValidate()) await this.validateStage();
+        break;
+      case "policy-get-ready":
+        await this.goToStage("publish");
         break;
       case "policy-preview":
         await this.run(async () => {
@@ -526,87 +934,58 @@ class PolicyEditor extends HTMLElement {
         });
         this.focusControl(
           firstAddedId
-            ? `[data-download="${CSS.escape(firstAddedId)}"]`
+            ? `[data-inspect-release="${CSS.escape(firstAddedId)}"]`
             : "#policy-load-older-releases",
         );
         break;
       }
-      case "policy-release":
+      case "policy-release": {
+        if (
+          !this.canPublish() ||
+          !window.confirm(t("admin.policy.confirmPublish"))
+        )
+          break;
+        let published = false;
         await this.run(async () => {
-          const result = await adminApi.createPolicyRelease(
+          const { release } = await adminApi.createPolicyRelease(
             this.revision,
             this.reason,
           );
-          this.revision = result.revision;
-          this.releases.unshift(result.release);
-          this.message = t("admin.policy.prepared");
+          await adminApi.changeActivePolicy(
+            "publish",
+            release.releaseId,
+            this.activePolicy.revision,
+          );
+          published = true;
         });
-        break;
-      case "policy-export":
-        download("policy-draft.json", JSON.stringify(this.document, null, 2));
-        break;
-      case "policy-import": {
-        const json = this.querySelector("#policy-json-file").files[0];
-        const categories = this.querySelector("#policy-categories-file")
-            .files[0],
-          rules = this.querySelector("#policy-rules-file").files[0];
-        if (
-          this.hasUnsavedChanges() &&
-          !window.confirm(t("admin.policy.discard"))
-        )
-          break;
-        await this.run(async () => {
-          let document;
-          if ([json, categories, rules].some((file) => file?.size > 280000))
-            throw new Error("file_too_large");
-          if (json) {
-            const imported = JSON.parse(await json.text());
-            document = imported.document ?? imported;
-          } else {
-            if (!categories || !rules) throw new Error("missing_files");
-            document = (
-              await adminApi.importPolicy(
-                await categories.text(),
-                await rules.text(),
-              )
-            ).document;
-          }
-          // Server schema validation before replacing local work; this endpoint never persists.
-          const report = await adminApi.validatePolicy(document);
-          this.document = document;
-          this.resetTranslationReview();
-          prefillPolicyTranslations(document, this.policyCatalogs);
-          this.categoryId = document.categories[0]?.id ?? "";
-          this.ruleId = "";
-          this.changed();
-          this.report = report;
-        });
+        if (published) {
+          await this.load("live");
+          this.message = t("admin.policy.publishComplete");
+          this.render();
+          this.focusControl("#policy-view-title");
+        }
         break;
       }
     }
   }
   resetTranslationReview() {
     this.translationJob = null;
-    this.requestedTranslationSource = null;
     this.translationMessage = "";
     this.suggestions = [];
   }
 
-  async generateTranslations({ manual = false } = {}) {
-    const source = policyTranslationSource(this.document);
-    // Saving reviewed translations does not immediately regenerate skipped values.
-    if (!manual && source === this.requestedTranslationSource) return;
-    this.requestedTranslationSource = source;
+  async generateTranslations() {
     const job = (this.translationJob = {});
     const current = () => this.translationJob === job && this.isConnected;
     this.translationMessage = t("admin.policy.translationGenerating");
-    if (!this.busy) this.render();
+    this.render();
     try {
       const { suggestions, incomplete } = await suggestMissingTranslations(
         structuredClone(this.document),
         adminApi.suggestPolicyTranslations,
         current,
         this.suggestions,
+        this.translationChanges(),
       );
       if (!current()) return;
       this.suggestions = suggestions;
@@ -614,9 +993,7 @@ class PolicyEditor extends HTMLElement {
         ? t("admin.policy.translationSuggestionsPartial")
         : suggestions.length
           ? t("admin.policy.translationSuggestionsReady")
-          : manual
-            ? t("admin.policy.translationSuggestionsNone")
-            : "";
+          : t("admin.policy.translationSuggestionsNone");
     } finally {
       if (current()) {
         this.translationJob = null;
@@ -643,7 +1020,6 @@ class PolicyEditor extends HTMLElement {
     const ids = {
       "policy-search": "search",
       "policy-reason": "reason",
-      "policy-translations-check": "checkTranslations",
       "policy-routing-preset": "routingPreset",
       "policy-agency-preset": "agencyPreset",
       "scenario-severity": "severity",
@@ -743,15 +1119,21 @@ class PolicyEditor extends HTMLElement {
     }
     this.syncView();
   }
-  cancelEdit() {
+  async cancelEdit() {
+    clearTimeout(this.saveTimer);
+    await this.savingDraft?.catch(() => {});
     if (
       this.navigation.changed(this.document) &&
       !window.confirm(t("admin.policy.discard"))
-    )
+    ) {
+      this.scheduleAutosave();
       return;
+    }
     const previous = this.navigation.cancel();
     this.document = previous.document;
     this.dirty = previous.dirty;
+    if (!this.dirty) this.autosaveError = "";
+    this.scheduleAutosave();
     this.report = null;
     this.error = "";
     this.syncView();
@@ -760,109 +1142,390 @@ class PolicyEditor extends HTMLElement {
     const d = this.document,
       view = this.navigation.current;
     const editing = this.navigation.editing;
+    const hasDraft = this.mode === "draft" && Boolean(this.sharedDraft);
+    const emptyDraft = d && this.mode === "draft" && !hasDraft;
+    const editTabs =
+      this.mode === "draft" &&
+      this.stage === "edit" &&
+      view.kind === "categories";
     const category = d?.categories.find((c) => c.id === view.categoryId);
     const rule = d?.rules.find((r) => r.id === view.ruleId);
     const title =
-      view.kind === "categories"
-        ? t("admin.policy.title")
-        : view.kind === "rules"
-          ? t("admin.policy.rulesFor", {
-              category: category?.name || t("admin.policy.untitled"),
-            })
-          : view.kind === "category"
-            ? t("admin.policy.editCategory")
-            : t("admin.policy.editRule");
+      this.mode === "releases"
+        ? t("admin.policy.releaseHistory")
+        : view.kind === "categories"
+          ? t(
+              this.mode === "live"
+                ? "admin.policy.liveRubric"
+                : "admin.policy.sharedDraft",
+            )
+          : view.kind === "rules"
+            ? t("admin.policy.rulesFor", {
+                category: category?.name || t("admin.policy.untitled"),
+              })
+            : view.kind === "category"
+              ? this.mode === "live"
+                ? (category?.name ?? t("admin.policy.liveRubric"))
+                : t("admin.policy.editCategory")
+              : t("admin.policy.editRule");
+    const showLiveVersion =
+      this.mode === "live" && view.kind === "categories" && this.live;
+    const heading = `<h1 id="policy-view-title" tabindex="-1">${e(title)}</h1>`;
     this.innerHTML = `<section class="policy-page" aria-busy="${this.busy}">
+      ${d ? this.rubricNavigation() : ""}
       ${view.kind === "categories" ? "" : `<nav class="policy-breadcrumb" aria-label="${text("navigation")}">${button("policy-back", editing ? "backToTable" : "backToCategories", this.busy)}<span>${text("title")}${category ? ` / ${e(category.name || t("admin.policy.untitled"))}` : ""}${rule ? ` / ${e(rule.label || rule.id)}` : ""}</span></nav>`}
-      <h1 id="policy-view-title" tabindex="-1">${e(title)}</h1>
+      ${hasDraft ? this.draftHeader() : emptyDraft ? "" : showLiveVersion ? `<div class="policy-rubric-identity">${heading}<span class="policy-rubric-version">v${e(this.live.versionNumber)}</span></div>` : heading}
+      ${this.mode === "draft" && view.kind !== "categories" ? `<h2>${e(title)}</h2>` : ""}
+      ${hasDraft ? this.progressView() : ""}
       ${this.error ? `<p role="alert" class="error">${e(this.error)}</p>` : ""}
       <p role="status" id="policy-message">${e(this.message)}</p>
       ${
-        d
-          ? `
-        ${editing ? `<p>${text("editHelp")}</p><div class="policy-toolbar">${button("policy-save", "saveEdit", this.busy)}${button("policy-cancel", "cancel", this.busy)}<span id="policy-save-state" role="status">${text(this.dirty ? "unsaved" : this.revision === 0 ? "starter" : "savedState")}</span></div>` : view.kind === "categories" ? `<div class="policy-toolbar">${button("policy-save", "save", this.busy)}${button("policy-reload", "reload", this.busy)}${button("policy-validate", "validate", this.busy)}${button("policy-export", "export", this.busy)}<span id="policy-save-state" role="status">${text(this.dirty ? "unsaved" : this.revision === 0 ? "starter" : "savedState")}</span></div><p>${text("version", { version: this.activeVersion, revision: this.revision })}</p>` : ""}
-        ${editing ? `<fieldset ${this.busy ? "disabled" : ""}><legend>${text("edit")}</legend>${view.kind === "category" ? this.categoryView() : this.rulesView()}</fieldset>` : view.kind === "categories" ? this.categoriesTable() : this.rulesTable()}
-        ${view.kind === "rules" ? this.scenarioView() : ""}
-        ${this.reportView()}
-        ${editing ? "" : this.translationReviewView()}
-        ${view.kind === "categories" ? this.releaseView() : ""}
+        d && this.mode === "releases"
+          ? this.historyView()
+          : emptyDraft
+            ? button("policy-start-draft", "startDraft", this.busy)
+            : d
+              ? `
+        ${view.kind === "categories" || this.mode === "draft" ? this.workflowView() : ""}
+        ${
+          this.mode === "draft" && this.stage !== "edit"
+            ? this.stageView()
+            : editTabs
+              ? this.editTabsView()
+              : `
+          ${editing ? `<p>${text("editHelp")}</p><div class="policy-toolbar">${button("policy-done", "doneEditing", this.busy)}${button("policy-cancel", "cancel", this.busy)}</div>` : ""}
+        ${this.mode === "live" && view.kind === "category" ? this.liveCategoryView(category) : editing ? `<fieldset ${this.busy ? "disabled" : ""}><legend>${text("edit")}</legend>${view.kind === "category" ? this.categoryView() : this.rulesView()}</fieldset>` : view.kind === "categories" ? this.categoriesTable() : this.rulesTable()}
+          ${view.kind === "rules" && this.mode === "draft" ? this.scenarioView() : ""}
+          ${view.kind === "categories" ? "" : this.reportView()}
+        `
+        }
+        ${this.mode === "draft" ? this.draftDialogs() : ""}
       `
-          : `<p role="status">${text(this.busy ? "loading" : "requestFailed")}</p>${button("policy-reload", "reload", this.busy)}`
+              : `<p role="status">${text(this.busy ? "loading" : "requestFailed")}</p>${button("policy-reload", "reload", this.busy)}`
       }
     </section>`;
     this.enhanceFieldHelp();
   }
+  editTabsView() {
+    const activeTab = this.comparing ? "policy-compare" : "policy-make-edits";
+    return `<div class="policy-edit-tabs" role="tablist" aria-label="${text("edit")}">
+      ${[
+        ["policy-make-edits", "makeEdits"],
+        ["policy-compare", "compareLive"],
+      ]
+        .map(
+          ([id, label]) =>
+            `<button type="button" class="btn-secondary" id="${id}" role="tab" aria-selected="${id === activeTab}" tabindex="${id === activeTab ? 0 : -1}" aria-controls="${id}-panel">${text(label)}</button>`,
+        )
+        .join("")}
+      </div>
+      <section id="policy-make-edits-panel" role="tabpanel" aria-labelledby="policy-make-edits" ${this.comparing ? "hidden" : ""}>
+        ${this.comparing ? "" : this.categoriesTable()}
+      </section>
+      <section id="policy-compare-panel" role="tabpanel" aria-labelledby="policy-compare" tabindex="0" ${this.comparing ? "" : "hidden"}>
+        ${this.comparing ? this.comparisonView() : ""}
+      </section>`;
+  }
+
+  comparisonView() {
+    if (this.document.baseVersion !== this.activeVersion)
+      return `<p>${text("comparisonUnavailable")}</p>`;
+    if (this.busy) return `<p role="status">${text("loading")}</p>`;
+    if (this.error) return "";
+    if (this.report?.diff) return this.reviewView();
+    return `<p>${text("matchesLive")}</p>`;
+  }
+
   categoriesTable() {
-    return `<wa-input id="policy-search" label="${text("search")}" value="${e(this.search)}"></wa-input><div class="policy-table-wrap"><table id="policy-categories-table"><caption class="policy-sr-only">${text("title")}</caption><thead><tr><th scope="col">${text("category")}</th><th scope="col"><span class="policy-sr-only">${text("edit")}</span></th><th scope="col">${text("rules")}</th></tr></thead><tbody>${this.document.categories
+    return `<wa-input id="policy-search" label="${text("search")}" value="${e(this.search)}"></wa-input><div class="policy-table-wrap"><table id="policy-categories-table"><caption class="policy-sr-only">${text("title")}</caption><thead><tr><th scope="col">${text("category")}</th><th scope="col"><span class="policy-sr-only">${text(this.mode === "live" ? "viewCategory" : "edit")}</span></th><th scope="col">${text("rules")}</th></tr></thead><tbody>${this.document.categories
       .filter((c) => c.name.toLowerCase().includes(this.search.toLowerCase()))
       .map(
         (c) =>
-          `<tr><th scope="row">${e(c.name) || text("untitled")}</th><td><button class="btn-icon" type="button" data-edit-category="${e(c.id)}" aria-label="${text("editNamedCategory", { category: c.name || t("admin.policy.untitled") })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button></td><td><button class="btn-secondary" type="button" data-category-rules="${e(c.id)}" aria-label="${text("viewRulesFor", { category: c.name || t("admin.policy.untitled") })}">${text("viewRules")} (${this.document.rules.filter((r) => r.categoryId === c.id).length})</button></td></tr>`,
+          `<tr><th scope="row">${e(c.name) || text("untitled")}</th><td>${this.mode === "live" ? `<button class="btn-secondary" type="button" data-live-category="${e(c.id)}">${text("viewCategory")}</button>` : `<button class="btn-icon" type="button" data-edit-category="${e(c.id)}" aria-label="${text("editNamedCategory", { category: c.name || t("admin.policy.untitled") })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button>`}</td><td><button class="btn-secondary" type="button" data-category-rules="${e(c.id)}" aria-label="${text("viewRulesFor", { category: c.name || t("admin.policy.untitled") })}">${text("viewRules")} (${this.document.rules.filter((r) => r.categoryId === c.id).length})</button></td></tr>`,
       )
       .join(
         "",
-      )}</tbody></table></div>${button("policy-add-category", "addCategory", this.busy)}`;
+      )}</tbody></table></div>${this.mode === "draft" ? button("policy-add-category", "addCategory", this.busy) : ""}`;
   }
   rulesTable() {
     const rules = this.document.rules.filter(
       (r) => r.categoryId === this.categoryId,
     );
-    return `<p>${text("rulesIntro")}</p><div class="policy-table-wrap"><table id="policy-rules-table"><caption class="policy-sr-only">${text("rules")}</caption><thead><tr><th scope="col">${text("label")}</th><th scope="col">${text("severity")}</th><th scope="col">${text("actionType")}</th><th scope="col"><span class="policy-sr-only">${text("edit")}</span></th></tr></thead><tbody>${rules.map((r) => `<tr><th scope="row">${e(r.label || r.id)}</th><td>${r.severityMin}–${r.severityMax}</td><td>${text(`action.${r.actionType}`)}</td><td><button class="btn-icon" type="button" data-edit-rule="${e(r.id)}" aria-label="${text("editNamedRule", { rule: r.label || r.id })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button></td></tr>`).join("")}</tbody></table></div>${!rules.length ? `<p>${text("noRules")}</p>` : ""}${button("policy-add-rule", "createRule", this.busy)}`;
+    return `<p>${text("rulesIntro")}</p><div class="policy-table-wrap"><table id="policy-rules-table"><caption class="policy-sr-only">${text("rules")}</caption><thead><tr><th scope="col">${text("label")}</th><th scope="col">${text("severity")}</th><th scope="col">${text("actionType")}</th>${this.mode === "live" ? `<th scope="col">${text("guidance")}</th>` : `<th scope="col"><span class="policy-sr-only">${text("edit")}</span></th>`}</tr></thead><tbody>${rules.map((r) => `<tr><th scope="row">${e(r.label || r.id)}</th><td>${r.severityMin}–${r.severityMax}</td><td>${text(`action.${r.actionType}`)}</td><td>${this.mode === "live" ? e(r.guidance) : `<button class="btn-icon" type="button" data-edit-rule="${e(r.id)}" aria-label="${text("editNamedRule", { rule: r.label || r.id })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button>`}</td></tr>`).join("")}</tbody></table></div>${!rules.length ? `<p>${text("noRules")}</p>` : ""}${this.mode === "draft" ? button("policy-add-rule", "createRule", this.busy) : ""}`;
   }
+  translationChanges() {
+    return changedTranslationFields(
+      this.document,
+      this.live.document,
+      this.policyCatalogs,
+    );
+  }
+
   translationReviewView() {
-    const pending = this.suggestions.length > 0;
     const working = Boolean(this.translationJob);
+    const fields = this.translationChanges();
+    const changes = new Map(fields.map((entry) => [entry[0], entry]));
+    const pending = new Map(
+      this.suggestions.flatMap((suggestion, index) =>
+        suggestion.fields.map((field) => [
+          `${suggestion.locale}|${field}`,
+          { index, value: suggestion.value },
+        ]),
+      ),
+    );
+    const row = ([field, source, label, locales]) => `<tr>
+      <th scope="row">${text(label)}<br>${e(source)}</th>
+      ${POLICY_LOCALES.map((locale) => {
+        if (!locales.includes(locale)) return "<td></td>";
+        const saved = this.document.translations[locale]?.[field];
+        const suggestion = saved?.trim()
+          ? undefined
+          : pending.get(`${locale}|${field}`);
+        return `<td><textarea rows="2" maxlength="8000" aria-label="${e(source)} · ${text(`locale.${locale}`)}"
+          ${suggestion ? `data-suggestion="${suggestion.index}"` : `data-translation="${e(field)}" data-locale="${locale}"`}
+          ${this.busy || working ? "disabled" : ""}>${e(suggestion?.value ?? saved ?? "")}</textarea></td>`;
+      }).join("")}
+    </tr>`;
+
     return `<section class="subsection">
       <h2 id="policy-review-title" tabindex="-1">${text("translations")}</h2>
-      <p>${text("translationFillHelp")}</p>
-      ${button("policy-fill-translations", "fillTranslations", this.busy || working || pending)}
-      <p role="status">${e(this.translationMessage)}</p>
-      ${this.navigation.current.kind === "rules" && this.dirty ? button("policy-save", "save", this.busy) : ""}
       ${
-        pending
-          ? `
-        <p>${text("translationReviewHelp")}</p>
-        ${this.suggestions
-          .map(
-            ({ source, locale, value }, index) =>
-              `<fieldset><legend>${e(source)}</legend>
-            <wa-textarea label="${text(`locale.${locale}`)}" data-suggestion="${index}" value="${e(value)}" maxlength="8000" ${working ? "disabled" : ""}></wa-textarea>
-          </fieldset>`,
-          )
+        fields.length
+          ? `<p>${text("translationMapHelp")}</p>
+        <p role="status">${e(this.translationMessage)}</p>
+        <p>${POLICY_LOCALES.map((locale) => `${text(`locale.${locale}`)} · ${text("translationsRemaining", { count: this.missingTranslations(locale, fields) })}`).join(" / ")}</p>`
+          : `<p>${text("noTranslationChanges")}</p>`
+      }
+      <div class="policy-toolbar">
+        ${button("policy-review-complete", "confirmTranslations", this.busy || working)}
+        ${fields.length ? button("policy-fill-translations", "updateTranslations", this.busy || working) : ""}
+      </div>
+      ${
+        fields.length
+          ? `<div class="policy-table-wrap"><table id="policy-translations-map">
+        <thead><tr><th scope="col">${text("sourceText")}</th>${POLICY_LOCALES.map((locale) => `<th scope="col">${text(`locale.${locale}`)}</th>`).join("")}</tr></thead>
+        ${this.document.categories
+          .map((category) => {
+            const nameChange = changes.get(`category.${category.id}.name`);
+            const rules = this.document.rules
+              .filter((rule) => rule.categoryId === category.id)
+              .map((rule) => ({
+                rule,
+                rows: [
+                  `question.${rule.questionId}.prompt`,
+                  ...["label", "button", "guidance", "agency"].map(
+                    (field) => `rule.${rule.id}.${field}`,
+                  ),
+                ]
+                  .map((key) => changes.get(key))
+                  .filter(Boolean),
+              }))
+              .filter(({ rows }) => rows.length);
+            if (!nameChange && !rules.length) return "";
+            return `<tbody>
+            <tr><th colspan="5" scope="rowgroup"><h3>${text("category")} · ${e(category.name || t("admin.policy.untitled"))}</h3></th></tr>
+            ${nameChange ? row(nameChange) : ""}
+            ${rules.map(({ rule, rows }) => `<tr><th colspan="5"><h4>${text("rule")} · ${e(rule.label || rule.id)}</h4></th></tr>${rows.map(row).join("")}`).join("")}
+          </tbody>`;
+          })
           .join("")}
-        <div class="policy-toolbar">
-          ${button("policy-accept-suggestions", "translationAccept", this.busy || working)}
-          ${button("policy-discard-suggestions", "translationDiscard", this.busy || working)}
-        </div>
-      `
+      </table></div>`
           : ""
       }
     </section>`;
   }
-  releaseAction(action, releaseId = "", disabled = false) {
-    return `<button type="button" class="btn-secondary" data-activation="${action}" data-release="${e(releaseId)}" ${this.busy || this.dirty || this.suggestions.length || disabled ? "disabled" : ""}>${text(releaseId ? action : "rollbackBundled")}</button>`;
+
+  liveCategoryView(category, heading = "h2") {
+    return `<dl>${["weighting", "definition", "includes", "excludes", "visualCues", "descriptionGuidance"].map((field) => `<dt>${text(field)}</dt><dd>${e(field === "weighting" ? t(`admin.policy.weight.${category.weighting}`) : category[field])}</dd>`).join("")}</dl>
+      <${heading}>${text("severityGuidance")}</${heading}>
+      <dl>${category.severityGuidance.map((value, index) => `<dt>${text(`level${index}`)}</dt><dd>${e(value)}</dd>`).join("")}</dl>
+      <p>${text("aliases")} · ${e(category.aliases.join(", "))}</p>`;
   }
-  releaseView() {
-    return `      <section class="subsection"><h2>${text("release")}</h2><p>${text("releaseHelp")}</p>
-      ${this.revision && this.activePolicy && this.document.baseVersion !== this.activeVersion ? `<p>${text("baseChanged")}</p>${button("policy-reset-draft", "resetDraft", this.busy)}` : ""}
-      <wa-checkbox id="policy-translations-check" ${this.includeTranslations ? "checked" : ""}>${text("checkTranslations")}</wa-checkbox>
-      <wa-textarea id="policy-reason" label="${text("reason")}" value="${e(this.reason)}" maxlength="1000"></wa-textarea>
-      ${button("policy-release", "prepare", this.busy || this.dirty || !this.revision || !this.report?.valid || !this.includeTranslations || this.translationJob || this.suggestions.length > 0)}
-      <ul id="policy-release-history" tabindex="-1" aria-label="${text("releaseHistory")}">${this.releases
+  missingTranslations(locale, fields) {
+    return fields.filter(
+      ([field, , , locales]) =>
+        locales.includes(locale) &&
+        !this.document.translations[locale]?.[field]?.trim(),
+    ).length;
+  }
+  canValidate() {
+    return (
+      !this.busy &&
+      !this.dirty &&
+      this.savedChanges &&
+      this.document.baseVersion === this.activeVersion &&
+      this.reviewedRevision === this.revision &&
+      !this.translationJob &&
+      !this.suggestions.length
+    );
+  }
+  canPublish() {
+    return (
+      this.activationAvailable &&
+      this.canValidate() &&
+      this.validatedRevision === this.revision &&
+      Boolean(this.reason.trim())
+    );
+  }
+  progressView() {
+    return `<ol id="policy-progress" class="policy-progress" role="list" aria-label="${text("draftProgress")}">
+      ${["edit", "translations", "validate", "publish"]
         .map(
-          (
-            r,
-          ) => `<li>${e(formatDateTime(r.createdAt, { dateStyle: "medium", timeStyle: "short" }))}: ${e(r.reason)} — ${text(r.status === "active" ? "activeStatus" : r.status === "published" ? "publishedStatus" : "preparedStatus")}
-      ${this.activationAvailable && r.status !== "active" ? (r.status === "published" ? this.releaseAction("rollback", r.releaseId) : this.releaseAction("publish", r.releaseId, r.baseVersion !== this.activeVersion)) : ""}
-      <button class="btn-secondary" type="button" data-download="${e(r.releaseId)}">${text("download")}</button></li>`,
+          (stage) =>
+            `<li><button type="button" data-policy-stage="${stage}" ${stage === this.stage ? 'aria-current="step"' : ""} ${this.canEnterStage(stage) ? "" : "disabled"}>${text(stage === "translations" ? "checkTranslationsStep" : stage)}</button></li>`,
         )
-        .join(
-          "",
-        )}</ul>${this.releaseCursor ? button("policy-load-older-releases", "loadOlderReleases", this.busy) : ""}${this.activationAvailable && this.activePolicy?.releaseId ? this.releaseAction("rollback") : ""}</section>
-      <details class="subsection"><summary>${text("import")}</summary><p>${text("importHelp")}</p>
-      <label>${text("jsonFile")}<input type="file" id="policy-json-file" accept="application/json,.json"></label>
-      <label>${text("categoriesFile")}<input type="file" id="policy-categories-file" accept="text/csv,.csv"></label>
-      <label>${text("rulesFile")}<input type="file" id="policy-rules-file" accept="text/csv,.csv"></label>${button("policy-import", "importPreview", this.busy)}</details>`;
+        .join("")}
+    </ol>`;
+  }
+  workflowView() {
+    if (this.mode === "live")
+      return this.live.publishedAt
+        ? `<p>${e(formatDateTime(this.live.publishedAt, { dateStyle: "medium", timeStyle: "short" }))} · ${e(this.live.reason ?? "")}</p>`
+        : "";
+    const stale = this.document.baseVersion !== this.activeVersion;
+    return `${stale ? `<p>${text("baseChanged")}</p>${button("policy-reset-draft", "resetDraft", this.busy)}` : ""}`;
+  }
+  stageView() {
+    if (this.stage === "translations") return this.translationReviewView();
+    if (this.stage === "validate")
+      return `<section class="subsection">
+      <h2 id="policy-stage-title" tabindex="-1">${text("validateForPublishing")}</h2>
+      ${this.reportView()}
+      ${button("policy-validate", "validateForPublishing", !this.canValidate())}
+      ${button("policy-get-ready", "getReadyToPublish", !this.canValidate() || this.validatedRevision !== this.revision)}
+    </section>`;
+    return `<section class="subsection">
+      <h2 id="policy-stage-title" tabindex="-1">${text("publishRubric")}</h2>
+      <p>${text("publishToAppHelp")}</p>
+      <wa-textarea id="policy-reason" label="${text("reason")}" value="${e(this.reason)}" maxlength="1000" required></wa-textarea>
+      ${button("policy-release", "publishToApp", !this.canPublish())}
+    </section>`;
+  }
+  draftDialogs() {
+    return ["restore", "delete"]
+      .map(
+        (
+          action,
+        ) => `<dialog id="policy-${action}-dialog" class="places-modal" aria-labelledby="policy-${action}-title" aria-describedby="policy-${action}-description">
+      <form method="dialog" class="places-modal__card">
+        <div class="places-modal__copy">
+          <h2 class="places-modal__title" id="policy-${action}-title">${text(action === "restore" ? "reload" : "deleteDraft")}</h2>
+          <p class="places-modal__text" id="policy-${action}-description">${text(action === "restore" ? "confirmRestoreDraft" : "confirmDeleteDraft")}</p>
+        </div>
+        <div class="places-modal__actions">
+          <button class="btn-secondary" value="cancel" autofocus>${text("cancel")}</button>
+          <button class="btn-danger" value="discard">${text(action === "restore" ? "restoreDraft" : "deleteDraft")}</button>
+        </div>
+      </form>
+    </dialog>`,
+      )
+      .join("");
+  }
+  rubricNavigation() {
+    const views = [
+      ["live", "liveNav"],
+      ["draft", "draftNav"],
+      ["releases", "releasesNav"],
+    ];
+    return `<nav class="policy-edit-tabs policy-rubric-nav" aria-label="${text("title")}">
+      ${views.map(([view, key]) => `<button type="button" class="btn-secondary" data-policy-view="${view}" ${view === this.mode ? 'aria-current="page"' : ""} ${this.busy ? "disabled" : ""}>${text(key)}</button>`).join("")}
+    </nav>`;
+  }
+
+  releaseName(summary) {
+    return summary.versionNumber
+      ? `v${summary.versionNumber}`
+      : summary.releaseId;
+  }
+
+  canRestoreRelease({ id, summary }) {
+    return (
+      this.activationAvailable &&
+      Boolean(
+        id ? summary?.status === "published" : this.activePolicy?.releaseId,
+      )
+    );
+  }
+
+  historyView() {
+    if (this.inspectedRelease)
+      return this.releaseDetailView(this.inspectedRelease);
+    return `<section class="subsection">
+      ${
+        this.releases.length
+          ? `<ul id="policy-release-history" role="list" aria-label="${text("releaseHistory")}">${this.releases
+              .map(
+                (release) => `<li>
+        <h2>${e(this.releaseName(release))}</h2>
+        <p>${e(formatDateTime(release.createdAt, { dateStyle: "medium", timeStyle: "short" }))} · ${text(release.status === "active" ? "activeStatus" : release.status === "published" ? "publishedStatus" : "preparedStatus")}</p>
+        <p>${e(release.reason)}</p>
+        <button type="button" class="btn-secondary" data-inspect-release="${e(release.releaseId)}" aria-label="${text("inspectNamedRelease", { version: this.releaseName(release) })}" ${this.busy ? "disabled" : ""}>${text("viewRelease")}</button>
+      </li>`,
+              )
+              .join("")}</ul>`
+          : `<p>${text("noReleases")}</p>`
+      }
+      ${this.releaseCursor ? button("policy-load-older-releases", "loadOlderReleases", this.busy) : ""}
+      <section class="policy-bundled-release">
+        <h2>${text("bundledRubric")}</h2>
+        ${this.activePolicy?.releaseId ? "" : `<p>${text("activeStatus")} · v${e(this.live.versionNumber)}</p>`}
+        <button type="button" class="btn-secondary" data-inspect-release="" aria-label="${text("inspectNamedRelease", { version: t("admin.policy.bundledRubric") })}" ${this.busy ? "disabled" : ""}>${text("viewRelease")}</button>
+      </section>
+    </section>`;
+  }
+
+  releaseDetailView(release) {
+    const { id, summary, snapshot } = release;
+    const document = snapshot.document;
+    const name = id
+      ? this.releaseName({
+          ...summary,
+          versionNumber: snapshot.versionNumber ?? summary.versionNumber,
+        })
+      : `${t("admin.policy.bundledRubric")} · v${snapshot.versionNumber}`;
+    const canRestore = this.canRestoreRelease(release);
+    const draftWarning = this.sharedDraft && this.savedChanges;
+    return `<section class="subsection">
+      ${button("policy-release-list", "backToReleases", this.busy)}
+      <h2 id="policy-release-detail-title" tabindex="-1">${e(name)}</h2>
+      ${summary ? `<p>${e(formatDateTime(summary.createdAt, { dateStyle: "medium", timeStyle: "short" }))}</p><p>${e(summary.reason)}</p>` : `<p>${text("bundledRubricHelp")}</p>`}
+      ${canRestore ? `<button id="policy-make-live" class="btn-primary" type="button" data-activation="rollback" ${this.busy ? "disabled" : ""}>${text("makeVersionLive")}</button>` : ""}
+      ${id ? `<button class="btn-secondary" type="button" data-download="${e(id)}" ${this.busy ? "disabled" : ""}>${text("download")}</button>` : ""}
+      ${
+        document
+          ? `<h3>${text("category")}</h3>${document.categories
+              .map(
+                (
+                  category,
+                ) => `<details><summary>${e(category.name)}</summary>${this.liveCategoryView(category, "h4")}
+        <h4>${text("rules")}</h4><ul>${document.rules
+          .filter((rule) => rule.categoryId === category.id)
+          .map(
+            (rule) =>
+              `<li><strong>${e(rule.label)}</strong><p>${e(rule.guidance)}</p></li>`,
+          )
+          .join("")}</ul></details>`,
+              )
+              .join("")}`
+          : ""
+      }
+      ${
+        canRestore
+          ? `<dialog id="policy-rollback-dialog" class="places-modal" aria-labelledby="policy-rollback-title" aria-describedby="policy-rollback-description">
+        <form method="dialog" class="places-modal__card">
+          <div class="places-modal__copy">
+            <h2 class="places-modal__title" id="policy-rollback-title">${text("confirmMakeVersionLive", { version: name })}</h2>
+            <p class="places-modal__text" id="policy-rollback-description">${text("restoreReleaseHelp")}${draftWarning ? ` ${text("restoreReleaseDraftWarning")}` : ""}</p>
+          </div>
+          <div class="places-modal__actions">
+            <button class="btn-secondary" value="cancel" autofocus>${text("cancel")}</button>
+            <button class="btn-primary" value="discard">${text("makeVersionLive")}</button>
+          </div>
+        </form>
+      </dialog>`
+          : ""
+      }
+    </section>`;
   }
   categoryView() {
     const i = this.document.categories.findIndex(
@@ -1055,9 +1718,10 @@ class PolicyEditor extends HTMLElement {
         })),
       ),
     ];
-    return `<details><summary>${text("reviewChanges")}</summary><p>${text("diff", { added: diff.addedRules.length, removed: diff.removedRules.length, changed: diff.changedRules.length })}</p>
+    return `<details ${this.comparing ? "open" : ""}><summary>${text("reviewChanges")}</summary><p>${text("diff", { added: diff.addedRules.length, removed: diff.removedRules.length, changed: diff.changedRules.length })}</p>
       <p>${text("addedRules")}: ${e(diff.addedRules.join(", ") || "—")}</p><p>${text("removedRules")}: ${e(diff.removedRules.join(", ") || "—")}</p>
       <p>${text("removedCategories")}: ${e((this.report.removedCategories ?? []).join(", ") || "—")}</p>
+      ${this.report.translationChanges ? `<p>${text("translations")} · ${POLICY_LOCALES.map((locale) => `${text(`locale.${locale}`)}: ${e(this.report.translationChanges[locale])}`).join(", ")}</p>` : ""}
       <table><thead><tr><th>${text("field")}</th><th>${text("before")}</th><th>${text("after")}</th></tr></thead><tbody>${rows.map((row) => `<tr><th>${e(row.name)}: ${e(row.field)}</th><td>${value(row.before)}</td><td>${value(row.after)}</td></tr>`).join("")}</tbody></table></details>`;
   }
   coverageView() {
@@ -1087,7 +1751,7 @@ class PolicyEditor extends HTMLElement {
   }
   reportView() {
     if (!this.report) return "";
-    return `<section id="policy-validation" class="subsection" aria-live="polite"><h2>${text(this.report.valid ? "valid" : "problems")}</h2>
+    return `<section id="policy-validation" class="subsection" aria-live="polite"><h2 id="policy-validation-title" tabindex="-1">${text(this.report.valid ? "valid" : "problems")}</h2>
       <ul>${this.report.issues
         .map((issue) => {
           const rule = this.document.rules.find(

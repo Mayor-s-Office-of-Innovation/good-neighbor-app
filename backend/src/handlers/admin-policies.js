@@ -25,6 +25,7 @@ import { adminPrincipal, supervisorOnly } from "../lib/admin-auth.js";
 import {
   compilePolicy,
   isPolicyDocument,
+  POLICY_LOCALES,
   policyTexts,
   validatePolicy,
 } from "../analysis/guidance/policy-document.js";
@@ -58,6 +59,11 @@ const RELEASE_PAGE_SIZE = 100;
 const MAX_BYTES = 280000; // Below DynamoDB's 400 KB item limit, with room for metadata.
 /** @param {string} sk */
 const get = (sk) => readPolicyItem(getDynamoTableName(), sk);
+async function currentDraft() {
+  const row = await get("DRAFT");
+  return row?.document ? row : undefined;
+}
+
 /** @param {unknown} value */
 const fits = (value) =>
   Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_BYTES;
@@ -94,19 +100,71 @@ async function draftForRelease(tableName, releaseId) {
   return { ...release.document, baseVersion: policyVersion(releaseId) };
 }
 
+/**
+ * Numbered releases persist their display version. Older releases derive it
+ * from the immutable policy they were based on.
+ * @param {string} tableName
+ * @param {string} baseVersion
+ * @param {Awaited<ReturnType<typeof readPreparedRelease>>} [release]
+ * @returns {Promise<number>}
+ */
+async function displayVersionNumber(tableName, baseVersion, release) {
+  let version = baseVersion;
+  let distance = 0;
+  const visited = new Set();
+  while (version.startsWith("policy-")) {
+    if (visited.has(version))
+      throw new Error("Policy version ancestry is circular");
+    visited.add(version);
+    const row =
+      release ??
+      (await readPreparedRelease(tableName, version.slice("policy-".length)));
+    if (!row) throw new Error("Policy version ancestry is unavailable");
+    if (row.versionNumber) return row.versionNumber + distance;
+    version = row.document.baseVersion;
+    release = undefined;
+    distance++;
+  }
+  const bundled = /^actions-escalations-v(\d+)$/.exec(version);
+  if (!bundled) throw new Error("Bundled policy version is unavailable");
+  return Number(bundled[1]) + distance;
+}
+
 /** Draft preview is lazy and read-only until explicitly saved. @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const getPolicyDraft = (event) =>
   policyOnly(event, async () => {
-    const draft = await get("DRAFT");
+    const draft = await currentDraft();
     const tableName = getDynamoTableName();
     const active = await readActivePolicy(tableName);
+    const published = active.releaseId
+      ? await requirePublishedPolicy(tableName, active.releaseId)
+      : undefined;
+    const liveDocument = published
+      ? {
+          ...published.release.document,
+          baseVersion: policyVersion(active.releaseId),
+        }
+      : initialPolicyDocument();
+    const activeVersion = policyVersion(active.releaseId);
+    const liveVersionNumber = await displayVersionNumber(
+      tableName,
+      activeVersion,
+      published?.release,
+    );
     return jsonResponse(200, {
-      draft: draft ?? {
-        revision: 0,
-        document: await draftForRelease(tableName, active.releaseId),
+      live: {
+        document: liveDocument,
+        versionNumber: liveVersionNumber,
+        publishedAt: active.activatedAt,
+        reason: published?.release.reason,
       },
+      draft: draft ?? { revision: 0, document: liveDocument },
+      draftVersionNumber: liveVersionNumber + 1,
+      draftDiffersFromLive: Boolean(
+        draft && !isDeepStrictEqual(draft.document, liveDocument),
+      ),
       active,
-      activeVersion: policyVersion(active.releaseId),
+      activeVersion,
       analyzer: active.releaseId
         ? { id: RUBRIC_ID, version: `release-${active.releaseId}` }
         : { id: RUBRIC_ID, version: RUBRIC_VERSION },
@@ -125,14 +183,16 @@ export const savePolicyDraft = (event) =>
       return jsonResponse(400, { error: "invalid_policy_document" });
     if (!fits(body.document))
       return jsonResponse(413, { error: "policy_too_large" });
-    const prior = await get("DRAFT");
-    if ((prior?.revision ?? 0) !== body.revision)
+    const prior = await currentDraft();
+    if (!prior || prior.revision !== body.revision)
       return jsonResponse(409, { error: "policy_revision_conflict" });
+    if (prior.document.baseVersion !== body.document.baseVersion)
+      return jsonResponse(409, { error: "policy_base_changed" });
     // IDs are stable within a draft lineage; a rename retains the old analyzer name.
     const document = structuredClone(body.document);
     const baseline =
       /** @type {import("../analysis/guidance/policy-document.js").PolicyDocument} */ (
-        prior?.document ?? initialPolicyDocument()
+        prior.document
       );
     for (const category of document.categories) {
       const previous = baseline.categories.find((c) => c.id === category.id);
@@ -157,10 +217,16 @@ export const savePolicyDraft = (event) =>
           )
             delete values[field];
     }
+    const reviewed =
+      prior &&
+      prior.reviewedRevision === prior.revision &&
+      isDeepStrictEqual(policyTexts(prior.document), policyTexts(document)) &&
+      isDeepStrictEqual(prior.document.translations, document.translations);
     const draft = {
       ...key("DRAFT"),
       type: "policyDraft",
       revision: Number(body.revision) + 1,
+      ...(reviewed ? { reviewedRevision: Number(body.revision) + 1 } : {}),
       document,
       updatedAt: new Date().toISOString(),
       updatedBy:
@@ -172,12 +238,8 @@ export const savePolicyDraft = (event) =>
         new PutCommand({
           TableName: getDynamoTableName(),
           Item: draft,
-          ConditionExpression: prior
-            ? "revision = :revision"
-            : "attribute_not_exists(pk)",
-          ...(prior
-            ? { ExpressionAttributeValues: { ":revision": body.revision } }
-            : {}),
+          ConditionExpression: "revision = :revision",
+          ExpressionAttributeValues: { ":revision": body.revision },
         }),
       );
       return jsonResponse(200, { draft });
@@ -188,6 +250,166 @@ export const savePolicyDraft = (event) =>
     }
   });
 
+/** @param {string} tableName @param {number} revision */
+function activePolicyGuard(tableName, revision) {
+  return {
+    TableName: tableName,
+    Key: key("ACTIVE"),
+    ConditionExpression: revision
+      ? "revision = :revision"
+      : "attribute_not_exists(sk)",
+    ...(revision
+      ? { ExpressionAttributeValues: { ":revision": revision } }
+      : {}),
+  };
+}
+
+/** Open the existing shared draft or create a copy of the live policy.
+ * @type {import('aws-lambda').APIGatewayProxyHandlerV2}
+ */
+export const startPolicyDraft = (event) =>
+  policyOnly(event, async () => {
+    const existing = await get("DRAFT");
+    if (existing?.document) return jsonResponse(200, { draft: existing });
+    const tableName = getDynamoTableName();
+    const active = await readActivePolicy(tableName);
+    const revision = (existing?.revision ?? 0) + 1;
+    const draft = {
+      ...key("DRAFT"),
+      type: "policyDraft",
+      revision,
+      ...(active.releaseId ? { reviewedRevision: revision } : {}),
+      document: await draftForRelease(tableName, active.releaseId),
+      updatedAt: new Date().toISOString(),
+      updatedBy:
+        adminPrincipal(event).subject || adminPrincipal(event).username,
+    };
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            { ConditionCheck: activePolicyGuard(tableName, active.revision) },
+            {
+              Put: {
+                TableName: tableName,
+                Item: draft,
+                ConditionExpression: existing
+                  ? "revision = :revision"
+                  : "attribute_not_exists(sk)",
+                ...(existing
+                  ? {
+                      ExpressionAttributeValues: {
+                        ":revision": existing.revision,
+                      },
+                    }
+                  : {}),
+              },
+            },
+          ],
+        }),
+      );
+      return jsonResponse(201, { draft });
+    } catch (error) {
+      if (!conflict(error)) throw error;
+      const winner = await currentDraft();
+      return winner
+        ? jsonResponse(200, { draft: winner })
+        : jsonResponse(409, { error: "policy_base_changed" });
+    }
+  });
+
+/** Delete the shared draft and retain its revision so old editors cannot
+ * accidentally save over a successor draft.
+ * @type {import('aws-lambda').APIGatewayProxyHandlerV2}
+ */
+export const deletePolicyDraft = (event) =>
+  policyOnly(event, async (body) => {
+    const draft = await currentDraft();
+    if (!draft || draft.revision !== body.revision)
+      return jsonResponse(409, { error: "policy_revision_conflict" });
+    try {
+      await ddb.send(
+        new PutCommand({
+          TableName: getDynamoTableName(),
+          Item: {
+            ...key("DRAFT"),
+            type: "deletedPolicyDraft",
+            revision: draft.revision + 1,
+          },
+          ConditionExpression: "revision = :revision",
+          ExpressionAttributeValues: { ":revision": draft.revision },
+        }),
+      );
+    } catch (error) {
+      if (conflict(error))
+        return jsonResponse(409, { error: "policy_revision_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, { deleted: true });
+  });
+
+/** @param {string} tableName @param {number} revision @param {number} activeRevision
+ * @param {"reviewedRevision" | "validatedRevision"} field
+ */
+async function markDraft(tableName, revision, activeRevision, field) {
+  await ddb.send(
+    new TransactWriteCommand({
+      TransactItems: [
+        { ConditionCheck: activePolicyGuard(tableName, activeRevision) },
+        {
+          Update: {
+            TableName: tableName,
+            Key: key("DRAFT"),
+            UpdateExpression: "SET #field = :revision",
+            ConditionExpression:
+              field === "validatedRevision"
+                ? "revision = :revision AND reviewedRevision = :revision"
+                : "revision = :revision",
+            ExpressionAttributeNames: { "#field": field },
+            ExpressionAttributeValues: { ":revision": revision },
+          },
+        },
+      ],
+    }),
+  );
+}
+
+/** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
+export const reviewPolicyTranslations = (event) =>
+  policyOnly(event, async (body) => {
+    const draft = await currentDraft();
+    if (!draft || draft.revision !== body.revision)
+      return jsonResponse(409, { error: "policy_revision_conflict" });
+    const tableName = getDynamoTableName();
+    const active = await readActivePolicy(tableName);
+    if (draft.document.baseVersion !== policyVersion(active.releaseId))
+      return jsonResponse(409, { error: "policy_base_changed" });
+    const fields = Object.entries(policyTexts(draft.document));
+    if (
+      POLICY_LOCALES.some((locale) =>
+        fields.some(
+          ([field, value]) =>
+            value.trim() &&
+            !draft.document.translations[locale]?.[field]?.trim(),
+        ),
+      )
+    )
+      return jsonResponse(422, { error: "policy_translations_incomplete" });
+    try {
+      await markDraft(
+        tableName,
+        draft.revision,
+        active.revision,
+        "reviewedRevision",
+      );
+    } catch (error) {
+      if (conflict(error))
+        return jsonResponse(409, { error: "policy_revision_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, { reviewedRevision: draft.revision });
+  });
+
 /** Replace an obsolete draft with the currently live source.
  * @type {import('aws-lambda').APIGatewayProxyHandlerV2}
  */
@@ -195,7 +417,7 @@ export const resetPolicyDraft = (event) =>
   policyOnly(event, async (body) => {
     const tableName = getDynamoTableName();
     const active = await readActivePolicy(tableName);
-    const current = await get("DRAFT");
+    const current = await currentDraft();
     if (
       !current ||
       current.revision !== body.revision ||
@@ -208,6 +430,7 @@ export const resetPolicyDraft = (event) =>
       ...key("DRAFT"),
       type: "policyDraft",
       revision: current.revision + 1,
+      ...(active.releaseId ? { reviewedRevision: current.revision + 1 } : {}),
       document: await draftForRelease(tableName, active.releaseId),
       updatedAt: new Date().toISOString(),
       updatedBy:
@@ -255,11 +478,21 @@ export const resetPolicyDraft = (event) =>
 /** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const validatePolicyDraft = (event) =>
   policyOnly(event, async (body) => {
-    if (!isPolicyDocument(body.document))
+    const tableName = getDynamoTableName();
+    const saved = body.revision !== undefined;
+    const draft = saved ? await currentDraft() : undefined;
+    const active = saved ? await readActivePolicy(tableName) : undefined;
+    if (saved && (!draft || draft.revision !== body.revision))
+      return jsonResponse(409, { error: "policy_revision_conflict" });
+    if (saved && draft?.reviewedRevision !== body.revision)
+      return jsonResponse(409, { error: "policy_translations_incomplete" });
+    const document = draft?.document ?? body.document;
+    if (!isPolicyDocument(document))
       return jsonResponse(400, { error: "invalid_policy_document" });
-    if (!fits(body.document))
+    if (!fits(document))
       return jsonResponse(413, { error: "policy_too_large" });
-    const document = body.document;
+    if (active && document.baseVersion !== policyVersion(active.releaseId))
+      return jsonResponse(409, { error: "policy_base_changed" });
     const publishedBase = document.baseVersion.startsWith("policy-")
       ? await readPublishedPolicyRelease(
           getDynamoTableName(),
@@ -268,10 +501,25 @@ export const validatePolicyDraft = (event) =>
       : undefined;
     const baseline = publishedBase?.release.document ?? initialPolicyDocument();
     const report = validatePolicy(document, {
-      translations: body.translations === true,
+      translations: saved || body.translations === true,
     });
+    if (active && draft && report.valid) {
+      try {
+        await markDraft(
+          tableName,
+          draft.revision,
+          active.revision,
+          "validatedRevision",
+        );
+      } catch (error) {
+        if (conflict(error))
+          return jsonResponse(409, { error: "policy_revision_conflict" });
+        throw error;
+      }
+    }
     return jsonResponse(200, {
       ...report,
+      ...(saved && report.valid ? { validatedRevision: draft?.revision } : {}),
       diff: diffCatalogs(compilePolicy(baseline), compilePolicy(document)),
       categoryChanges: document.categories.flatMap((category) => {
         const prior = baseline.categories.find((c) => c.id === category.id);
@@ -300,6 +548,18 @@ export const validatePolicyDraft = (event) =>
             after,
           }));
       }),
+      translationChanges: Object.fromEntries(
+        POLICY_LOCALES.map((locale) => {
+          const before = baseline.translations[locale] ?? {};
+          const after = document.translations[locale] ?? {};
+          return [
+            locale,
+            [
+              ...new Set([...Object.keys(before), ...Object.keys(after)]),
+            ].filter((field) => before[field] !== after[field]).length,
+          ];
+        }),
+      ),
       removedCategories: baseline.categories
         .filter((c) => !document.categories.some((next) => next.id === c.id))
         .map((c) => c.name),
@@ -342,7 +602,13 @@ export const previewPolicyScenario = (event) =>
       Object.values(scenario.answers).some((v) => typeof v !== "boolean")
     )
       return jsonResponse(400, { error: "invalid_policy_scenario" });
-    const baseline = initialPolicyDocument();
+    const publishedBase = body.document.baseVersion.startsWith("policy-")
+      ? await readPublishedPolicyRelease(
+          getDynamoTableName(),
+          body.document.baseVersion,
+        )
+      : undefined;
+    const baseline = publishedBase?.release.document ?? initialPolicyDocument();
     const category = body.document.categories.find(
       (c) => c.name === scenario.category,
     );
@@ -467,7 +733,7 @@ export const createPolicyRelease = (event) =>
       body.reason.length > 1000
     )
       return jsonResponse(400, { error: "policy_reason_required" });
-    const draft = await get("DRAFT");
+    const draft = await currentDraft();
     if (!draft || draft.revision !== body.revision)
       return jsonResponse(409, { error: "policy_revision_conflict" });
     const report = validatePolicy(draft.document, { translations: true });
@@ -478,6 +744,27 @@ export const createPolicyRelease = (event) =>
     const active = await readActivePolicy(getDynamoTableName());
     if (draft.document.baseVersion !== policyVersion(active.releaseId))
       return jsonResponse(409, { error: "policy_base_changed" });
+    if (
+      draft.validatedRevision !== draft.revision ||
+      draft.reviewedRevision !== draft.revision
+    )
+      return jsonResponse(409, { error: "policy_validation_required" });
+    const live = await draftForRelease(getDynamoTableName(), active.releaseId);
+    if (isDeepStrictEqual(draft.document, live))
+      return jsonResponse(409, { error: "policy_no_changes" });
+    if (draft.lastReleaseId) {
+      const prepared = await get(`RELEASE#${draft.lastReleaseId}`);
+      if (prepared && prepared.sourceDraftRevision === draft.revision)
+        return jsonResponse(200, {
+          release: { releaseId: prepared.releaseId },
+          revision: draft.revision,
+        });
+    }
+    const versionNumber =
+      (await displayVersionNumber(
+        getDynamoTableName(),
+        draft.document.baseVersion,
+      )) + 1;
     const releaseId = randomUUID(),
       now = new Date().toISOString();
     const digest = createHash("sha256")
@@ -502,6 +789,8 @@ export const createPolicyRelease = (event) =>
       createdBy:
         adminPrincipal(event).subject || adminPrincipal(event).username,
       status: "prepared",
+      sourceDraftRevision: draft.revision,
+      versionNumber,
       activationAvailable: true,
     };
     if (!fits(release)) return jsonResponse(413, { error: "policy_too_large" });
@@ -520,12 +809,18 @@ export const createPolicyRelease = (event) =>
               Update: {
                 TableName: getDynamoTableName(),
                 Key: key("DRAFT"),
-                UpdateExpression: "SET revision = :next, lastReleaseId = :id",
-                ConditionExpression: "revision = :revision",
+                UpdateExpression: "SET lastReleaseId = :id",
+                ConditionExpression:
+                  "revision = :revision AND validatedRevision = :revision AND " +
+                  (draft.lastReleaseId
+                    ? "lastReleaseId = :previous"
+                    : "attribute_not_exists(lastReleaseId)"),
                 ExpressionAttributeValues: {
-                  ":next": draft.revision + 1,
                   ":id": releaseId,
                   ":revision": draft.revision,
+                  ...(draft.lastReleaseId
+                    ? { ":previous": draft.lastReleaseId }
+                    : {}),
                 },
               },
             },
@@ -540,7 +835,7 @@ export const createPolicyRelease = (event) =>
           categoriesCsv: undefined,
           rulesCsv: undefined,
         },
-        revision: draft.revision + 1,
+        revision: draft.revision,
       });
     } catch (error) {
       if (conflict(error))
@@ -569,7 +864,7 @@ export const listPolicyReleases = (event) =>
           KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
           ExpressionAttributeValues: { ":pk": pk, ":prefix": "RELEASE#" },
           ProjectionExpression:
-            "releaseId, createdAt, createdBy, reason, digest, baseVersion, #status",
+            "releaseId, createdAt, createdBy, reason, digest, baseVersion, versionNumber, #status",
           ExpressionAttributeNames: { "#status": "status" },
           ConsistentRead: true,
           ExclusiveStartKey: startKey,
@@ -626,6 +921,14 @@ export const listPolicyReleases = (event) =>
 export const getPolicyRelease = (event) =>
   policyOnly(event, async () => {
     const id = event.pathParameters?.releaseId ?? "";
+    if (id === "bundled") {
+      const document = initialPolicyDocument();
+      const versionNumber = await displayVersionNumber(
+        getDynamoTableName(),
+        document.baseVersion,
+      );
+      return jsonResponse(200, { package: { document, versionNumber } });
+    }
     if (!/^[0-9a-f-]{36}$/.test(id))
       return jsonResponse(400, { error: "invalid_policy_release" });
     const release = await get(`RELEASE#${id}`);
@@ -635,6 +938,7 @@ export const getPolicyRelease = (event) =>
       package: {
         schemaVersion: 1,
         releaseId: id,
+        versionNumber: release.versionNumber,
         digest: release.digest,
         activationAvailable: true,
         activationPrerequisites: release.activationPrerequisites,
@@ -674,10 +978,22 @@ function changeActivePolicy(event, action) {
       });
 
     let nextDocument;
+    let expectedDraftRevision;
     if (typeof releaseId === "string") {
       const prepared = await readPreparedRelease(tableName, releaseId);
       if (!prepared) return jsonResponse(404, { error: "not_found" });
       if (action === "publish") {
+        expectedDraftRevision = prepared.sourceDraftRevision;
+        if (expectedDraftRevision !== undefined) {
+          const draft = await currentDraft();
+          if (
+            draft?.revision !== expectedDraftRevision ||
+            draft.lastReleaseId !== releaseId ||
+            draft.validatedRevision !== expectedDraftRevision ||
+            draft.reviewedRevision !== expectedDraftRevision
+          )
+            return jsonResponse(409, { error: "policy_revision_conflict" });
+        }
         const report = validatePolicy(prepared.document, {
           translations: true,
         });
@@ -719,7 +1035,11 @@ function changeActivePolicy(event, action) {
     } else {
       nextDocument = initialPolicyDocument();
     }
-    const active = { releaseId, revision: current.revision + 1 };
+    const active = {
+      releaseId,
+      revision: current.revision + 1,
+      activatedAt: new Date().toISOString(),
+    };
     const actor =
       adminPrincipal(event).subject || adminPrincipal(event).username;
     const now = new Date().toISOString();
@@ -759,19 +1079,30 @@ function changeActivePolicy(event, action) {
           Item: { ...key(`LIVE#${releaseId}`), releaseId },
         },
       });
-    const draft = await get("DRAFT");
+    const draft = await currentDraft();
+    if (
+      expectedDraftRevision !== undefined &&
+      draft?.revision !== expectedDraftRevision
+    )
+      return jsonResponse(409, { error: "policy_revision_conflict" });
     if (draft) {
       const baseline =
         action === "publish"
           ? { ...nextDocument, baseVersion: policyVersion(current.releaseId) }
           : await draftForRelease(tableName, current.releaseId);
-      if (isDeepStrictEqual(draft.document, baseline)) {
+      if (
+        expectedDraftRevision !== undefined ||
+        isDeepStrictEqual(draft.document, baseline)
+      ) {
         writes.push({
           Update: {
             TableName: tableName,
             Key: key("DRAFT"),
             UpdateExpression:
-              "SET document = :document, revision = :next, updatedAt = :now, updatedBy = :actor REMOVE lastReleaseId",
+              "SET document = :document, revision = :next, updatedAt = :now, updatedBy = :actor" +
+              (releaseId
+                ? ", reviewedRevision = :next REMOVE lastReleaseId, validatedRevision"
+                : " REMOVE lastReleaseId, reviewedRevision, validatedRevision"),
             ConditionExpression: "revision = :revision",
             ExpressionAttributeValues: {
               ":document": nextDocument,

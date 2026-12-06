@@ -10,7 +10,7 @@ import { resolveCategory } from "./category-resolver.js";
 /** @typedef {import("./policy-document.js").PolicyDocument} PolicyDocument */
 /** @typedef {import("./rule-catalog.js").GuidanceCatalog} GuidanceCatalog */
 /** @typedef {Pick<import("../analyzer-client.js").AnalyzerClient, "verifyRubricPublication" | "publishRubricVersion">} Publisher */
-/** @typedef {{releaseId: string, digest: string, analyzerBase: RubricRef, document: PolicyDocument, catalog: GuidanceCatalog}} PreparedRelease */
+/** @typedef {{releaseId: string, digest: string, analyzerBase: RubricRef, sourceDraftRevision?: number, versionNumber?: number, reason?: string, document: PolicyDocument, catalog: GuidanceCatalog}} PreparedRelease */
 /** @typedef {{releaseId: string, policyVersion: string, sourceDigest: string, analyzerBase: RubricRef, rubric: RubricRef, artifactDigest: string}} VerifiedPublication */
 
 export const POLICY_PARTITION = "POLICY_EDITOR";
@@ -245,7 +245,7 @@ export async function publishPreparedPolicyRelease({
   return publication;
 }
 
-/** @typedef {{revision: number, releaseId: string | null}} ActivePolicy */
+/** @typedef {{revision: number, releaseId: string | null, activatedAt?: string}} ActivePolicy */
 /** @param {string} tableName @returns {Promise<ActivePolicy>} */
 export async function readActivePolicy(tableName) {
   const item = await readPolicyItem(tableName, "ACTIVE");
@@ -257,7 +257,11 @@ export async function readActivePolicy(tableName) {
   ) {
     throw new Error("Invalid active policy pointer");
   }
-  return { revision: item.revision, releaseId: item.releaseId };
+  return {
+    revision: item.revision,
+    releaseId: item.releaseId,
+    ...(item.activatedAt ? { activatedAt: item.activatedAt } : {}),
+  };
 }
 
 /** @param {string} tableName @param {string} releaseId */

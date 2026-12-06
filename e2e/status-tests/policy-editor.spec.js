@@ -5,7 +5,9 @@ import { initialPolicyDocument } from "../../backend/src/analysis/guidance/polic
 import {
   validatePolicy,
   compilePolicy,
+  policyTexts,
 } from "../../backend/src/analysis/guidance/policy-document.js";
+import { diffCatalogs } from "../../backend/src/analysis/guidance/rulebase-diff.js";
 import { evaluateCondition } from "../../backend/src/analysis/guidance/evaluator.js";
 
 /** @type {WeakMap<import('@playwright/test').Page,string[]>} */
@@ -18,7 +20,7 @@ test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([]);
 });
 
-/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] @param {boolean} [publicationFixture] @param {boolean} [staleDraftFixture] */
+/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] @param {boolean} [publicationFixture] @param {boolean} [staleDraftFixture] @param {boolean} [stayLive] */
 async function setup(
   page,
   supervisor = true,
@@ -26,11 +28,19 @@ async function setup(
   policyEnabled = true,
   publicationFixture = false,
   staleDraftFixture = false,
+  stayLive = false,
 ) {
   let document = initialPolicyDocument(),
     revision = 0;
   const releaseId = "bf37625e-a5e0-45f3-a342-0bedc321f86a";
   const bundledVersion = document.baseVersion;
+  const bundled = structuredClone(document);
+  let live = structuredClone(bundled);
+  let reviewedRevision = 0;
+  let validatedRevision = 0;
+  /** @type {ReturnType<typeof initialPolicyDocument> | undefined} */
+  let publishedDocument;
+  let hasPublished = false;
   let active = { revision: 0, releaseId: /** @type {string | null} */ (null) };
   if (staleDraftFixture) {
     active = { revision: 2, releaseId: null };
@@ -43,6 +53,23 @@ async function setup(
     document.translations.es = {
       "category.litter.name": "Traducción revisada",
     };
+    const rule = document.rules.find((item) => item.categoryId === "litter");
+    if (!rule) throw new Error("Missing synthetic fixture rule");
+    rule.guidance = "Updated action guidance for review";
+    for (const locale of ["es", "fil", "vi", "zh-Hant"])
+      (document.translations[locale] ??= {})[`rule.${rule.id}.guidance`] =
+        `Reviewed action ${locale}`;
+    document.translations.es[`rule.${rule.id}.label`] =
+      "Updated Spanish instruction";
+  }
+  if (publicationFixture && !staleDraftFixture) {
+    live.translations = Object.fromEntries(
+      ["es", "fil", "vi", "zh-Hant"].map((locale) => [
+        locale,
+        policyTexts(live),
+      ]),
+    );
+    document = structuredClone(live);
   }
   await page.addInitScript(() => {
     /** @type {any} */ (window).GOOD_NEIGHBOR_ADMIN_CONFIG = {
@@ -66,29 +93,71 @@ async function setup(
           createEntities: supervisor,
         },
       };
-    else if (path.endsWith("/policy/draft")) {
+    else if (
+      path.endsWith("/policy/draft") &&
+      route.request().method() === "DELETE"
+    ) {
+      expect(body.revision).toBe(revision);
+      revision = 0;
+      document = structuredClone(live);
+      reviewedRevision = validatedRevision = 0;
+      json = { deleted: true };
+    } else if (path.endsWith("/policy/draft")) {
       if (route.request().method() === "PUT") {
+        expect(body.revision).toBe(revision);
         document = body.document;
         revision++;
       }
       json = {
-        draft: { document, revision },
+        draft: {
+          document,
+          revision,
+          reviewedRevision,
+          validatedRevision,
+          updatedBy: "fixture-admin",
+        },
+        live: { document: live, versionNumber: active.releaseId ? 12 : 11 },
+        draftVersionNumber: active.releaseId ? 13 : 12,
+        draftDiffersFromLive:
+          revision > 0 && JSON.stringify(live) !== JSON.stringify(document),
         activeVersion: active.releaseId
           ? `policy-${active.releaseId}`
           : bundledVersion,
         active,
         activationAvailable: publicationFixture,
       };
+    } else if (path.endsWith("/policy/draft/start")) {
+      if (!revision) revision = 1;
+      json = { draft: { document, revision } };
+    } else if (path.endsWith("/policy/draft/review-translations")) {
+      expect(body.revision).toBe(revision);
+      reviewedRevision = revision;
+      json = { reviewedRevision };
     } else if (path.endsWith("/policy/draft/reset")) {
       expect(body).toEqual({ revision, activeRevision: active.revision });
-      document = initialPolicyDocument();
+      document = structuredClone(live);
       json = { draft: { document, revision: ++revision } };
+    } else if (
+      path.endsWith("/policy/releases") &&
+      route.request().method() === "POST"
+    ) {
+      expect(body.revision).toBe(validatedRevision);
+      json = { release: { releaseId }, revision };
+    } else if (path.includes("/policy/releases/")) {
+      const isBundled = path.endsWith("/bundled");
+      json = {
+        package: {
+          document: isBundled ? bundled : publishedDocument,
+          versionNumber: isBundled ? 11 : 12,
+        },
+      };
     } else if (path.endsWith("/policy/releases")) {
       json = {
-        releases: publicationFixture
+        releases: hasPublished
           ? [
               {
                 releaseId,
+                versionNumber: 12,
                 baseVersion: bundledVersion,
                 status: active.releaseId
                   ? "active"
@@ -107,6 +176,17 @@ async function setup(
     ) {
       expect(body.revision).toBe(active.revision);
       active = { revision: active.revision + 1, releaseId: body.releaseId };
+      if (body.releaseId) {
+        hasPublished = true;
+        live = {
+          ...(publishedDocument ?? document),
+          baseVersion: `policy-${releaseId}`,
+        };
+        publishedDocument = structuredClone(live);
+      } else live = structuredClone(bundled);
+      document = structuredClone(live);
+      revision++;
+
       json = { active };
     } else if (path.endsWith("/policy/translations"))
       json = {
@@ -116,9 +196,37 @@ async function setup(
             : null,
         ),
       };
-    else if (path.endsWith("/policy/validate"))
-      json = validatePolicy(body.document, { translations: body.translations });
-    else if (path.endsWith("/policy/preview"))
+    else if (path.endsWith("/policy/validate")) {
+      if (body.revision !== undefined) {
+        expect(body.revision).toBe(reviewedRevision);
+        validatedRevision = body.revision;
+        json = { ...validatePolicy(document), validatedRevision };
+      } else {
+        const proposed =
+          /** @type {ReturnType<typeof initialPolicyDocument>} */ (
+            body.document
+          );
+        json = {
+          ...validatePolicy(proposed, { translations: body.translations }),
+          diff: diffCatalogs(compilePolicy(live), compilePolicy(proposed)),
+          categoryChanges: proposed.categories.flatMap((category) => {
+            const before = live.categories.find(
+              (item) => item.id === category.id,
+            );
+            return before?.definition === category.definition
+              ? []
+              : [
+                  {
+                    category: category.name,
+                    field: "definition",
+                    before: before?.definition,
+                    after: category.definition,
+                  },
+                ];
+          }),
+        };
+      }
+    } else if (path.endsWith("/policy/preview"))
       json = {
         result: evaluateCondition({
           condition: {
@@ -137,6 +245,10 @@ async function setup(
     await route.fulfill({ json });
   });
   await page.goto("/policies");
+  if (supervisor && policyEnabled && !stayLive) {
+    await page.locator('[data-policy-view="draft"]').click();
+    if (!revision) await page.locator("#policy-start-draft").click();
+  }
 }
 
 test("category and rule tables lead to stacked saved edits", async ({
@@ -160,7 +272,7 @@ test("category and rule tables lead to stacked saved edits", async ({
   const saved = page.waitForRequest(
     (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
   );
-  await page.locator("#policy-save").click();
+  await page.locator("#policy-done").click();
   expect((await saved).postDataJSON().document.categories[0].name).toBe(
     "Example category name",
   );
@@ -178,11 +290,8 @@ test("category and rule tables lead to stacked saved edits", async ({
     page.getByRole("heading", { name: t("admin.policy.result.outcome") }),
   ).toBeVisible();
   await page.locator("#policy-back").click();
-  await page.locator("#policy-validate").click();
-  await expect(
-    page.getByRole("heading", { name: t("admin.policy.valid") }),
-  ).toBeVisible();
-  await expect(page.locator("#policy-release")).toBeDisabled();
+  await expect(page.locator('[data-policy-stage="validate"]')).toBeDisabled();
+  await expect(page.locator('[data-policy-stage="publish"]')).toBeDisabled();
 });
 
 test("Cancel and Back guard edits and restore shared question changes", async ({
@@ -240,7 +349,7 @@ test("failed save retains the edit and does not return to the table", async ({
   await page
     .locator('[data-path="categories/0/name"] input')
     .fill("Example unsaved name");
-  await page.locator("#policy-save").click();
+  await page.locator("#policy-done").click();
   await expect(page.getByRole("alert")).toContainText(
     t("admin.policy.conflict"),
   );
@@ -328,7 +437,7 @@ test("new records save to their tables and browser Back protects an in-progress 
   await page
     .locator('[data-path$="/name"] input')
     .fill("Synthetic new category");
-  await page.locator("#policy-save").click();
+  await page.locator("#policy-done").click();
   const row = page
     .locator("#policy-categories-table tr")
     .filter({ hasText: "Synthetic new category" });
@@ -338,7 +447,7 @@ test("new records save to their tables and browser Back protects an in-progress 
   await page
     .locator('[data-path$="/label"] textarea')
     .fill("Synthetic new instruction");
-  await page.locator("#policy-save").click();
+  await page.locator("#policy-done").click();
   await expect(page.locator("#policy-rules-table")).toContainText(
     "Synthetic new instruction",
   );
@@ -357,73 +466,69 @@ test("new records save to their tables and browser Back protects an in-progress 
   );
 });
 
-test("saving automatically generates missing translations for review", async ({
+test("translations opens the map and lets supervisors review suggestions", async ({
   page,
 }) => {
   await setup(page, true, true);
-  const categoryId = initialPolicyDocument().categories[1].id;
-  await page.locator(`[data-edit-category="${categoryId}"]`).click();
-  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
-  const knownCategory = page.locator(
-    `[data-translation="category.${categoryId}.name"][data-locale="es"] textarea`,
+  /** @type {string[]} */
+  const requestedSources = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/policy/translations"))
+      requestedSources.push(...request.postDataJSON().texts);
+  });
+  await expect(page.locator("#policy-translations-map")).toHaveCount(0);
+  await page.locator('[data-policy-stage="translations"]').click();
+  await expect(page.locator("#policy-categories-table")).toHaveCount(0);
+  const map = page.locator("#policy-translations-map");
+  await expect(map).toBeVisible();
+  await expect(map.locator("h3")).toHaveCount(1);
+  await expect(map.locator("h3")).toContainText("Example source for review");
+  const litterRule = initialPolicyDocument().rules.find(
+    (rule) => rule.categoryId === "litter",
   );
-  await expect(knownCategory).not.toHaveValue("");
-  await page.locator("#policy-cancel").click();
-
-  // The save persists existing values and starts suggestion generation afterward.
-  const save = () =>
-    page.waitForRequest(
-      (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
-    );
-  let saved = save();
-  await page.locator("#policy-save").click();
-  let translations = (await saved).postDataJSON().document.translations;
-  expect(translations.es["category.litter.name"]).toBe("Traducción revisada");
-  expect(translations.fil["category.litter.name"]).toBeUndefined();
-  await expect(page.locator("[data-suggestion]")).toHaveCount(3);
-  await expect(page.locator("#policy-release")).toBeDisabled();
-
-  await page.locator('[data-edit-category="litter"]').click();
-  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
-  await expect(page.locator("#policy-inline-suggestions li")).toHaveCount(3);
-  await expect(page.locator("#policy-inline-suggestions")).toContainText(
-    "Sample fil",
-  );
-  await page.locator("#policy-review-suggestions").click();
-  await expect(page.locator("#policy-review-title")).toBeFocused();
-
-  await page
-    .locator('[data-suggestion="0"] textarea')
-    .fill("Reviewed Filipino example");
-  await page.locator('[data-suggestion="1"] textarea').fill("");
-  page.once("dialog", (dialog) => dialog.dismiss());
+  await expect(map.locator("h4")).toContainText(litterRule?.label ?? "");
+  await expect(map.locator("tbody textarea")).toHaveCount(9);
+  await expect(
+    map.locator(`[data-translation="rule.${litterRule?.id}.label"]`),
+  ).toHaveCount(1);
+  expect(requestedSources).toEqual(Array(3).fill("Example source for review"));
+  await expect(
+    map.getByText("Updated action guidance for review"),
+  ).toBeVisible();
+  await expect(map.getByText("Bulky items", { exact: true })).toHaveCount(0);
+  await expect(page.locator("textarea[data-suggestion]")).toHaveCount(3);
+  await expect(
+    page.locator('[data-translation="category.litter.name"][data-locale="es"]'),
+  ).toHaveValue("Traducción revisada");
+  const first = page.locator("textarea[data-suggestion]").first();
+  await first.fill("Reviewed Filipino example");
   await page.locator("#policy-reload").click();
-  await expect(page.locator('[data-suggestion="0"] textarea')).toHaveValue(
-    "Reviewed Filipino example",
+  const dialog = page.getByRole("dialog", { name: t("admin.policy.reload") });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: t("admin.policy.cancel") }).click();
+  await expect(first).toHaveValue("Reviewed Filipino example");
+
+  const saved = page.waitForRequest(
+    (r) =>
+      r.url().endsWith("/policy/draft") &&
+      r.method() === "PUT" &&
+      r.postDataJSON().document.translations.fil?.["category.litter.name"] ===
+        "Reviewed Filipino example",
   );
-  await page.locator("#policy-accept-suggestions").click();
-  await expect(page.locator("[data-suggestion]")).toHaveCount(0);
-  saved = save();
-  await page.locator("#policy-save").click();
-  translations = (await saved).postDataJSON().document.translations;
+  await page.locator("#policy-review-complete").click();
+  const translations = (await saved).postDataJSON().document.translations;
   expect(translations.es["category.litter.name"]).toBe("Traducción revisada");
-  expect(translations.fil["category.litter.name"]).toBe(
-    "Reviewed Filipino example",
-  );
-  expect(translations.vi["category.litter.name"]).toBeUndefined();
+  expect(translations.vi["category.litter.name"]).toBe("Sample vi");
   expect(translations["zh-Hant"]["category.litter.name"]).toBe(
     "Sample zh-Hant",
   );
-  await expect(page.locator("#policy-save-state")).toHaveText(
-    t("admin.policy.savedState"),
-  );
-  await expect(page.locator("[data-suggestion]")).toHaveCount(0);
-  await expect(page.locator("#policy-fill-translations")).toBeEnabled();
-  await page.locator("#policy-fill-translations").click();
-  await expect(page.locator("[data-suggestion]")).toHaveCount(1);
-  await expect(page.locator('[data-suggestion="0"] textarea')).toHaveValue(
-    "Sample vi",
-  );
+  for (const [field, source] of Object.entries(
+    policyTexts(initialPolicyDocument()),
+  )) {
+    if (!source.trim()) continue;
+    for (const locale of ["es", "fil", "vi", "zh-Hant"])
+      expect(translations[locale][field]?.trim()).toBeTruthy();
+  }
 });
 
 test("changing the agency preset clears translations for the old agency", async ({
@@ -438,7 +543,10 @@ test("changing the agency preset clears translations for the old agency", async 
 
   await page.locator('[data-category-rules="litter"]').click();
   await page.locator('[data-edit-rule="LITTER-1"]').click();
-  await page.getByText(t("admin.policy.translations"), { exact: true }).click();
+  await page
+    .locator("summary")
+    .filter({ hasText: t("admin.policy.translations") })
+    .click();
   await page
     .locator(
       '[data-translation="rule.LITTER-1.agency"][data-locale="es"] textarea',
@@ -456,7 +564,7 @@ test("changing the agency preset clears translations for the old agency", async 
   const saved = page.waitForRequest(
     (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
   );
-  await page.locator("#policy-save").click();
+  await page.locator("#policy-done").click();
   const { document: edited } =
     /** @type {{document: ReturnType<typeof initialPolicyDocument>}} */ (
       (await saved).postDataJSON()
@@ -493,43 +601,207 @@ test("release history loads older pages without replacing the newest releases", 
     });
   });
   await page.reload();
+  await page
+    .getByRole("button", { name: t("admin.policy.releasesNav"), exact: true })
+    .click();
   const entries = page.locator("#policy-release-history li");
   await expect(entries).toHaveCount(1);
   await page.locator("#policy-load-older-releases").click();
   await expect(entries).toHaveCount(2);
   await expect(entries.first()).toContainText(newer.reason);
   await expect(entries.last()).toContainText(older.reason);
-  await expect(entries.last().locator("[data-download]")).toBeFocused();
+  await expect(entries.last().locator("[data-inspect-release]")).toBeFocused();
   await expect(page.locator("#policy-load-older-releases")).toHaveCount(0);
 });
 
 test("keyboard publication and rollback update release history", async ({
   page,
 }) => {
-  await setup(page, true, false, true, true);
+  await setup(page, true, false, true, true, false, true);
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.liveRubric") }),
+  ).toBeVisible();
+  await expect(page.locator("[data-edit-category]")).toHaveCount(0);
+  await expect(page.locator("#policy-progress")).toHaveCount(0);
+  const startDraft = page.getByRole("button", {
+    name: t("admin.policy.startDraft"),
+  });
+  await expect(startDraft).toHaveCount(0);
+  await page.locator('[data-policy-view="draft"]').click();
+  await expect(startDraft).toBeFocused();
+  await expect(page.locator("#policy-progress")).toHaveCount(0);
+  await expect(page.locator("#policy-categories-table")).toHaveCount(0);
+  await expect(page.locator("#policy-view-title")).toHaveCount(0);
+  await startDraft.click();
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.sharedDraft") }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: t("admin.policy.matchesLive") }),
+  ).toBeVisible();
+  await expect(page.getByText("v12 (draft)", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: t("admin.policy.liveNav"), exact: true }),
+  ).toBeVisible();
+  const stage = page.locator("#policy-progress [aria-current=step]");
+  await expect(page.locator("#policy-progress li")).toHaveCount(4);
+  await expect(stage).toHaveText(t("admin.policy.edit"));
+  await expect(
+    page.locator('[data-policy-stage="translations"]'),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: t("admin.policy.save"), exact: true }),
+  ).toHaveCount(0);
+  const makeEdits = page.getByRole("tab", {
+    name: t("admin.policy.makeEdits"),
+  });
+  const compare = page.getByRole("tab", {
+    name: t("admin.policy.compareLive"),
+  });
+  await expect(makeEdits).toHaveAttribute("aria-selected", "true");
+  await makeEdits.press("ArrowRight");
+  await expect(compare).toBeFocused();
+  await expect(
+    page.getByRole("tabpanel", { name: t("admin.policy.compareLive") }),
+  ).toContainText(t("admin.policy.matchesLive"));
+  await expect(page.locator("#policy-categories-table")).toHaveCount(0);
+  await compare.press("Home");
+  await expect(makeEdits).toBeFocused();
+  await expect(page.locator("#policy-categories-table")).toBeVisible();
+  await page.locator('[data-edit-category="litter"]').click();
+  await page
+    .locator('[data-path="categories/0/definition"] textarea')
+    .fill("Synthetic revised recognition guidance.");
+  const autosaved = page.waitForRequest(
+    (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
+  );
+  await autosaved;
+  await expect(page.locator("#policy-save-state wa-spinner")).toBeVisible();
+  await expect(page.locator("#policy-save-state")).not.toHaveAttribute("title");
+  await expect(
+    page.locator('#policy-save-state wa-icon[name="check"]'),
+  ).toBeVisible();
+  await expect(page.locator("#policy-save-state")).toHaveText(
+    t("admin.policy.sharedChangesSaved"),
+  );
+  await expect(page.locator("#policy-save-state")).toHaveAttribute(
+    "title",
+    `${t("admin.policy.latestChangesSavedCloud")} · ${t("admin.policy.lastSavedBy", { user: "fixture-admin" })}`,
+  );
+  await expect(
+    page.getByText(t("admin.policy.lastSavedBy", { user: "fixture-admin" }), {
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText(t("admin.policy.moreOptions"), { exact: true }),
+  ).toHaveCount(0);
+  await expect(stage).toHaveText(t("admin.policy.edit"));
+  await page.locator("#policy-done").click();
+  await compare.click();
+  await expect(
+    page.getByRole("tabpanel", { name: t("admin.policy.compareLive") }),
+  ).toContainText("Synthetic revised recognition guidance.");
+  await page.locator('[data-policy-stage="translations"]').press("Enter");
+  await expect(stage).toHaveText(t("admin.policy.checkTranslationsStep"));
+  await expect(page.locator("#policy-categories-table")).toHaveCount(0);
+  await page.locator("#policy-review-complete").click();
+  await expect(stage).toHaveText(t("admin.policy.validate"));
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.valid") }),
+  ).toBeFocused();
+  await page.locator("#policy-get-ready").click();
+  await expect(stage).toHaveText(t("admin.policy.publish"));
+  await expect(
+    page.getByText(t("admin.policy.publishToAppHelp")),
+  ).toBeVisible();
+  await expect(page.locator("#policy-release")).toBeDisabled();
+  await page.locator("#policy-reason textarea").fill("Synthetic review");
   page.on("dialog", (dialog) => dialog.accept());
-  const publish = page.locator('[data-activation="publish"]');
+  const publish = page.locator("#policy-release");
   await publish.focus();
   await expect(publish).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.liveRubric") }),
+  ).toBeVisible();
+  await expect(
+    page.locator("#policy-view-title + .policy-rubric-version"),
+  ).toHaveText("v12");
+  await page.locator('[data-policy-view="draft"]').click();
+  await expect(page.getByText("v13 (draft)", { exact: true })).toBeVisible();
+  await page.locator('[data-edit-category="litter"]').click();
+  await page
+    .locator('[data-path="categories/0/definition"] textarea')
+    .fill("Synthetic pending draft after publication.");
+  await page
+    .getByRole("button", { name: t("admin.policy.liveNav"), exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.liveRubric") }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: t("admin.policy.releasesNav"), exact: true })
+    .click();
   await expect(page.locator("#policy-release-history")).toContainText(
     t("admin.policy.activeStatus"),
   );
-  const rollback = page.locator(
-    '[data-activation="rollback"][data-release=""]',
+  await page.locator('[data-inspect-release=""]').click();
+  await expect(page.locator("#policy-release-detail-title")).toContainText(
+    "v11",
   );
+  const rollback = page.locator("#policy-make-live");
   await rollback.focus();
   await expect(rollback).toBeFocused();
   await page.keyboard.press("Enter");
+  const confirmation = page.getByRole("dialog");
+  await expect(confirmation).toContainText("v11");
+  await expect(confirmation).toContainText(
+    t("admin.policy.restoreReleaseHelp"),
+  );
+  await expect(confirmation).toContainText(
+    t("admin.policy.restoreReleaseDraftWarning"),
+  );
+  await confirmation
+    .getByRole("button", { name: t("admin.policy.cancel"), exact: true })
+    .click();
+  await expect(confirmation).toBeHidden();
+  await expect(rollback).toBeFocused();
+  await rollback.click();
+  await confirmation
+    .getByRole("button", { name: t("admin.policy.makeVersionLive") })
+    .click();
+  await expect(page.locator("#policy-message")).toHaveText(
+    t("admin.policy.rollbackComplete"),
+  );
   await expect(page.locator("#policy-release-history")).toContainText(
     t("admin.policy.publishedStatus"),
   );
-  await expect(page.locator("#policy-view-title")).toBeFocused();
+  await page
+    .getByRole("button", {
+      name: t("admin.policy.inspectNamedRelease", { version: "v12" }),
+    })
+    .click();
+  await expect(page.locator("#policy-release-detail-title")).toHaveText("v12");
+  await page
+    .getByText(initialPolicyDocument().categories[0].name, { exact: true })
+    .click();
+  await expect(
+    page.getByText("Synthetic revised recognition guidance.", { exact: true }),
+  ).toBeVisible();
   const accessibility = await new AxeBuilder({ page })
     .include("policy-editor")
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
   expect(accessibility.violations).toEqual([]);
+  await page.locator("#policy-make-live").click();
+  await expect(confirmation).toContainText("v12");
+  await confirmation
+    .getByRole("button", { name: t("admin.policy.makeVersionLive") })
+    .click();
+  await expect(page.locator("#policy-release-history")).toContainText(
+    t("admin.policy.activeStatus"),
+  );
 });
 
 test("resets a stale shared draft after confirmation", async ({ page }) => {
@@ -550,4 +822,96 @@ test("resets a stale shared draft after confirmation", async ({ page }) => {
   await expect(page.locator("#policy-categories-table")).not.toContainText(
     "Stale draft title",
   );
+});
+
+test("restore pauses autosave and deletion returns to the live rubric", async ({
+  page,
+}) => {
+  await setup(page);
+  const before = initialPolicyDocument().categories[0].name;
+  await page.locator('[data-edit-category="litter"]').click();
+  await page
+    .locator('[data-path="categories/0/name"] input')
+    .fill("Unsaved text to restore");
+  await page.locator("#policy-reload").click();
+  const restore = page.getByRole("dialog", { name: t("admin.policy.reload") });
+  await expect(restore).toBeVisible();
+  await restore
+    .getByRole("button", { name: t("admin.policy.restoreDraft") })
+    .click();
+  await expect(page.locator("#policy-categories-table")).toContainText(before);
+  await expect(page.locator("#policy-categories-table")).not.toContainText(
+    "Unsaved text to restore",
+  );
+
+  await page.locator("#policy-delete-draft").click();
+  const deletion = page.getByRole("dialog", {
+    name: t("admin.policy.deleteDraft"),
+  });
+  await deletion
+    .getByRole("button", { name: t("admin.policy.cancel") })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.sharedDraft") }),
+  ).toBeVisible();
+  await page.locator("#policy-delete-draft").click();
+  await deletion
+    .getByRole("button", { name: t("admin.policy.deleteDraft") })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: t("admin.policy.liveRubric") }),
+  ).toBeVisible();
+  const startDraft = page.getByRole("button", {
+    name: t("admin.policy.startDraft"),
+  });
+  await expect(startDraft).toHaveCount(0);
+  await page.locator('[data-policy-view="draft"]').click();
+  await expect(startDraft).toBeVisible();
+});
+
+test("entering translations saves the latest edit after an in-flight autosave", async ({
+  page,
+}) => {
+  await setup(page);
+  const draft = "**/admin/v1/policy/draft";
+  /** @type {{revision: number, document: ReturnType<typeof initialPolicyDocument>}[]} */
+  const writes = [];
+  let releaseFirst = () => {};
+  const waitForRelease = new Promise((resolve) => {
+    releaseFirst = () => resolve(undefined);
+  });
+  await page.route(draft, async (route) => {
+    if (route.request().method() === "PUT") {
+      const payload = route.request().postDataJSON();
+      writes.push(payload);
+      if (writes.length === 1) await waitForRelease;
+    }
+    await route.fallback();
+  });
+  await page.locator('[data-edit-category="litter"]').click();
+  const definition = page.locator(
+    '[data-path="categories/0/definition"] textarea',
+  );
+  const first = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/policy/draft") && request.method() === "PUT",
+  );
+  await definition.fill("First synthetic edit");
+  await first;
+  await definition.fill("Latest synthetic edit");
+  await page.locator('[data-policy-stage="translations"]').click();
+  releaseFirst();
+  await expect(
+    page.getByText(t("admin.policy.noTranslationChanges")),
+  ).toBeVisible();
+  await expect(page.locator("#policy-translations-map")).toHaveCount(0);
+  expect(
+    writes.map(({ revision, document }) => [
+      revision,
+      document.categories[0].definition,
+    ]),
+  ).toEqual([
+    [1, "First synthetic edit"],
+    [2, "Latest synthetic edit"],
+  ]);
 });

@@ -132,12 +132,170 @@ describe("supervisor policy authoring", () => {
       ).toBe(403);
     expect(send).not.toHaveBeenCalled();
   });
+  it("starts one shared draft and returns the winner on concurrent creation", async () => {
+    const first = { revision: 1, document: initialPolicyDocument() };
+    send
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        Object.assign(new Error("conflict"), {
+          name: "TransactionCanceledException",
+        }),
+      )
+      .mockResolvedValueOnce({ Item: first });
+    expect(await call(handlers.startPolicyDraft, event({}))).toEqual({
+      status: 200,
+      body: { draft: first },
+    });
+    expect(send.mock.calls[2][0].input.TransactItems).toMatchObject([
+      {
+        ConditionCheck: {
+          Key: { sk: "ACTIVE" },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      },
+      {
+        Put: {
+          Item: { sk: "DRAFT", revision: 1 },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      },
+    ]);
+  });
+
+  it("keeps the live display version separate from draft autosave revisions", async () => {
+    const releaseId = "79371747-e11c-4a16-8add-c4208cb62c49";
+    const policyVersion = `policy-${releaseId}`;
+    const document = initialPolicyDocument();
+    const draft = {
+      revision: 87,
+      document: { ...document, baseVersion: policyVersion },
+    };
+    const digest = "a".repeat(64);
+    const analyzerBase = { id: "good-neighbor-app", version: "3.0.0" };
+    send
+      .mockResolvedValueOnce({ Item: draft })
+      .mockResolvedValueOnce({ Item: { revision: 2, releaseId } })
+      .mockResolvedValueOnce({
+        Item: {
+          releaseId,
+          policyVersion,
+          sourceDigest: digest,
+          artifactDigest: digest,
+          analyzerBase,
+          rubric: { id: analyzerBase.id, version: `release-${releaseId}` },
+        },
+      })
+      .mockResolvedValueOnce({
+        Item: {
+          releaseId,
+          versionNumber: 12,
+          document,
+          analyzerBase,
+          digest,
+          catalog: { policyVersion },
+        },
+      });
+    expect(await call(handlers.getPolicyDraft, event({}))).toMatchObject({
+      status: 200,
+      body: { live: { versionNumber: 12 }, draftVersionNumber: 13 },
+    });
+  });
+
+  it("deletes only the requested revision and starts its successor with a new revision", async () => {
+    const document = initialPolicyDocument();
+    send.mockResolvedValueOnce({ Item: { revision: 5, document } });
+    expect(
+      (await call(handlers.deletePolicyDraft, event({ revision: 4 }))).status,
+    ).toBe(409);
+    send
+      .mockResolvedValueOnce({ Item: { revision: 5, document } })
+      .mockResolvedValueOnce({});
+    expect(
+      (await call(handlers.deletePolicyDraft, event({ revision: 5 }))).body
+        .deleted,
+    ).toBe(true);
+    const tombstone = send.mock.lastCall?.[0].input.Item;
+    expect(tombstone).toMatchObject({
+      sk: "DRAFT",
+      type: "deletedPolicyDraft",
+      revision: 6,
+    });
+    expect(tombstone.document).toBeUndefined();
+    send
+      .mockResolvedValueOnce({ Item: tombstone })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    expect(await call(handlers.startPolicyDraft, event({}))).toMatchObject({
+      status: 201,
+      body: { draft: { revision: 7, document } },
+    });
+    expect(send.mock.lastCall?.[0].input.TransactItems[1].Put).toMatchObject({
+      ConditionExpression: "revision = :revision",
+      ExpressionAttributeValues: { ":revision": 6 },
+    });
+  });
+
+  it("requires completed translation review before stamping a saved revision as validated", async () => {
+    const document = initialPolicyDocument();
+    document.categories = document.categories.filter(
+      (c) => c.name === "Litter",
+    );
+    document.rules = document.rules.filter(
+      (r) => r.categoryId === document.categories[0].id,
+    );
+    document.questions = [];
+    document.categories[0].definition = "Synthetic corrected definition";
+    const draft = { revision: 3, document };
+    send.mockResolvedValueOnce({ Item: draft }).mockResolvedValueOnce({});
+    expect(
+      (await call(handlers.reviewPolicyTranslations, event({ revision: 3 })))
+        .status,
+    ).toBe(422);
+    send.mockResolvedValueOnce({ Item: draft }).mockResolvedValueOnce({});
+    expect(
+      (await call(handlers.validatePolicyDraft, event({ revision: 3 }))).status,
+    ).toBe(409);
+    document.translations = Object.fromEntries(
+      ["es", "fil", "vi", "zh-Hant"].map((locale) => [
+        locale,
+        policyTexts(document),
+      ]),
+    );
+    send
+      .mockResolvedValueOnce({ Item: draft })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    expect(
+      await call(handlers.reviewPolicyTranslations, event({ revision: 3 })),
+    ).toEqual({ status: 200, body: { reviewedRevision: 3 } });
+    send
+      .mockResolvedValueOnce({ Item: { ...draft, reviewedRevision: 3 } })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    expect(
+      await call(handlers.validatePolicyDraft, event({ revision: 3 })),
+    ).toMatchObject({
+      status: 200,
+      body: { valid: true, validatedRevision: 3 },
+    });
+    expect(send.mock.lastCall?.[0].input.TransactItems[1].Update).toMatchObject(
+      {
+        ConditionExpression:
+          "revision = :revision AND reviewedRevision = :revision",
+        ExpressionAttributeNames: { "#field": "validatedRevision" },
+      },
+    );
+  });
+
   it("returns a read-only initial draft without writing or switching the active catalog", async () => {
     send.mockResolvedValue({});
     const result = await call(handlers.getPolicyDraft, event({}));
     expect(result.status).toBe(200);
     expect(result.body.activationAvailable).toBe(true);
     expect(result.body.draft.revision).toBe(0);
+    expect(result.body.live.versionNumber).toBe(11);
+    expect(result.body.draftVersionNumber).toBe(12);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
   });
@@ -164,21 +322,48 @@ describe("supervisor policy authoring", () => {
     );
   });
   it("retains the starter category name when the first save renames it", async () => {
-    const document = initialPolicyDocument();
+    const before = initialPolicyDocument();
+    const document = structuredClone(before);
     const category = document.categories[0];
     const original = category.name;
     category.name = "Synthetic first rename";
-    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    send
+      .mockResolvedValueOnce({ Item: { revision: 1, document: before } })
+      .mockResolvedValueOnce({});
 
     const result = await call(
       handlers.savePolicyDraft,
-      event({ revision: 0, document }),
+      event({ revision: 1, document }),
     );
     expect(result.status).toBe(200);
     expect(result.body.draft.document.categories[0].aliases).toContain(
       original,
     );
     expect(send.mock.calls[1][0]).toBeInstanceOf(PutCommand);
+  });
+
+  it("rejects saving before the shared draft starts and rejects baseline replacement", async () => {
+    const document = initialPolicyDocument();
+    send.mockResolvedValueOnce({});
+    expect(
+      (await call(handlers.savePolicyDraft, event({ revision: 0, document })))
+        .status,
+    ).toBe(409);
+    send.mockResolvedValueOnce({ Item: { revision: 1, document } });
+    expect(
+      (
+        await call(
+          handlers.savePolicyDraft,
+          event({
+            revision: 1,
+            document: { ...document, baseVersion: "other-policy" },
+          }),
+        )
+      ).body.error,
+    ).toBe("policy_base_changed");
+    expect(
+      send.mock.calls.every(([command]) => command instanceof GetCommand),
+    ).toBe(true);
   });
 
   it("rejects a rename that would persist more than 30 aliases", async () => {
@@ -208,13 +393,15 @@ describe("supervisor policy authoring", () => {
     ).toBe(409);
     expect(send).toHaveBeenCalledTimes(1);
     send.mockReset();
-    send.mockResolvedValueOnce({}).mockRejectedValueOnce(
-      Object.assign(new Error("race"), {
-        name: "ConditionalCheckFailedException",
-      }),
-    );
+    send
+      .mockResolvedValueOnce({ Item: { revision: 1, document } })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("race"), {
+          name: "ConditionalCheckFailedException",
+        }),
+      );
     expect(
-      (await call(handlers.savePolicyDraft, event({ revision: 0, document })))
+      (await call(handlers.savePolicyDraft, event({ revision: 1, document })))
         .status,
     ).toBe(409);
   });
@@ -280,7 +467,14 @@ describe("supervisor policy authoring", () => {
       ]),
     );
     send
-      .mockResolvedValueOnce({ Item: { revision: 2, document } })
+      .mockResolvedValueOnce({
+        Item: {
+          revision: 2,
+          reviewedRevision: 2,
+          validatedRevision: 2,
+          document,
+        },
+      })
       .mockResolvedValueOnce({});
     const result = await call(
       handlers.createPolicyRelease,
@@ -295,11 +489,12 @@ describe("supervisor policy authoring", () => {
     const transaction = send.mock.calls[2][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
     expect(transaction.input.TransactItems).toHaveLength(2);
+    expect(transaction.input.TransactItems[0].Put.Item.versionNumber).toBe(12);
     expect(
       transaction.input.TransactItems[0].Put.Item.catalog.rules[0].category,
     ).toBe("Litter");
     expect(transaction.input.TransactItems[1].Update.ConditionExpression).toBe(
-      "revision = :revision",
+      "revision = :revision AND validatedRevision = :revision AND attribute_not_exists(lastReleaseId)",
     );
     expect(JSON.stringify(transaction.input)).not.toContain('"sk":"ACTIVE"');
   });
@@ -526,6 +721,18 @@ describe("supervisor policy authoring", () => {
     });
     expect(second.body.releases).toEqual([releases[0]]);
     expect(second.body.nextCursor).toBeNull();
+  });
+
+  it("returns the bundled rubric as a versioned release preview", async () => {
+    const result = await call(
+      handlers.getPolicyRelease,
+      event({}, "compliance-supervisor", { releaseId: "bundled" }),
+    );
+    expect(result.status).toBe(200);
+    expect(result.body.package).toEqual({
+      versionNumber: 11,
+      document: initialPolicyDocument(),
+    });
   });
 
   it("downloads the frozen compiled artifacts instead of rebuilding them with newer code", async () => {

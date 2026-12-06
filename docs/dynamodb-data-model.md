@@ -1052,14 +1052,16 @@ Supervisor-only policy authoring uses the existing table without a GSI:
 
 | Record | PK | SK | Attributes |
 | --- | --- | --- | --- |
-| Shared policy draft | `POLICY_EDITOR` | `DRAFT` | `document`, numeric `revision`, `updatedAt`, `updatedBy`, optional `lastReleaseId` |
-| Immutable prepared policy | `POLICY_EDITOR` | `RELEASE#<UUID>` | `document`, frozen `catalog` / CSV artifacts and analyzer-base manifest, `releaseId`, `digest`, `baseVersion`, `reason`, `createdAt`, `createdBy`, `status: prepared` |
+| Shared policy draft | `POLICY_EDITOR` | `DRAFT` | `document`, numeric `revision`, `updatedAt`, `updatedBy`, optional `reviewedRevision`, `validatedRevision`, `lastReleaseId` |
+| Immutable prepared policy | `POLICY_EDITOR` | `RELEASE#<UUID>` | `document`, frozen `catalog` / CSV artifacts and analyzer-base manifest, user-facing `versionNumber`, `releaseId`, `digest`, `baseVersion`, `reason`, `createdAt`, `createdBy`, `status: prepared` |
 | Verified analyzer publication | `POLICY_EDITOR` | `PUBLICATION#<releaseId>` | `releaseId`, `policyVersion`, `sourceDigest`, `analyzerBase`, `rubric`, `artifactDigest`. Conditionally created after exact analyzer readback and joined to the frozen prepared release on lookup. |
 
 Saving checks the expected draft revision; first save requires a nonexistent item.
-Preparing a release writes its immutable record and advances the draft revision
-in one transaction. `ACTIVE` stores the active `releaseId` (null for bundled)
-and numeric `revision`. An activation transaction conditionally advances that
+Deleting the shared draft replaces its contents with a revision-only marker.
+A new draft increments that revision so an old editor cannot write to it.
+Preparing a release writes its immutable record and links it to the validated
+draft revision in one transaction. `ACTIVE` stores the active `releaseId` (null for bundled)
+numeric `revision`, and `activatedAt`. An activation transaction conditionally advances that
 revision, adds `ACTIVATION#<revision>` with actor, timestamp, and old and new
 release IDs, and records rollback eligibility with `LIVE#<UUID>`. Check creation
 reads the active pointer, and guidance resolves the immutable published catalog

@@ -13,8 +13,9 @@ names as aliases. Severity zero continues to mean no actionable concern.
 
 Drafts are shared and revisioned using conditional DynamoDB writes. Incomplete
 policy content can be saved. A release is an immutable snapshot with its author,
-reason, source revision, and SHA-256 document digest. Preparing a release advances
-the draft revision in the same transaction that writes the release.
+reason, source revision, and SHA-256 document digest. Preparing a release links
+the saved, validated draft revision to its immutable release in the same
+transaction. A retry can reuse that link until the draft is saved again.
 
 Release validation uses the production evaluator across severity levels,
 boolean answers, weekdays, and every schedule boundary. Schedules retain the

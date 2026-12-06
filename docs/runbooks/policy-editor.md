@@ -2,7 +2,7 @@
 
 System → Categories and rules (`/policies`) is restricted to Compliance
 supervisors. Every API handler enforces the role; navigation is not the authority
-boundary. The authoring APIs leave the running policy in place.
+boundary. Only publication and rollback change the running policy.
 
 The editor defaults off. For local testing, set `POLICY_EDITOR_ENABLED=true`
 in `.env.local` and restart the local API. In deployed dev, enable
@@ -13,27 +13,29 @@ to Sites, and the policy API returns 404.
 
 ## Draft workflow
 
-The opening view is a category table. Each row has Edit and Rules actions; Add
-category appears below the table. Rules opens that category's rule table, with
-Edit on each rule and Create rule below. Editors open as stacked views. Save
-persists the shared draft and returns to the owning table only after success;
-failed or conflicting saves retain the editor and its values. Cancel and the
-editor's Back control restore the complete pre-edit snapshot, including shared
-questions and translations, and confirm before discarding changes. New records
-remain provisional until Save. Leaving the page or using browser Back also
-guards unsaved work.
+The editor opens on the read-only live rubric. Select **Draft** to open the
+shared draft. If there is no draft, select **Start new draft** to create it.
+**Draft rubric** shows the next version after the live rubric. Autosaves
+preserve that display version. The four draft screens are **Edit**,
+**Check translations**, **Validate draft**, and **Publish**.
+
+Edits autosave after a short pause. **Done** returns from a category or rule
+form to its table. Cancel and the editor's Back control can discard changes
+since the last accepted save. **Restore from saved version** discards local
+edits and pending suggestions after confirmation and reloads the shared draft.
+**Delete draft** removes the shared draft for all supervisors after confirmation
+and returns to the live rubric. The live release and history are preserved.
 
 Every editable field has an independent, keyboard-operable information button
 using the existing `circle-info` icon. It toggles a plain-language explanation
 below the label and above the control. Explanations describe the field's purpose,
 its effect on staff advice, and relevant pitfalls; opening help never changes the
-draft. The same pattern covers translations, scenario testing, and imports.
+draft. The same pattern covers translations and scenario testing.
 
-The first read creates an in-memory preview from the current `activeCatalog()`
-and the bundled category source. It does not write a database item. Save persists
-the shared draft with an expected revision. An incomplete draft may contain empty
-policy text, but must have the supported document shape. Invalid numeric input
-or a malformed document cannot be saved. JSON export is available before saving.
+Each autosave checks the expected shared draft revision. The draft may
+contain incomplete policy text. Invalid numeric input or a malformed document
+cannot be saved. When a save conflicts, the editor retains local work until the
+supervisor restores the latest saved version.
 
 The editor supports all eight category fields and all eighteen current rule
 columns. IDs are generated; weighting is inherited; questions have independent
@@ -53,16 +55,14 @@ retained. Categories, questions, task instructions, button wording, supporting
 guidance, and agency names use stable translation keys. Recognition-only prompt
 fields remain English. The admin console remains English by design.
 
-The editor fills blank fields from matching English text in the existing
-rulebook catalogs. Saving a draft starts translation generation for missing
-fields. Saving edits to the English source starts a new pass. **Fill missing
-translations** lets a supervisor start generation or retry. Generation sends
-the remaining policy text to the analyzer translation service. Suggestions are editable
-in the review section. Clear any suggestion you want to skip, then select
-**Apply reviewed translations**, save, and validate. Suggestions stay out of
-the draft until applied. If the service returns only some translations, review
-those first and retry or fill the rest manually. The local API uses the same
-analyzer configuration as the translation worker.
+Once the draft differs from live, **Check translations** saves pending edits
+and shows changed text and translations, grouped by category and response rule.
+The editor reuses exact catalog matches and requests suggestions only for the
+remaining changed text. Use **Update translations** to retry, or enter missing
+translations manually. Suggestions stay out of the draft until you select
+**Confirm translations**. An edit that does not affect translatable text shows
+an empty review. The local API uses the same analyzer configuration as the
+translation worker.
 
 Validation reports actionable paths and example scenarios, with links to the
 affected category/rule. It checks all severities 1–5, boolean combinations, all
@@ -81,12 +81,13 @@ particular spring-transition date.
 
 ## Prepared releases and operational limits
 
-Save, enable translation validation, and validate before preparing a release.
-The server revalidates the stored revision, requires a nonempty change reason,
-and rejects an outdated `baseVersion`. It atomically writes the immutable package
-and increments the draft revision. It does not activate anything. There is no
-override for failed validation. Unresolved source-policy conflicts may be saved
-as drafts but cannot be prepared as releases.
+Selecting **Check translations** finishes saving pending edits, reuses exact
+catalog matches, and requests suggestions for untranslated or changed text. The
+map shows the changed English source or translations in context. **Confirm translations**
+saves the reviewed values and starts validation. Once the saved revision passes,
+select **Get ready to publish**, enter a change reason, and select **Publish to
+app**. The server requires the same validated revision and live baseline. If
+activation fails after preparation, retrying uses the same immutable release.
 
 Packages contain the structured document, document digest, compiled guidance
 catalog, category CSV, rule CSV, and activation prerequisites. Compiled artifacts
@@ -105,7 +106,7 @@ artifact. It verifies the stored artifact digest, base, release provenance, and
 category contract before recording the verified binding. Retrying the same
 release after a failed local write uses the same analyzer version and content.
 
-Select **Publish** beside a prepared release based on the live policy. The
+Enter a change reason and select **Publish to app** in the draft workflow. The
 server verifies the analyzer artifact before atomically switching the active
 pointer. Select **Roll back** beside a previously live release, or **Restore
 bundled policy**, to switch the pointer back. New checks use the selected pair.
@@ -114,9 +115,9 @@ translations. Disabling the editor flag removes the controls and API access
 while the selected release continues to serve checks.
 
 An unchanged shared draft follows the live release. If a different draft is
-already saved, activation preserves it. Export and review any edits before
-replacing a stale draft. Select **Start from live policy** to load the current
-release as the new draft, then reapply the edits you want to keep. This action
+already saved, activation preserves it. Review any edits you want to keep before
+replacing a stale draft. Select **Start from live policy** to replace it with the
+current release, then reapply those edits. This action
 checks both the draft revision and the active release revision before writing.
 
 Before using Publish in dev, provision the analyzer's dedicated stage
@@ -131,12 +132,18 @@ and 50,000 decision scenarios per document. Requests/items are capped at 280,000
 UTF-8 JSON bytes, below DynamoDB's 400 KB item limit. Text fields have an 8,000
 character limit. Excess complexity blocks validation. The coverage response is
 limited to 1,000 displayed scenarios; checks and rule witnesses cover all supported
-scenarios. Release history shows the latest 100 records first. Use **Load older releases**
-to page back through the remaining history.
+scenarios.
 
-On a revision conflict, export unsaved work, reload the shared draft, and reapply
-changes. If the live policy changed, use **Start from live policy** before
-reapplying and reviewing the exported edits.
+Use **Releases** beside **Live** and **Draft** to see the current version, past
+releases, and packages awaiting activation. **View release** opens the frozen
+rubric for inspection. To restore a previously live release or the bundled
+rubric, choose **Make this version live**, then confirm the version. The change
+applies to new checks immediately. The confirmation warns if there are saved
+draft edits to carry forward. Use **Load older releases** to page through the
+history.
+
+On a revision conflict, copy any edits you want to keep before selecting
+**Restore from saved version**. Reapply the edits to the latest shared draft.
 
 ## Storage and routes
 
@@ -152,7 +159,9 @@ rollback eligibility. Those records are written atomically.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET / PUT | `/admin/v1/policy/draft` | Read / conditionally save shared draft |
+| GET / PUT / DELETE | `/admin/v1/policy/draft` | Read, conditionally save, or conditionally delete the shared draft |
+| POST | `/admin/v1/policy/draft/start` | Create or open the shared draft |
+| POST | `/admin/v1/policy/draft/review-translations` | Mark all four locales reviewed for this saved revision |
 | POST | `/admin/v1/policy/draft/reset` | Replace a stale draft with the live release at the expected revisions |
 | POST | `/admin/v1/policy/validate` | Validate and review submitted content |
 | POST | `/admin/v1/policy/translations` | Suggest translations for a batch of missing policy text |
