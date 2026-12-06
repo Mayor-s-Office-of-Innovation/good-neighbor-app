@@ -1,5 +1,5 @@
 import { categoryOptions, actionOptions } from "./task-details.js";
-import { catalogForPolicyVersion } from "../analysis/guidance/catalog-registry.js";
+import { loadPolicyCatalog } from "../analysis/guidance/catalog-registry.js";
 import { answerCondition } from "../analysis/guidance/guidance-store.js";
 import { assessmentKey, conditionKey } from "./keys.js";
 import { deleteTaskGroup } from "../analysis/duplicates/deletion.js";
@@ -210,6 +210,8 @@ export async function getAnalysisConditionDetails(event) {
     category: condition.canonicalCategory || condition.category,
     ruleId: condition.selectedRuleId,
   };
+  const { dynamoTable } = getConfig();
+  const catalog = await loadPolicyCatalog(dynamoTable, selection.policyVersion);
   return jsonResponse(200, {
     clicked: condition,
     members: [{ ...condition, checkId: assessment.checkId }],
@@ -217,8 +219,8 @@ export async function getAnalysisConditionDetails(event) {
     editable:
       condition.status === "needs_answer" ||
       condition.status === "manual_review",
-    categories: categoryOptions(selection),
-    actions: actionOptions(selection).options,
+    categories: categoryOptions(selection, catalog),
+    actions: actionOptions(selection, catalog).options,
     selectedRuleId: "",
     revision: Number(assessment.assessmentRevision || 0),
   });
@@ -306,7 +308,8 @@ export async function editAnalysisCondition(event) {
           assessment: context.assessment,
         });
       if (bodyObject.ruleId) {
-        const catalog = catalogForPolicyVersion(
+        const catalog = await loadPolicyCatalog(
+          dynamoTable,
           context.condition.policyVersion || context.assessment.policyVersion,
         );
         const category =

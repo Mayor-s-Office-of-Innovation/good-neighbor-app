@@ -118,6 +118,8 @@ class PolicyEditor extends HTMLElement {
       this.revision = response.draft.revision;
       this.referenceRules = structuredClone(this.document.rules);
       this.activeVersion = response.activeVersion;
+      this.activePolicy = response.active;
+      this.activationAvailable = response.activationAvailable === true;
       this.releases = history.releases;
       this.releaseCursor = history.nextCursor ?? null;
       this.categoryId = this.document.categories[0]?.id ?? "";
@@ -138,9 +140,11 @@ class PolicyEditor extends HTMLElement {
       this.error =
         error.message === "policy_base_changed"
           ? t("admin.policy.baseChanged")
-          : error.status === 409
-            ? t("admin.policy.conflict")
-            : t("admin.policy.requestFailed");
+          : error.message === "policy_publication_failed"
+            ? t("admin.policy.publicationFailed")
+            : error.status === 409
+              ? t("admin.policy.conflict")
+              : t("admin.policy.requestFailed");
     } finally {
       this.busy = false;
       if (this.isConnected) {
@@ -328,6 +332,37 @@ class PolicyEditor extends HTMLElement {
         target.dataset.issueCategory,
         target.dataset.issueRule ?? "",
       );
+      return;
+    }
+    if (target.dataset.activation) {
+      const action = target.dataset.activation;
+      if (
+        !this.activationAvailable ||
+        this.hasUnsavedChanges() ||
+        !window.confirm(
+          t(
+            `admin.policy.${action === "publish" ? "confirmPublish" : "confirmRollback"}`,
+          ),
+        )
+      )
+        return;
+      let completed = false;
+      await this.run(async () => {
+        await adminApi.changeActivePolicy(
+          action,
+          target.dataset.release || null,
+          this.activePolicy.revision,
+        );
+        completed = true;
+      });
+      if (completed) {
+        await this.load();
+        this.message = t(
+          `admin.policy.${action === "publish" ? "publishComplete" : "rollbackComplete"}`,
+        );
+        this.render();
+        this.focusControl("#policy-view-title");
+      }
       return;
     }
     if (target.dataset.download) {
@@ -791,12 +826,25 @@ class PolicyEditor extends HTMLElement {
       }
     </section>`;
   }
+  releaseAction(action, releaseId = "", disabled = false) {
+    return `<button type="button" class="btn-secondary" data-activation="${action}" data-release="${e(releaseId)}" ${this.busy || this.dirty || this.suggestions.length || disabled ? "disabled" : ""}>${text(releaseId ? action : "rollbackBundled")}</button>`;
+  }
   releaseView() {
     return `      <section class="subsection"><h2>${text("release")}</h2><p>${text("releaseHelp")}</p>
       <wa-checkbox id="policy-translations-check" ${this.includeTranslations ? "checked" : ""}>${text("checkTranslations")}</wa-checkbox>
       <wa-textarea id="policy-reason" label="${text("reason")}" value="${e(this.reason)}" maxlength="1000"></wa-textarea>
       ${button("policy-release", "prepare", this.busy || this.dirty || !this.revision || !this.report?.valid || !this.includeTranslations || this.translationJob || this.suggestions.length > 0)}
-      <ul id="policy-release-history" tabindex="-1" aria-label="${text("releaseHistory")}">${this.releases.map((r) => `<li>${e(formatDateTime(r.createdAt, { dateStyle: "medium", timeStyle: "short" }))}: ${e(r.reason)} — ${text("preparedStatus")} <button class="btn-secondary" type="button" data-download="${e(r.releaseId)}">${text("download")}</button></li>`).join("")}</ul>${this.releaseCursor ? button("policy-load-older-releases", "loadOlderReleases", this.busy) : ""}</section>
+      <ul id="policy-release-history" tabindex="-1" aria-label="${text("releaseHistory")}">${this.releases
+        .map(
+          (
+            r,
+          ) => `<li>${e(formatDateTime(r.createdAt, { dateStyle: "medium", timeStyle: "short" }))}: ${e(r.reason)} — ${text(r.status === "active" ? "activeStatus" : r.status === "published" ? "publishedStatus" : "preparedStatus")}
+      ${this.activationAvailable && r.status !== "active" ? (r.status === "published" ? this.releaseAction("rollback", r.releaseId) : this.releaseAction("publish", r.releaseId, r.baseVersion !== this.activeVersion)) : ""}
+      <button class="btn-secondary" type="button" data-download="${e(r.releaseId)}">${text("download")}</button></li>`,
+        )
+        .join(
+          "",
+        )}</ul>${this.releaseCursor ? button("policy-load-older-releases", "loadOlderReleases", this.busy) : ""}${this.activationAvailable && this.activePolicy?.releaseId ? this.releaseAction("rollback") : ""}</section>
       <details class="subsection"><summary>${text("import")}</summary><p>${text("importHelp")}</p>
       <label>${text("jsonFile")}<input type="file" id="policy-json-file" accept="application/json,.json"></label>
       <label>${text("categoriesFile")}<input type="file" id="policy-categories-file" accept="text/csv,.csv"></label>

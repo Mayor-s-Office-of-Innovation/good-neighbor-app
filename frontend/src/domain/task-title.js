@@ -1,5 +1,5 @@
 import { localizedAnalyzerText } from "../i18n/analyzer.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText } from "../i18n/rulebook.js";
 import { t } from "../i18n/i18n.js";
 
 /**
@@ -18,10 +18,10 @@ export function taskCardTitle(task) {
     ) ||
     task?.userFriendlyLabel ||
     task?.user_friendly_label ||
-    rulebookText(task?.category) ||
-    rulebookText(task?.analyzerCategory) ||
-    rulebookText(task?.canonicalCategory) ||
-    rulebookText(task?.label) ||
+    policyText(task, "category", task?.category) ||
+    policyText(task, "category", task?.analyzerCategory) ||
+    policyText(task, "category", task?.canonicalCategory) ||
+    policyText(task, "label", task?.label) ||
     t("card.title.fallback")
   );
 }

@@ -109,6 +109,8 @@ locals {
     "POST /admin/v1/policy/releases",
     "GET /admin/v1/policy/releases",
     "GET /admin/v1/policy/releases/{releaseId}",
+    "POST /admin/v1/policy/publish",
+    "POST /admin/v1/policy/rollback",
     "GET /admin/v1/admin-users",
     "POST /admin/v1/admin-users",
     "POST /admin/v1/admin-users/lookup",

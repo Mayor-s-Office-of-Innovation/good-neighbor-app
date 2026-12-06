@@ -98,13 +98,31 @@ replacement for the structured document. Leading spreadsheet formula characters
 are escaped in CSV exports only. Import accepts the exact current headers and
 returns a preview; it never persists automatically.
 
-The compiled catalog in a prepared package is not available to production
-evaluation until coordinated publication integrates it. The analyzer only loads
-repository-owned, deployed rubric assets; its current rubric API is read-only.
-Before activation, publication must verify the analyzer category contract and
-recognition content, integrate the versioned translations into field-app reads,
-bind both runtime versions, and preserve historical versions and rollback.
-Preparing a package must never be presented as live publication.
+The app backend can publish the recognition artifact at the deterministic
+analyzer version `release-<UUID>`. It uses the analyzer publisher credential
+to fetch the prepared release's exact base rubric and publish the mapped JSON
+artifact. It verifies the stored artifact digest, base, release provenance, and
+category contract before recording the verified binding. Retrying the same
+release after a failed local write uses the same analyzer version and content.
+
+Select **Publish** beside a prepared release based on the live policy. The
+server verifies the analyzer artifact before atomically switching the active
+pointer. Select **Roll back** beside a previously live release, or **Restore
+bundled policy**, to switch the pointer back. New checks use the selected pair.
+Existing checks use their pinned analyzer rubric, guidance catalog, and policy
+translations. Disabling the editor flag removes the controls and API access
+while the selected release continues to serve checks.
+
+An unchanged shared draft follows the live release. If a different draft is
+already saved, activation preserves it. Export and review any edits before
+reconciling a stale draft against the newly live source.
+
+Before using Publish in dev, provision the analyzer's dedicated stage
+publisher key in the app-created `<prefix>-analyzer-publisher-api-key` Secrets
+Manager secret. Terraform manages the container, and operations supplies its
+value out of band. For local testing, use `ANALYZER_PUBLISHER_API_KEY` in the
+ignored `.env.local`. Analysis and translation continue to use the existing
+analysis credential.
 
 Bounds: 50 categories, 100 questions, 250 rules, 8 distinct questions per category,
 and 50,000 decision scenarios per document. Requests/items are capped at 280,000
@@ -121,12 +139,15 @@ Never relabel a stale draft's base version to bypass review.
 
 ## Storage and routes
 
-The existing single table stores `POLICY_EDITOR / DRAFT` and
-`POLICY_EDITOR / RELEASE#<UUID>`. The draft has a numeric revision, author, update
-time, and document; releases have immutable document content, author, creation
-time, reason, digest, and `prepared` status. There is no GSI, TTL, or active-policy
-pointer. Existing API-role table permissions cover these operations; no new cloud
-resource or external secret is needed.
+The existing single table stores `POLICY_EDITOR / DRAFT`,
+`POLICY_EDITOR / RELEASE#<UUID>`, and `POLICY_EDITOR / PUBLICATION#<UUID>`.
+The publication record stores the analyzer reference and artifact digest, base
+rubric, source document digest, and policy version. A lookup by
+`policy-<UUID>` joins it to the immutable prepared release for the compiled
+catalog and reviewed translations. A prepared release alone does not resolve
+as a verified publication. `ACTIVE` stores the active release and pointer
+revision. `ACTIVATION#<revision>` records each change and `LIVE#<UUID>` records
+rollback eligibility. Those records are written atomically.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -137,6 +158,8 @@ resource or external secret is needed.
 | POST | `/admin/v1/policy/import` | Preview two CSV sources |
 | GET / POST | `/admin/v1/policy/releases` | List / prepare immutable releases |
 | GET | `/admin/v1/policy/releases/{releaseId}` | Read package and CSV exports |
+| POST | `/admin/v1/policy/publish` | Verify and activate a prepared release at the expected pointer revision |
+| POST | `/admin/v1/policy/rollback` | Activate a previously live release or the bundled policy at the expected pointer revision |
 
 ## Maintaining the initial recognition source
 

@@ -8,6 +8,8 @@ import {
   createPolicyRelease,
   listPolicyReleases,
   getPolicyRelease,
+  publishPolicyRelease,
+  rollbackPolicyRelease,
 } from "../src/handlers/admin-policies.js";
 import {
   getSystemControls,
@@ -485,6 +487,8 @@ const routes = [
   route("POST", "/admin/v1/policy/releases", createPolicyRelease),
   route("GET", "/admin/v1/policy/releases", listPolicyReleases),
   route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
+  route("POST", "/admin/v1/policy/publish", publishPolicyRelease),
+  route("POST", "/admin/v1/policy/rollback", rollbackPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
   route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),

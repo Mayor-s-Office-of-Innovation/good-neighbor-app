@@ -29,7 +29,11 @@ import { taskMediaUrl, taskMediaArtifactId } from "../domain/task-media.js";
 import { taskCardTitle } from "../domain/task-title.js";
 import { filing311FailureMessage } from "../domain/task-actions.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookOptionLabel, rulebookText } from "../i18n/rulebook.js";
+import {
+  rulebookOptionLabel,
+  policyText,
+  rulebookText,
+} from "../i18n/rulebook.js";
 import {
   formatMonthDay,
   formatNumericDate,
@@ -76,6 +80,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
  * @property {string} [label]
  * @property {string} [description]
  * @property {{ language?: string, user_friendly_label?: string, description?: string }} [translations]
+ * @property {Record<string, Record<string, string>>} [policyTranslations]
  * @property {string} [guidance]
  * @property {string} [kind]
  * @property {string} [phoneNumber]
@@ -177,6 +182,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
  * @property {string} [user_friendly_label]
  * @property {string} [label]
  * @property {string} [description]
+ * @property {Record<string, Record<string, string>>} [policyTranslations]
  * @property {string} [guidance]
  * @property {string} [kind]
  * @property {string} [thumbnailUrl]
@@ -559,7 +565,7 @@ function renderAnalysisCardEntries(
               displayCategory(condition) ||
               t("card.title.fallback"),
             description:
-              rulebookText(task.guidance) ||
+              policyText(task, "guidance", task.guidance) ||
               displayDescription(condition) ||
               t("card.description.fallback"),
             editableDescription:
@@ -745,12 +751,12 @@ export function taskAnalysisCard({
     description:
       task.status === "in_progress" || task.status === "completed"
         ? displayDescription(task) ||
-          rulebookText(task.guidance) ||
-          rulebookText(task.category) ||
+          policyText(task, "guidance", task.guidance) ||
+          policyText(task, "category", task.category) ||
           ""
-        : rulebookText(task.guidance) ||
+        : policyText(task, "guidance", task.guidance) ||
           displayDescription(task) ||
-          rulebookText(task.category) ||
+          policyText(task, "category", task.category) ||
           "",
     editableDescription: task.description || "",
     action:
@@ -1285,9 +1291,9 @@ function displayCategory(record) {
     ) ||
     record?.userFriendlyLabel ||
     record?.user_friendly_label ||
-    rulebookText(record?.category) ||
-    rulebookText(record?.analyzerCategory) ||
-    rulebookText(record?.canonicalCategory) ||
+    policyText(record, "category", record?.category) ||
+    policyText(record, "category", record?.analyzerCategory) ||
+    policyText(record, "category", record?.canonicalCategory) ||
     ""
   );
 }
@@ -1308,7 +1314,7 @@ function clarifyingQuestion(question, conditionId) {
   return html`
     <div class="analysis-card__question">
       <p class="analysis-card__question-prompt">
-        ${escapeHtml(rulebookText(prompt))}
+        ${escapeHtml(policyText(question, "prompt", prompt))}
       </p>
       <div class="analysis-card__question-actions">
         ${options
@@ -1574,7 +1580,7 @@ export const analysisDialogs = () => html`
 function historyCard(task, readOnly = false) {
   const title =
     displayCategory(task) ||
-    rulebookText(task.label) ||
+    policyText(task, "label", task.label) ||
     t("card.title.fallback");
   const entered = historyEnteredAt(task);
   const media = taskMediaUrl(task);

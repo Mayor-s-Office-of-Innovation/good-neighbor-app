@@ -13,7 +13,7 @@ import { openOverlayDialog } from "../dialog-history.js";
 import { taskMediaUrl, taskMediaArtifactId } from "../domain/task-media.js";
 import { formatMonthDayTime } from "../i18n/dates.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText } from "../i18n/rulebook.js";
 import { escapeAttr, escapeHtml, html } from "../lib/html.js";
 import {
   getTaskDetails,
@@ -49,7 +49,10 @@ function memberRow(member, editingId, editingConditionId) {
     ? member.taskId === editingId
     : Boolean(member.conditionId && member.conditionId === editingConditionId);
   const image = taskMediaUrl(member);
-  const title = member.userFriendlyLabel || rulebookText(member.category) || "";
+  const title =
+    member.userFriendlyLabel ||
+    policyText(member, "category", member.category) ||
+    "";
   return html`<li
     class="task-details__member"
     data-member-id="${escapeAttr(member.taskId || member.conditionId)}"
@@ -389,7 +392,11 @@ export class TaskDetailsDialog extends HTMLElement {
                               html`<wa-option
                                 value="${escapeAttr(option.category)}"
                                 >${escapeHtml(
-                                  rulebookText(option.category),
+                                  policyText(
+                                    option,
+                                    "category",
+                                    option.category,
+                                  ),
                                 )}</wa-option
                               >`,
                           )
@@ -426,7 +433,9 @@ export class TaskDetailsDialog extends HTMLElement {
                     .map(
                       (action) =>
                         html`<wa-option value="${escapeAttr(action.ruleId)}"
-                          >${escapeHtml(rulebookText(action.label))}</wa-option
+                          >${escapeHtml(
+                            policyText(action, "button", action.label),
+                          )}</wa-option
                         >`,
                     )
                     .join("")}

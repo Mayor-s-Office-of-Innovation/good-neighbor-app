@@ -173,7 +173,7 @@ import "./location-dialog.js";
 import { fetchProviderSites } from "../services/provider-sites.js";
 import { switchToBoundSite } from "../services/site-switch.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText, rulebookText } from "../i18n/rulebook.js";
 import {
   finishQuestionAnswerFocus,
   setQuestionAnswerBusy,
@@ -2969,7 +2969,7 @@ class TodayView extends HTMLElement {
       actionKind: base.actionKind || task?.kind || "",
       title:
         card.getAttribute("data-card-title") ||
-        rulebookText(task?.category) ||
+        policyText(task, "category", task?.category) ||
         t("card.title.problemFallback"),
       description:
         card.getAttribute("data-card-edit-description") ||

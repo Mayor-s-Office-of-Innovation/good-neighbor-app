@@ -1,6 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  GetCommand,
   PutCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -12,7 +12,10 @@ import {
   isPolicyEditorEnabled,
 } from "../config.js";
 import { createAnalyzerClient } from "../analysis/analyzer-client.js";
-import { getAnalyzerApiKey } from "../analysis/api-key.js";
+import {
+  getAnalyzerApiKey,
+  getAnalyzerPublisherApiKey,
+} from "../analysis/api-key.js";
 import {
   normalizeTranslations,
   TRANSLATION_TARGET_LOCALES,
@@ -39,23 +42,22 @@ import {
   TRANSLATE_LIMITS,
 } from "../analysis/contract.js";
 
-const pk = "POLICY_EDITOR";
+import {
+  POLICY_PARTITION as pk,
+  policyKey as key,
+  readPolicyItem,
+  readActivePolicy,
+  readPreparedRelease,
+  readPublishedPolicyById,
+  readPublishedPolicyRelease,
+  requirePublishedPolicy,
+  publishPreparedPolicyRelease,
+} from "../analysis/guidance/policy-releases.js";
+
 const RELEASE_PAGE_SIZE = 100;
 const MAX_BYTES = 280000; // Below DynamoDB's 400 KB item limit, with room for metadata.
 /** @param {string} sk */
-const key = (sk) => ({ pk, sk });
-/** @param {string} sk */
-async function get(sk) {
-  return (
-    await ddb.send(
-      new GetCommand({
-        TableName: getDynamoTableName(),
-        Key: key(sk),
-        ConsistentRead: true,
-      }),
-    )
-  ).Item;
-}
+const get = (sk) => readPolicyItem(getDynamoTableName(), sk);
 /** @param {unknown} value */
 const fits = (value) =>
   Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_BYTES;
@@ -81,15 +83,34 @@ async function policyOnly(event, fn) {
   });
 }
 
+/** @param {string | null} releaseId */
+const policyVersion = (releaseId) =>
+  releaseId ? `policy-${releaseId}` : activeCatalog().policyVersion;
+
+/** @param {string} tableName @param {string | null} releaseId */
+async function draftForRelease(tableName, releaseId) {
+  if (!releaseId) return initialPolicyDocument();
+  const { release } = await requirePublishedPolicy(tableName, releaseId);
+  return { ...release.document, baseVersion: policyVersion(releaseId) };
+}
+
 /** Draft preview is lazy and read-only until explicitly saved. @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const getPolicyDraft = (event) =>
   policyOnly(event, async () => {
     const draft = await get("DRAFT");
+    const tableName = getDynamoTableName();
+    const active = await readActivePolicy(tableName);
     return jsonResponse(200, {
-      draft: draft ?? { revision: 0, document: initialPolicyDocument() },
-      activeVersion: activeCatalog().policyVersion,
-      analyzer: { id: RUBRIC_ID, version: RUBRIC_VERSION },
-      activationAvailable: false,
+      draft: draft ?? {
+        revision: 0,
+        document: await draftForRelease(tableName, active.releaseId),
+      },
+      active,
+      activeVersion: policyVersion(active.releaseId),
+      analyzer: active.releaseId
+        ? { id: RUBRIC_ID, version: `release-${active.releaseId}` }
+        : { id: RUBRIC_ID, version: RUBRIC_VERSION },
+      activationAvailable: true,
     });
   });
 
@@ -175,7 +196,13 @@ export const validatePolicyDraft = (event) =>
     if (!fits(body.document))
       return jsonResponse(413, { error: "policy_too_large" });
     const document = body.document;
-    const baseline = initialPolicyDocument();
+    const publishedBase = document.baseVersion.startsWith("policy-")
+      ? await readPublishedPolicyRelease(
+          getDynamoTableName(),
+          document.baseVersion,
+        )
+      : undefined;
+    const baseline = publishedBase?.release.document ?? initialPolicyDocument();
     const report = validatePolicy(document, {
       translations: body.translations === true,
     });
@@ -384,7 +411,8 @@ export const createPolicyRelease = (event) =>
       return jsonResponse(422, { error: "policy_invalid", report });
     // A release must be based on the currently deployed app policy. Human updates are
     // never overwritten by a draft opened before a deployment.
-    if (draft.document.baseVersion !== activeCatalog().policyVersion)
+    const active = await readActivePolicy(getDynamoTableName());
+    if (draft.document.baseVersion !== policyVersion(active.releaseId))
       return jsonResponse(409, { error: "policy_base_changed" });
     const releaseId = randomUUID(),
       now = new Date().toISOString();
@@ -402,8 +430,6 @@ export const createPolicyRelease = (event) =>
       activationPrerequisites: [
         "publish_analyzer_rubric",
         "verify_category_contract",
-        "integrate_policy_translations",
-        "deploy_bound_policy_versions",
       ],
       digest,
       baseVersion: draft.document.baseVersion,
@@ -412,7 +438,7 @@ export const createPolicyRelease = (event) =>
       createdBy:
         adminPrincipal(event).subject || adminPrincipal(event).username,
       status: "prepared",
-      activationAvailable: false,
+      activationAvailable: true,
     };
     if (!fits(release)) return jsonResponse(413, { error: "policy_too_large" });
     try {
@@ -504,7 +530,32 @@ export const listPolicyReleases = (event) =>
       start + releases.length < history.length
         ? (releases.at(-1)?.releaseId ?? null)
         : null;
-    return jsonResponse(200, { releases, nextCursor, truncated: !!nextCursor });
+    const tableName = getDynamoTableName();
+    const active = await readActivePolicy(tableName);
+    const rows = active.revision
+      ? await Promise.all(
+          releases.map(async (release) => {
+            const publication = await readPolicyItem(
+              tableName,
+              `LIVE#${release.releaseId}`,
+            );
+            return {
+              ...release,
+              status:
+                release.releaseId === active.releaseId
+                  ? "active"
+                  : publication
+                    ? "published"
+                    : "prepared",
+            };
+          }),
+        )
+      : releases;
+    return jsonResponse(200, {
+      releases: rows,
+      nextCursor,
+      truncated: !!nextCursor,
+    });
   });
 
 /** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
@@ -521,7 +572,7 @@ export const getPolicyRelease = (event) =>
         schemaVersion: 1,
         releaseId: id,
         digest: release.digest,
-        activationAvailable: false,
+        activationAvailable: true,
         activationPrerequisites: release.activationPrerequisites,
         analyzerBase: release.analyzerBase,
         document: release.document,
@@ -531,3 +582,161 @@ export const getPolicyRelease = (event) =>
       },
     });
   });
+
+/** @param {import('aws-lambda').APIGatewayProxyEventV2} event
+ * @param {"publish" | "rollback"} action
+ */
+function changeActivePolicy(event, action) {
+  return policyOnly(event, async (body) => {
+    const { releaseId, revision } = body;
+    if (
+      !Number.isSafeInteger(revision) ||
+      Number(revision) < 0 ||
+      !(
+        typeof releaseId === "string" ||
+        (action === "rollback" && releaseId === null)
+      )
+    ) {
+      return jsonResponse(400, { error: "invalid_policy_activation" });
+    }
+    const tableName = getDynamoTableName();
+    const current = await readActivePolicy(tableName);
+    if (current.revision !== revision)
+      return jsonResponse(409, { error: "policy_activation_conflict" });
+    if (current.releaseId === releaseId)
+      return jsonResponse(200, {
+        active: current,
+        activeVersion: policyVersion(current.releaseId),
+      });
+
+    let nextDocument;
+    if (typeof releaseId === "string") {
+      const prepared = await readPreparedRelease(tableName, releaseId);
+      if (!prepared) return jsonResponse(404, { error: "not_found" });
+      if (action === "publish") {
+        const report = validatePolicy(prepared.document, {
+          translations: true,
+        });
+        if (!report.valid)
+          return jsonResponse(422, { error: "policy_invalid", report });
+        if (prepared.document.baseVersion !== policyVersion(current.releaseId))
+          return jsonResponse(409, { error: "policy_base_changed" });
+        try {
+          const config = getConfig();
+          const analyzer = createAnalyzerClient({
+            baseUrl: config.analyzerBaseUrl ?? "",
+            apiKey: await getAnalyzerApiKey(config),
+            publisherApiKey: await getAnalyzerPublisherApiKey(config),
+            requestTimeoutMs: 4000,
+            totalBudgetMs: 6000,
+          });
+          await publishPreparedPolicyRelease({
+            tableName,
+            releaseId,
+            analyzer,
+          });
+        } catch (error) {
+          console.warn("Policy rubric publication failed", {
+            releaseId,
+            error: error instanceof Error ? error.name : "UnknownError",
+          });
+          return jsonResponse(502, { error: "policy_publication_failed" });
+        }
+      } else if (
+        !(await get(`LIVE#${releaseId}`)) ||
+        !(await readPublishedPolicyById(tableName, releaseId))
+      ) {
+        return jsonResponse(409, { error: "policy_release_unpublished" });
+      }
+      nextDocument = {
+        ...prepared.document,
+        baseVersion: policyVersion(releaseId),
+      };
+    } else {
+      nextDocument = initialPolicyDocument();
+    }
+    const active = { releaseId, revision: current.revision + 1 };
+    const actor =
+      adminPrincipal(event).subject || adminPrincipal(event).username;
+    const now = new Date().toISOString();
+    /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
+    const writes = [
+      {
+        Put: {
+          TableName: tableName,
+          Item: { ...key("ACTIVE"), ...active },
+          ConditionExpression: current.revision
+            ? "revision = :revision"
+            : "attribute_not_exists(sk)",
+          ...(current.revision
+            ? { ExpressionAttributeValues: { ":revision": current.revision } }
+            : {}),
+        },
+      },
+      {
+        Put: {
+          TableName: tableName,
+          Item: {
+            ...key(`ACTIVATION#${active.revision}`),
+            ...active,
+            action,
+            previousReleaseId: current.releaseId,
+            actor,
+            occurredAt: now,
+          },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      },
+    ];
+    if (releaseId)
+      writes.push({
+        Put: {
+          TableName: tableName,
+          Item: { ...key(`LIVE#${releaseId}`), releaseId },
+        },
+      });
+    const draft = await get("DRAFT");
+    if (draft) {
+      const baseline =
+        action === "publish"
+          ? { ...nextDocument, baseVersion: policyVersion(current.releaseId) }
+          : await draftForRelease(tableName, current.releaseId);
+      if (isDeepStrictEqual(draft.document, baseline)) {
+        writes.push({
+          Update: {
+            TableName: tableName,
+            Key: key("DRAFT"),
+            UpdateExpression:
+              "SET document = :document, revision = :next, updatedAt = :now, updatedBy = :actor REMOVE lastReleaseId",
+            ConditionExpression: "revision = :revision",
+            ExpressionAttributeValues: {
+              ":document": nextDocument,
+              ":next": draft.revision + 1,
+              ":revision": draft.revision,
+              ":now": now,
+              ":actor": actor,
+            },
+          },
+        });
+      }
+    }
+    try {
+      await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
+    } catch (error) {
+      if (conflict(error))
+        return jsonResponse(409, { error: "policy_activation_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, {
+      active,
+      activeVersion: policyVersion(releaseId),
+    });
+  });
+}
+
+/** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
+export const publishPolicyRelease = (event) =>
+  changeActivePolicy(event, "publish");
+/** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
+export const rollbackPolicyRelease = (event) =>
+  changeActivePolicy(event, "rollback");

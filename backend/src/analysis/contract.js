@@ -14,6 +14,15 @@
  */
 
 /**
+ * Publication wire types from the analyzer's rubric-publication schemas.
+ * The settings copied from the analyzer base are opaque to the app.
+ * @typedef {RubricRef & {categories: Record<string, unknown>[]} & Record<string, unknown>} RubricArtifact
+ * @typedef {{id: string, sha256: string}} RubricSourceRelease
+ * @typedef {{artifact: RubricArtifact, base_rubric: RubricRef, source_release: RubricSourceRelease}} RubricPublicationRequest
+ * @typedef {{rubric: RubricRef, artifact: RubricArtifact, artifact_sha256: string, base_rubric?: RubricRef, source_release?: RubricSourceRelease, published_at?: string}} RubricPublication
+ */
+
+/**
  * @typedef {object} ModelRef
  * @property {string} provider
  * @property {string} model_id

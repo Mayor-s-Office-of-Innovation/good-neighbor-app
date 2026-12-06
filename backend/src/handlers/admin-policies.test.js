@@ -5,16 +5,30 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { initialPolicyDocument } from "../analysis/guidance/policy-import.js";
-import { policyTexts } from "../analysis/guidance/policy-document.js";
+import {
+  compilePolicy,
+  policyTexts,
+} from "../analysis/guidance/policy-document.js";
 
-const { send, translate } = vi.hoisted(() => ({
+const { send, translate, publish, client } = vi.hoisted(() => ({
   send: vi.fn(),
   translate: vi.fn(),
+  publish: vi.fn(),
+  client: vi.fn(() => ({ translate })),
 }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
-vi.mock("../analysis/api-key.js", () => ({ getAnalyzerApiKey: vi.fn() }));
+vi.mock("../analysis/api-key.js", () => ({
+  getAnalyzerApiKey: vi.fn(async () => "synthetic-analysis-key"),
+  getAnalyzerPublisherApiKey: vi.fn(async () => "synthetic-publisher-key"),
+}));
+vi.mock("../analysis/guidance/policy-releases.js", async (importOriginal) => ({
+  .../** @type {typeof import("../analysis/guidance/policy-releases.js")} */ (
+    await importOriginal()
+  ),
+  publishPreparedPolicyRelease: publish,
+}));
 vi.mock("../analysis/analyzer-client.js", () => ({
-  createAnalyzerClient: () => ({ translate }),
+  createAnalyzerClient: client,
 }));
 const handlers = await import("./admin-policies.js");
 
@@ -39,6 +53,8 @@ async function call(handler, request) {
 }
 beforeEach(() => {
   send.mockReset();
+  publish.mockReset();
+  client.mockClear();
   vi.stubEnv("DYNAMO_TABLE", "synthetic-policy-table");
   vi.stubEnv("POLICY_EDITOR_ENABLED", "true");
 });
@@ -120,9 +136,9 @@ describe("supervisor policy authoring", () => {
     send.mockResolvedValue({});
     const result = await call(handlers.getPolicyDraft, event({}));
     expect(result.status).toBe(200);
-    expect(result.body.activationAvailable).toBe(false);
+    expect(result.body.activationAvailable).toBe(true);
     expect(result.body.draft.revision).toBe(0);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
   });
   it("saves incomplete drafts with optimistic concurrency and normalizes category rename aliases", async () => {
@@ -246,7 +262,7 @@ describe("supervisor policy authoring", () => {
     expect(result.body.report.valid).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it("atomically freezes a validated release while leaving runtime activation unavailable", async () => {
+  it("atomically freezes a validated release without activating it", async () => {
     const document = initialPolicyDocument();
     // Synthetic release fixture only: isolate one complete category instead of changing policy source.
     document.categories = document.categories.filter(
@@ -272,10 +288,10 @@ describe("supervisor policy authoring", () => {
     expect(result.status).toBe(201);
     expect(result.body.release).toMatchObject({
       status: "prepared",
-      activationAvailable: false,
+      activationAvailable: true,
       createdBy: "synthetic-supervisor",
     });
-    const transaction = send.mock.calls[1][0];
+    const transaction = send.mock.calls[2][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
     expect(transaction.input.TransactItems).toHaveLength(2);
     expect(transaction.input.TransactItems[1].Update.ConditionExpression).toBe(
@@ -308,7 +324,136 @@ describe("supervisor policy authoring", () => {
         )
       ).status,
     ).toBe(409);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("publishes, switches new checks to the verified release, and rolls back using the pointer revision", async () => {
+    vi.stubEnv("ANALYZER_BASE_URL", "https://analyzer.example");
+    vi.stubEnv("S3_UPLOAD_BUCKET", "synthetic-bucket");
+    vi.stubEnv("SQS_QUEUE_URL", "http://localhost/synthetic-queue");
+    const releaseId = "bf37625e-a5e0-45f3-a342-0bedc321f86a";
+    const policyVersion = `policy-${releaseId}`;
+    const analyzerBase = { id: "good-neighbor-app", version: "3.0.0" };
+    const digest = "a".repeat(64);
+    const document = initialPolicyDocument();
+    document.categories = document.categories.filter(
+      (category) => category.name === "Litter",
+    );
+    document.rules = document.rules.filter(
+      (rule) => rule.categoryId === document.categories[0].id,
+    );
+    document.questions = [];
+    document.translations = Object.fromEntries(
+      ["es", "fil", "vi", "zh-Hant"].map((locale) => [
+        locale,
+        policyTexts(document),
+      ]),
+    );
+    const prepared = {
+      releaseId,
+      digest,
+      analyzerBase,
+      document,
+      catalog: compilePolicy(document, policyVersion),
+    };
+    const publication = {
+      releaseId,
+      policyVersion,
+      sourceDigest: digest,
+      artifactDigest: digest,
+      analyzerBase,
+      rubric: { id: analyzerBase.id, version: `release-${releaseId}` },
+    };
+    /** @type {Map<string, any>} */
+    const state = new Map();
+    state.set(`RELEASE#${releaseId}`, prepared);
+    state.set("DRAFT", { revision: 3, document });
+    publish.mockImplementation(async () => {
+      state.set(`PUBLICATION#${releaseId}`, publication);
+      return publication;
+    });
+    send.mockImplementation(async (command) => {
+      if (command instanceof GetCommand)
+        return { Item: state.get(command.input.Key?.sk) };
+      expect(command).toBeInstanceOf(TransactWriteCommand);
+      for (const write of command.input.TransactItems) {
+        if (write.Put) state.set(write.Put.Item.sk, write.Put.Item);
+        if (write.Update) {
+          const values = write.Update.ExpressionAttributeValues;
+          state.set("DRAFT", {
+            revision: values[":next"],
+            document: values[":document"],
+          });
+        }
+      }
+      return {};
+    });
+
+    expect(
+      (
+        await call(
+          handlers.rollbackPolicyRelease,
+          event({ releaseId, revision: 0 }),
+        )
+      ).status,
+    ).toBe(409);
+    publish.mockRejectedValueOnce(new Error("service unavailable"));
+    expect(
+      (
+        await call(
+          handlers.publishPolicyRelease,
+          event({ releaseId, revision: 0 }),
+        )
+      ).status,
+    ).toBe(502);
+    expect(state.has("ACTIVE")).toBe(false);
+
+    const result = await call(
+      handlers.publishPolicyRelease,
+      event({ releaseId, revision: 0 }),
+    );
+    expect(result).toMatchObject({
+      status: 200,
+      body: {
+        active: { revision: 1, releaseId },
+        activeVersion: policyVersion,
+      },
+    });
+    expect(client).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        publisherApiKey: "synthetic-publisher-key",
+        apiKey: "synthetic-analysis-key",
+      }),
+    );
+    expect(state.get("DRAFT").document.baseVersion).toBe(policyVersion);
+    expect(state.get("ACTIVATION#1")).toMatchObject({
+      action: "publish",
+      previousReleaseId: null,
+    });
+
+    expect(
+      (
+        await call(
+          handlers.rollbackPolicyRelease,
+          event({ releaseId: null, revision: 0 }),
+        )
+      ).status,
+    ).toBe(409);
+    const rollback = await call(
+      handlers.rollbackPolicyRelease,
+      event({ releaseId: null, revision: 1 }),
+    );
+    expect(rollback).toMatchObject({
+      status: 200,
+      body: {
+        active: { revision: 2, releaseId: null },
+        activeVersion: document.baseVersion,
+      },
+    });
+    expect(state.get("ACTIVATION#2")).toMatchObject({
+      action: "rollback",
+      previousReleaseId: releaseId,
+    });
+    expect(state.get(`PUBLICATION#${releaseId}`)).toEqual(publication);
   });
   it("lists newest releases across database pages and continues after the cursor", async () => {
     const releases = Array.from({ length: 101 }, (_, i) => ({

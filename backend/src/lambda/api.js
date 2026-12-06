@@ -8,6 +8,8 @@ import {
   createPolicyRelease,
   listPolicyReleases,
   getPolicyRelease,
+  publishPolicyRelease,
+  rollbackPolicyRelease,
 } from "../handlers/admin-policies.js";
 import {
   getSystemControls,
@@ -362,6 +364,8 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/policy/releases": createPolicyRelease,
   "GET /admin/v1/policy/releases": listPolicyReleases,
   "GET /admin/v1/policy/releases/{releaseId}": getPolicyRelease,
+  "POST /admin/v1/policy/publish": publishPolicyRelease,
+  "POST /admin/v1/policy/rollback": rollbackPolicyRelease,
   "GET /admin/v1/admin-users": listAdminUsers,
   "POST /admin/v1/admin-users": inviteAdminUser,
   "POST /admin/v1/admin-users/lookup": lookupAdminInvitation,

@@ -15,7 +15,7 @@ import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
 import { logServerError } from "../lib/log-server-error.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";
 import { deriveSiteId } from "../lib/principal.js";
-import { bundledCheckPolicy } from "../analysis/guidance/check-policy.js";
+import { resolveActiveCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { synthesizeCheck } from "../analysis/synthesize-check.js";
 import { emitMetrics } from "../lib/metrics.js";
 import {
@@ -150,7 +150,7 @@ export const createCheck = async (event) => {
     checkId,
     status: "in_progress",
     flowType,
-    policyBinding: bundledCheckPolicy(),
+    policyBinding: await resolveActiveCheckPolicy(dynamoTable),
     startedAt,
     issueCount: 0,
     maxSeverity: 0,

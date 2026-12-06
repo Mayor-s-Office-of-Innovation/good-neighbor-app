@@ -11,7 +11,7 @@
   the host can return focus to the right card button.
 */
 import "./timeline.css";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText } from "../i18n/rulebook.js";
 import { localizedAnalyzerText } from "../i18n/analyzer.js";
 import "./ticket-detail-dialog.css";
 import { openOverlayDialog } from "../dialog-history.js";
@@ -41,8 +41,8 @@ export function buildTicketDetail(task, site, request) {
             task.userFriendlyLabel || task.user_friendly_label,
             "user_friendly_label",
           )
-        : rulebookText(task.category) ||
-          rulebookText(task.analyzerCategory) ||
+        : policyText(task, "category", task.category) ||
+          policyText(task, "category", task.analyzerCategory) ||
           request.problemType,
     description: localizedAnalyzerText(
       task,

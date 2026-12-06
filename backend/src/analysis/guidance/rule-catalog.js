@@ -1,3 +1,4 @@
+/** @typedef {Record<string, Record<string, string>>} PolicyTranslations */
 /** @typedef {"Low" | "Moderate" | "High"} RuleWeighting */
 /** @typedef {"action" | "escalation" | "non_actionable_escalation" | "manual_review"} OutcomeKind */
 /** @typedef {{ kind: "always" } | { kind: "daily", startMinute: number, endMinute: number, timeZone: "America/Los_Angeles", daysOfWeek?: number[] }} RuleTimeRange */
@@ -9,6 +10,7 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
  * @typedef {object} RuleQuestion
  * @property {string} key
  * @property {string} prompt
+ * @property {PolicyTranslations} [policyTranslations]
  * @property {"boolean"} type
  * @property {{ label: string, value: boolean }[]} options
  */
@@ -37,6 +39,7 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
  * @property {string} policyVersion
  * @property {number} [maxAcceptableResponseHours]
  * @property {string} ruleId
+ * @property {PolicyTranslations} [policyTranslations]
  * @property {string} category
  * @property {RuleWeighting} weighting
  * @property {number} evaluationOrder

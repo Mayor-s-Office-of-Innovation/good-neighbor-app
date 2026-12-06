@@ -18,15 +18,19 @@ test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([]);
 });
 
-/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] */
+/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] @param {boolean} [publicationFixture] */
 async function setup(
   page,
   supervisor = true,
   translationFixture = false,
   policyEnabled = true,
+  publicationFixture = false,
 ) {
   let document = initialPolicyDocument(),
     revision = 0;
+  const releaseId = "bf37625e-a5e0-45f3-a342-0bedc321f86a";
+  const bundledVersion = document.baseVersion;
+  let active = { revision: 0, releaseId: /** @type {string | null} */ (null) };
   if (translationFixture) {
     document.categories[0].name = "Example source for review";
     document.translations.es = {
@@ -62,11 +66,38 @@ async function setup(
       }
       json = {
         draft: { document, revision },
-        activeVersion: document.baseVersion,
-        activationAvailable: false,
+        activeVersion: active.releaseId
+          ? `policy-${active.releaseId}`
+          : bundledVersion,
+        active,
+        activationAvailable: publicationFixture,
       };
-    } else if (path.endsWith("/policy/releases")) json = { releases: [] };
-    else if (path.endsWith("/policy/translations"))
+    } else if (path.endsWith("/policy/releases")) {
+      json = {
+        releases: publicationFixture
+          ? [
+              {
+                releaseId,
+                baseVersion: bundledVersion,
+                status: active.releaseId
+                  ? "active"
+                  : active.revision
+                    ? "published"
+                    : "prepared",
+                reason: "Synthetic release",
+                createdAt: "2026-12-05T15:00:00Z",
+              },
+            ]
+          : [],
+      };
+    } else if (
+      path.endsWith("/policy/publish") ||
+      path.endsWith("/policy/rollback")
+    ) {
+      expect(body.revision).toBe(active.revision);
+      active = { revision: active.revision + 1, releaseId: body.releaseId };
+      json = { active };
+    } else if (path.endsWith("/policy/translations"))
       json = {
         suggestions: /** @type {string[]} */ (body.texts).map((source) =>
           source === "Example source for review"
@@ -459,4 +490,33 @@ test("release history loads older pages without replacing the newest releases", 
   await expect(entries.last()).toContainText(older.reason);
   await expect(entries.last().locator("[data-download]")).toBeFocused();
   await expect(page.locator("#policy-load-older-releases")).toHaveCount(0);
+});
+
+test("keyboard publication and rollback update release history", async ({
+  page,
+}) => {
+  await setup(page, true, false, true, true);
+  page.on("dialog", (dialog) => dialog.accept());
+  const publish = page.locator('[data-activation="publish"]');
+  await publish.focus();
+  await expect(publish).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#policy-release-history")).toContainText(
+    t("admin.policy.activeStatus"),
+  );
+  const rollback = page.locator(
+    '[data-activation="rollback"][data-release=""]',
+  );
+  await rollback.focus();
+  await expect(rollback).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#policy-release-history")).toContainText(
+    t("admin.policy.publishedStatus"),
+  );
+  await expect(page.locator("#policy-view-title")).toBeFocused();
+  const accessibility = await new AxeBuilder({ page })
+    .include("policy-editor")
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  expect(accessibility.violations).toEqual([]);
 });

@@ -43,7 +43,11 @@ import {
 } from "./app-actions.js";
 import { queue311Filing } from "./sf311-filing-queue.js";
 import { readCheckPolicy } from "./check-policy.js";
-import { activeCatalog, catalogForPolicyVersion } from "./catalog-registry.js";
+import {
+  activeCatalog,
+  categoryPolicyTranslations,
+  loadPolicyCatalog,
+} from "./catalog-registry.js";
 import { logServerError } from "../../lib/log-server-error.js";
 import { shortCodePart } from "../../lib/short-codes.js";
 import {
@@ -356,6 +360,7 @@ export function makeConditionId(category, index) {
  * @param {string} opts.reportedAt
  * @param {EvaluationResult} opts.evaluation the rule evaluation for this condition.
  * @param {string} opts.policyVersion
+ * @param {import("./rule-catalog.js").PolicyTranslations} [opts.policyTranslations]
  * @param {string[]} opts.taskIds
  * @param {string} opts.now
  * @returns {Record<string, unknown>}
@@ -369,6 +374,7 @@ function buildConditionItem({
   reportedAt,
   evaluation,
   policyVersion,
+  policyTranslations,
   taskIds,
   now,
 }) {
@@ -379,6 +385,7 @@ function buildConditionItem({
     assessmentId,
     checkId,
     policyVersion,
+    ...(policyTranslations ? { policyTranslations } : {}),
     source: {
       artifactIds: condition.sourceArtifactIds ?? [],
       evidenceIndices: condition.evidenceIndices ?? [],
@@ -460,6 +467,9 @@ function buildTaskItem({
       ? {}
       : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
     ruleId: rule.ruleId,
+    ...(rule.policyTranslations
+      ? { policyTranslations: rule.policyTranslations }
+      : {}),
     kind,
     type: kind === "action" ? "onsite" : "city_escalation",
     status,
@@ -540,7 +550,8 @@ export async function storeEvaluatedAssessment(input, options) {
     );
   }
   if (!options.catalog && previous?.assessment?.policyVersion) {
-    catalog = catalogForPolicyVersion(
+    catalog = await loadPolicyCatalog(
+      options.tableName,
       String(previous.assessment.policyVersion),
     );
     rubricVersion =
@@ -554,7 +565,10 @@ export async function storeEvaluatedAssessment(input, options) {
       input.checkId,
     );
     if (policy) {
-      catalog = catalogForPolicyVersion(policy.policyVersion);
+      catalog = await loadPolicyCatalog(
+        options.tableName,
+        policy.policyVersion,
+      );
       rubricVersion = policy.rubricVersion;
     }
   }
@@ -708,6 +722,7 @@ export async function storeEvaluatedAssessment(input, options) {
         reportedAt,
         evaluation,
         policyVersion: catalog.policyVersion,
+        ...categoryPolicyTranslations(catalog, evaluation.category),
         taskIds,
         now,
       }),
@@ -1277,7 +1292,10 @@ export async function answerCondition(opts) {
           answers: conditionItem.answers || {},
           catalog:
             opts.catalog ??
-            catalogForPolicyVersion(conditionItem.policyVersion),
+            (await loadPolicyCatalog(
+              opts.tableName,
+              conditionItem.policyVersion,
+            )),
         }),
       };
     }
@@ -1329,7 +1347,8 @@ export async function answerCondition(opts) {
     const policyVersion = String(
       conditionItem.policyVersion ?? assessmentItem.policyVersion ?? "",
     );
-    const catalog = opts.catalog ?? catalogForPolicyVersion(policyVersion);
+    const catalog =
+      opts.catalog ?? (await loadPolicyCatalog(opts.tableName, policyVersion));
     const mergedAnswers = {
       .../** @type {Record<string, unknown>} */ (conditionItem.answers ?? {}),
       ...opts.answers,
@@ -1371,6 +1390,7 @@ export async function answerCondition(opts) {
             }
           : {}),
         canonicalCategory: rule.category,
+        ...categoryPolicyTranslations(catalog, rule.category),
         detailsEditId: opts.manualEdit.requestId,
       };
     }
@@ -1438,6 +1458,7 @@ export async function answerCondition(opts) {
         Object.assign(taskItem, {
           status,
           guidance: "",
+          policyTranslations: undefined,
           appActions: [],
           appActionStatus: "not_required",
           customAction: {

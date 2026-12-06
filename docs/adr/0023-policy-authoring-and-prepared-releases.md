@@ -26,28 +26,25 @@ may overlap lower-priority rules only if every rule remains reachable.
 
 ## Activation boundary
 
-Prepared releases are **inactive**. This authoring implementation has no activation
-endpoint, active-policy pointer, analyzer mutation, or change to the compiled
-catalog registry. Existing assessments and tasks continue to use their original
-catalogs. New checks capture the bundled analyzer rubric ID and version and the
-bundled guidance catalog version at creation. Workers request that rubric and
-reject responses reporting a different rubric. Guidance uses the bound catalog
-for the first assessment and retains the policy on later assessment revisions.
-Checks created before this binding was introduced continue to use the legacy
-defaults when no version is already stored.
+Preparing a release freezes its content. Publishing verifies the immutable
+analyzer artifact against the prepared recognition content and guidance category
+contract. After verification the app stores the pairing and atomically updates
+the active pointer and activation history. Rollback selects a previously live
+pair or the bundled policy. Publishing and rollback require the policy editor
+flag and supervisor authorization.
 
-The companion analyzer currently packages rubric JSON in its Lambda artifacts;
-its rubric API only reads those assets. Dynamic activation therefore requires a
-separate coordinated publication mechanism. Activation must verify the published
-analyzer rubric's category contract and recognition content, integrate release
-translations with the field app, bind immutable analyzer and guidance versions,
-and retain prior versions for existing work and rollback. A supervisor-entered
-version string alone is not proof of compatibility.
+New checks pin the selected analyzer rubric and guidance catalog together at
+creation. Workers request that rubric and reject responses reporting a different
+version. Guidance and reviewed policy translations resolve against the pinned
+release. Existing assessments and tasks retain their versions, including
+when revised after rollback. Checks created before this binding was introduced
+use bundled defaults when no version is already stored.
 
 ## Consequences
 
-Policy creation and validation are usable without changing live behavior. JSON
-packages preserve editor metadata; CSV exports support migration through the
-existing deployment process but are not a complete policy backup. An activation
-control must not be added until its compatibility and translation gates can be
-enforced server-side. See [the operations reference](../runbooks/policy-editor.md).
+The analyzer retains exact published versions, so routine policy changes can
+take effect without deploying either application. The app and analyzer still
+deploy their runtime code independently. JSON packages preserve editor metadata
+and translations. CSV remains a compatibility export. See
+[the operations reference](../runbooks/policy-editor.md) for credential
+provisioning, release review, and recovery.

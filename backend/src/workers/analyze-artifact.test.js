@@ -33,7 +33,7 @@ vi.mock("../analysis/translate-enqueue.js", async (importOriginal) => ({
 }));
 const readPolicy = vi.fn(
   /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
-    async (_command) => ({})
+    async () => ({})
   ),
 );
 vi.mock("../db.js", () => ({

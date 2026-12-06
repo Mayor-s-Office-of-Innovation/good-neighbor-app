@@ -14,7 +14,7 @@ const { send, queue311Filing } = vi.hoisted(() => ({
 }));
 const readPolicy = vi.fn(
   /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
-    async (_command) => ({})
+    async () => ({})
   ),
 );
 vi.mock("../../db.js", () => ({

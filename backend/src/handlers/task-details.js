@@ -16,7 +16,11 @@ import {
 import { sf311Job } from "../analysis/guidance/sf311-job.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
-import { catalogForPolicyVersion } from "../analysis/guidance/catalog-registry.js";
+import {
+  catalogForPolicyVersion,
+  categoryPolicyTranslations,
+  loadPolicyCatalog,
+} from "../analysis/guidance/catalog-registry.js";
 import { summarizeAppActionResults } from "../analysis/guidance/app-actions.js";
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { getConfig } from "../config.js";
@@ -30,9 +34,13 @@ import {
   taskWorklistDateGsi,
 } from "./keys.js";
 
-/** @param {Record<string, any>} task */
-export function actionOptions(task) {
-  const catalog = catalogForPolicyVersion(String(task.policyVersion ?? ""));
+/** @param {Record<string, any>} task
+ * @param {import("../analysis/guidance/rule-catalog.js").GuidanceCatalog} [catalog]
+ */
+export function actionOptions(
+  task,
+  catalog = catalogForPolicyVersion(String(task.policyVersion ?? "")),
+) {
   const seen = new Set();
   const rules = catalog.rules.filter(
     (rule) => rule.category === task.category && rule.outcome.buttons[0],
@@ -59,6 +67,9 @@ export function actionOptions(task) {
     .map((rule) => ({
       ruleId: rule.ruleId,
       label: rule.outcome.buttons[0],
+      ...(rule.policyTranslations
+        ? { policyTranslations: rule.policyTranslations }
+        : {}),
       files311: rule.outcome.appActions.some(
         (action) =>
           action.code === "create_311_ticket" &&
@@ -108,9 +119,12 @@ function editableActionResults(results) {
 
 /** Category/action choices contain no guidance; guidance is published on Save.
  * @param {Record<string, any>} task
+ * @param {import("../analysis/guidance/rule-catalog.js").GuidanceCatalog} [catalog]
  */
-export function categoryOptions(task) {
-  const catalog = catalogForPolicyVersion(String(task.policyVersion || ""));
+export function categoryOptions(
+  task,
+  catalog = catalogForPolicyVersion(String(task.policyVersion || "")),
+) {
   return [
     ...new Set(
       catalog.rules
@@ -119,7 +133,8 @@ export function categoryOptions(task) {
     ),
   ].map((category) => ({
     category,
-    actions: actionOptions({ ...task, category }).options,
+    ...categoryPolicyTranslations(catalog, category),
+    actions: actionOptions({ ...task, category }, catalog).options,
   }));
 }
 
@@ -158,7 +173,11 @@ export const getTaskDetails = async (event) => {
   }
   const group = await groupForTask(dynamoTable, siteId, clicked);
   if (!group.root) return jsonResponse(409, { error: "Issue group changed" });
-  const selection = actionOptions(group.root);
+  const catalog = await loadPolicyCatalog(
+    dynamoTable,
+    group.root.policyVersion,
+  );
+  const selection = actionOptions(group.root, catalog);
   return jsonResponse(200, {
     clicked,
     editable:
@@ -166,7 +185,7 @@ export const getTaskDetails = async (event) => {
       clicked.status === "open" &&
       editableActionResults(group.root.appActionResults || []),
     category: group.root.category,
-    categories: categoryOptions(group.root),
+    categories: categoryOptions(group.root, catalog),
     rootTaskId: group.rootTaskId,
     members: group.members,
     actions: selection.options,
@@ -299,9 +318,8 @@ export const updateTaskAction = async (event) => {
     return jsonResponse(409, { error: "Task is no longer open" });
   if (!editableActionResults(task.appActionResults || []))
     return jsonResponse(409, { error: "An action has already been taken" });
-  const rule = catalogForPolicyVersion(
-    String(task.policyVersion ?? ""),
-  ).rules.find(
+  const catalog = await loadPolicyCatalog(dynamoTable, task.policyVersion);
+  const rule = catalog.rules.find(
     (candidate) =>
       candidate.ruleId === ruleId &&
       candidate.category === (body.category ?? task.category),
@@ -357,6 +375,9 @@ export const updateTaskAction = async (event) => {
     type: rule.outcome.kind === "action" ? "onsite" : "city_escalation",
     label: rule.outcome.label,
     guidance: rule.outcome.guidance,
+    ...(rule.policyTranslations
+      ? { policyTranslations: rule.policyTranslations }
+      : {}),
     buttons: rule.outcome.buttons,
     appActions: rule.outcome.appActions,
     appActionStatus: priorResults.length
@@ -529,7 +550,12 @@ export const recordCustomTaskAction = async (event) => {
   )
     return jsonResponse(409, { error: "Work has begun" });
   const category = body.category ?? task.category;
-  if (!categoryOptions(task).some((option) => option.category === category))
+  const catalog = await loadPolicyCatalog(dynamoTable, task.policyVersion);
+  if (
+    !categoryOptions(task, catalog).some(
+      (option) => option.category === category,
+    )
+  )
     return jsonResponse(400, { error: "Invalid category" });
   const status = resolved ? "completed" : "in_progress";
   const label = resolved ? "Site marked as resolved" : "Other action taken";
@@ -559,6 +585,8 @@ export const recordCustomTaskAction = async (event) => {
       : {}),
     category,
     guidance: "",
+    ...(task.policyTranslations ? { policyTranslations: undefined } : {}),
+    ...categoryPolicyTranslations(catalog, category),
     customAction: { text, resolved, recordedAt: now },
     actionOverride: {
       type: "custom",

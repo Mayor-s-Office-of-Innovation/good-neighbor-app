@@ -695,3 +695,69 @@ describe("createAnalyzerClient", () => {
     ).toThrow(/totalBudgetMs/);
   });
 });
+
+describe("rubric publication transport", () => {
+  const rubric = { id: "good-neighbor-app", version: "release-example" };
+  const publication = {
+    artifact: { ...rubric, categories: [] },
+    base_rubric: { id: rubric.id, version: "3.0.0" },
+    source_release: { id: "example", sha256: "a".repeat(64) },
+  };
+
+  it("uses the dedicated key and preserves the PUT body on retries", async () => {
+    const body = {
+      rubric,
+      artifact: publication.artifact,
+      artifact_sha256: "b".repeat(64),
+    };
+    const { fetchImpl, calls } = stubFetch([
+      { ok: false, status: 503 },
+      { ok: true, status: 200, body },
+      { ok: true, status: 200, body },
+      { ok: true, status: 200, body: [] },
+    ]);
+    const client = createAnalyzerClient({
+      baseUrl: "https://analyzer.example/stage",
+      apiKey: "analysis-example",
+      publisherApiKey: "publisher-example",
+      fetchImpl,
+      sleep: async () => {},
+    });
+    expect(await client.publishRubricVersion(publication)).toEqual(body);
+    expect(await client.verifyRubricPublication(rubric)).toEqual(body);
+    await client.listRubrics();
+    const path =
+      "/stage/v1/rubrics/good-neighbor-app/versions/release-example/publication";
+    expect(calls.slice(0, 3).map(({ url }) => String(url))).toEqual(
+      Array(3).fill("https://analyzer.example" + path),
+    );
+    expect(calls.slice(0, 3).map(({ init }) => init.method)).toEqual([
+      "PUT",
+      "PUT",
+      "GET",
+    ]);
+    expect(calls.slice(0, 2).map(({ init }) => JSON.parse(init.body))).toEqual([
+      publication,
+      publication,
+    ]);
+    expect(
+      calls
+        .slice(0, 3)
+        .every(({ init }) => init.headers["x-api-key"] === "publisher-example"),
+    ).toBe(true);
+    expect(calls[3].init.headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("fails before sending a request when only the analysis key is configured", async () => {
+    const { fetchImpl, calls } = stubFetch([]);
+    const client = createAnalyzerClient({
+      baseUrl: "https://analyzer.example",
+      apiKey: "analysis-example",
+      fetchImpl,
+    });
+    await expect(client.verifyRubricPublication(rubric)).rejects.toThrow(
+      "publisher key",
+    );
+    expect(calls).toHaveLength(0);
+  });
+});
