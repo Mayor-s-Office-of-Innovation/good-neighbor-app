@@ -20,12 +20,15 @@ import {
   catalogForPolicyVersion,
   categoryPolicyTranslations,
   loadPolicyCatalog,
+  withPolicyText,
+  policyTextForRecord,
+  withoutPolicyText,
 } from "../analysis/guidance/catalog-registry.js";
 import { summarizeAppActionResults } from "../analysis/guidance/app-actions.js";
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { getConfig } from "../config.js";
 import { ddb } from "../db.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import {
   taskKey,
@@ -179,7 +182,7 @@ export const getTaskDetails = async (event) => {
   );
   const selection = actionOptions(group.root, catalog);
   return jsonResponse(200, {
-    clicked,
+    clicked: (await withPolicyText(dynamoTable, [clicked]))[0],
     editable:
       group.root.status === "open" &&
       clicked.status === "open" &&
@@ -187,7 +190,7 @@ export const getTaskDetails = async (event) => {
     category: group.root.category,
     categories: categoryOptions(group.root, catalog),
     rootTaskId: group.rootTaskId,
-    members: group.members,
+    members: await withPolicyText(dynamoTable, group.members),
     actions: selection.options,
     selectedRuleId:
       group.root.actionOverride?.type === "custom"
@@ -296,7 +299,7 @@ export const updateTaskAction = async (event) => {
     }
     return jsonResponse(200, {
       task: {
-        ...clicked,
+        ...(await withPolicyText(dynamoTable, [clicked]))[0],
         ...descriptionPatch(clicked, description ?? clicked.description),
         ...(title !== undefined
           ? { userFriendlyLabel: title.trim(), titleEdited: true }
@@ -313,7 +316,9 @@ export const updateTaskAction = async (event) => {
     body.requestId &&
     task.detailsEditId === body.requestId
   )
-    return jsonResponse(200, { task });
+    return jsonResponse(200, {
+      task: (await withPolicyText(dynamoTable, [task]))[0],
+    });
   if (task.status !== "open")
     return jsonResponse(409, { error: "Task is no longer open" });
   if (!editableActionResults(task.appActionResults || []))
@@ -375,9 +380,6 @@ export const updateTaskAction = async (event) => {
     type: rule.outcome.kind === "action" ? "onsite" : "city_escalation",
     label: rule.outcome.label,
     guidance: rule.outcome.guidance,
-    ...(rule.policyTranslations
-      ? { policyTranslations: rule.policyTranslations }
-      : {}),
     buttons: rule.outcome.buttons,
     appActions: rule.outcome.appActions,
     appActionStatus: priorResults.length
@@ -443,7 +445,7 @@ export const updateTaskAction = async (event) => {
           {
             Put: {
               TableName: dynamoTable,
-              Item: updated,
+              Item: withoutPolicyText(updated),
               ConditionExpression:
                 "#status = :open AND updatedAt = :updated AND " +
                 (task.appActionResults
@@ -467,7 +469,7 @@ export const updateTaskAction = async (event) => {
       return jsonResponse(409, { error: "Task changed while editing" });
     throw error;
   }
-  return jsonResponse(200, { task: updated });
+  return jsonResponse(200, { task: policyTextForRecord(updated, catalog) });
 };
 
 /** POST /v1/tasks/{taskId}/custom-action @param {any} event */
@@ -494,7 +496,9 @@ export const recordCustomTaskAction = async (event) => {
     body.requestId &&
     task.detailsEditId === body.requestId
   )
-    return jsonResponse(200, { task });
+    return jsonResponse(200, {
+      task: (await withPolicyText(dynamoTable, [task]))[0],
+    });
   if (task.status !== "open")
     return jsonResponse(409, { error: "Task is no longer open" });
   const lockKey = { pk: `SITE#${siteId}`, sk: `SF311_LOCK#${task.taskId}` };
@@ -585,8 +589,6 @@ export const recordCustomTaskAction = async (event) => {
       : {}),
     category,
     guidance: "",
-    ...(task.policyTranslations ? { policyTranslations: undefined } : {}),
-    ...categoryPolicyTranslations(catalog, category),
     customAction: { text, resolved, recordedAt: now },
     actionOverride: {
       type: "custom",
@@ -665,7 +667,7 @@ export const recordCustomTaskAction = async (event) => {
           {
             Put: {
               TableName: dynamoTable,
-              Item: updated,
+              Item: withoutPolicyText(updated),
               ConditionExpression:
                 "#status = :open AND updatedAt = :updated AND " +
                 (task.appActionResults
@@ -708,5 +710,5 @@ export const recordCustomTaskAction = async (event) => {
       return jsonResponse(409, { error: "Task changed while editing" });
     throw error;
   }
-  return jsonResponse(200, { task: updated });
+  return jsonResponse(200, { task: policyTextForRecord(updated, catalog) });
 };

@@ -188,6 +188,70 @@ export const savePolicyDraft = (event) =>
     }
   });
 
+/** Replace an obsolete draft with the currently live source.
+ * @type {import('aws-lambda').APIGatewayProxyHandlerV2}
+ */
+export const resetPolicyDraft = (event) =>
+  policyOnly(event, async (body) => {
+    const tableName = getDynamoTableName();
+    const active = await readActivePolicy(tableName);
+    const current = await get("DRAFT");
+    if (
+      !current ||
+      current.revision !== body.revision ||
+      active.revision !== body.activeRevision ||
+      current.document.baseVersion === policyVersion(active.releaseId)
+    ) {
+      return jsonResponse(409, { error: "policy_revision_conflict" });
+    }
+    const draft = {
+      ...key("DRAFT"),
+      type: "policyDraft",
+      revision: current.revision + 1,
+      document: await draftForRelease(tableName, active.releaseId),
+      updatedAt: new Date().toISOString(),
+      updatedBy:
+        adminPrincipal(event).subject || adminPrincipal(event).username,
+    };
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              ConditionCheck: {
+                TableName: tableName,
+                Key: key("ACTIVE"),
+                ConditionExpression: active.revision
+                  ? "revision = :revision"
+                  : "attribute_not_exists(sk)",
+                ...(active.revision
+                  ? {
+                      ExpressionAttributeValues: {
+                        ":revision": active.revision,
+                      },
+                    }
+                  : {}),
+              },
+            },
+            {
+              Put: {
+                TableName: tableName,
+                Item: draft,
+                ConditionExpression: "revision = :revision",
+                ExpressionAttributeValues: { ":revision": current.revision },
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      if (conflict(error))
+        return jsonResponse(409, { error: "policy_revision_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, { draft });
+  });
+
 /** @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const validatePolicyDraft = (event) =>
   policyOnly(event, async (body) => {

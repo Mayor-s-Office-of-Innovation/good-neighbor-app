@@ -421,6 +421,16 @@ async function requestOnce(
   if (text) {
     try {
       parsed = JSON.parse(text);
+      if (Array.isArray(parsed?.policyTextDictionary)) {
+        const dictionary = parsed.policyTextDictionary;
+        parsed = JSON.parse(text, (key, value) =>
+          key === "policyTextDictionary"
+            ? undefined
+            : key === "policyTranslations" && Number.isInteger(value)
+              ? dictionary[value]
+              : value,
+        );
+      }
     } catch {
       if (res.status === 429) {
         // A throttling status remains throttling when an intermediary supplies

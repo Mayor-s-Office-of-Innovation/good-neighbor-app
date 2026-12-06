@@ -1,6 +1,7 @@
 import {
   getPolicyDraft,
   savePolicyDraft,
+  resetPolicyDraft,
   validatePolicyDraft,
   suggestPolicyTranslations,
   previewPolicyScenario,
@@ -480,6 +481,7 @@ const routes = [
   route("PUT", "/admin/v1/profile", updateMyProfile),
   route("GET", "/admin/v1/policy/draft", getPolicyDraft),
   route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
+  route("POST", "/admin/v1/policy/draft/reset", resetPolicyDraft),
   route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
   route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
   route("POST", "/admin/v1/policy/preview", previewPolicyScenario),

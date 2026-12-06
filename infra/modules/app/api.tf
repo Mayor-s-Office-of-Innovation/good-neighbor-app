@@ -102,6 +102,7 @@ locals {
     "PUT /admin/v1/profile",
     "GET /admin/v1/policy/draft",
     "PUT /admin/v1/policy/draft",
+    "POST /admin/v1/policy/draft/reset",
     "POST /admin/v1/policy/validate",
     "POST /admin/v1/policy/translations",
     "POST /admin/v1/policy/preview",

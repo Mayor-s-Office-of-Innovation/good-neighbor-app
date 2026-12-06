@@ -39,3 +39,29 @@ export function parseLimit(raw) {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
+
+/**
+ * Send each policy translation map once. Large batches can share one rule's
+ * copy across dozens of rows, including copies inside question objects.
+ * @param {number} statusCode
+ * @param {Record<string, unknown>} body
+ */
+export function policyJsonResponse(statusCode, body) {
+  const texts = new Map();
+  /** @type {unknown[]} */
+  const translations = [];
+  const records = JSON.stringify(body, (key, value) => {
+    if (key !== "policyTranslations" || !value) return value;
+    const identity = JSON.stringify(value);
+    if (!texts.has(identity)) {
+      texts.set(identity, translations.length);
+      translations.push(value);
+    }
+    return texts.get(identity);
+  });
+  const response = jsonResponse(statusCode, null);
+  response.body = translations.length
+    ? `${records.slice(0, -1)},"policyTextDictionary":${JSON.stringify(translations)}}`
+    : records;
+  return response;
+}

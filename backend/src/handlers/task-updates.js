@@ -1,3 +1,4 @@
+import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { openFiledTicketNumbers } from "../domain/open-filed-tickets.js";
 import { isSilent311Ticket } from "../domain/silent-311.js";
 import { filedTicket, isSimulated311Ticket } from "../domain/deliberate-311.js";
@@ -16,7 +17,7 @@ import {
 } from "../task-updates/city-help-note.js";
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import { headObject, setObjectTags } from "../s3.js";
 import { is311SubmissionEnabled } from "../analysis/guidance/app-actions.js";
@@ -131,7 +132,11 @@ export const getTaskUpdates = async (event) => {
   return jsonResponse(200, {
     ...detail(
       {
-        ...(await withResolutionProof(dynamoTable, siteId, task)),
+        ...(
+          await withPolicyText(dynamoTable, [
+            await withResolutionProof(dynamoTable, siteId, task),
+          ])
+        )[0],
         canUploadPhotos: ["in_progress", "completed"].includes(check?.status),
       },
       timelinePage.items,

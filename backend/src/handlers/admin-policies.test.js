@@ -272,6 +272,7 @@ describe("supervisor policy authoring", () => {
       (r) => r.categoryId === document.categories[0].id,
     );
     document.questions = [];
+    document.categories[0].name = " Litter ";
     document.translations = Object.fromEntries(
       ["es", "fil", "vi", "zh-Hant"].map((locale) => [
         locale,
@@ -294,6 +295,9 @@ describe("supervisor policy authoring", () => {
     const transaction = send.mock.calls[2][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
     expect(transaction.input.TransactItems).toHaveLength(2);
+    expect(
+      transaction.input.TransactItems[0].Put.Item.catalog.rules[0].category,
+    ).toBe("Litter");
     expect(transaction.input.TransactItems[1].Update.ConditionExpression).toBe(
       "revision = :revision",
     );
@@ -438,6 +442,13 @@ describe("supervisor policy authoring", () => {
         )
       ).status,
     ).toBe(409);
+    state.set("DRAFT", {
+      revision: 5,
+      document: {
+        ...state.get("DRAFT").document,
+        questions: [{ id: "draft-only", prompt: "Synthetic edit" }],
+      },
+    });
     const rollback = await call(
       handlers.rollbackPolicyRelease,
       event({ releaseId: null, revision: 1 }),
@@ -454,6 +465,36 @@ describe("supervisor policy authoring", () => {
       previousReleaseId: releaseId,
     });
     expect(state.get(`PUBLICATION#${releaseId}`)).toEqual(publication);
+    expect(state.get("DRAFT").document.baseVersion).toBe(policyVersion);
+
+    const staleReset = await call(
+      handlers.resetPolicyDraft,
+      event({ revision: 5, activeRevision: 1 }),
+    );
+    expect(staleReset.status).toBe(409);
+    const reset = await call(
+      handlers.resetPolicyDraft,
+      event({ revision: 5, activeRevision: 2 }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body.draft).toMatchObject({
+      revision: 6,
+      document: { baseVersion: document.baseVersion },
+    });
+    expect(send.mock.lastCall?.[0].input.TransactItems).toMatchObject([
+      {
+        ConditionCheck: {
+          Key: { sk: "ACTIVE" },
+          ExpressionAttributeValues: { ":revision": 2 },
+        },
+      },
+      {
+        Put: {
+          Item: { sk: "DRAFT" },
+          ExpressionAttributeValues: { ":revision": 5 },
+        },
+      },
+    ]);
   });
   it("lists newest releases across database pages and continues after the cursor", async () => {
     const releases = Array.from({ length: 101 }, (_, i) => ({

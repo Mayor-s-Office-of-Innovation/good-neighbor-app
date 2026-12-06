@@ -115,7 +115,9 @@ while the selected release continues to serve checks.
 
 An unchanged shared draft follows the live release. If a different draft is
 already saved, activation preserves it. Export and review any edits before
-reconciling a stale draft against the newly live source.
+replacing a stale draft. Select **Start from live policy** to load the current
+release as the new draft, then reapply the edits you want to keep. This action
+checks both the draft revision and the active release revision before writing.
 
 Before using Publish in dev, provision the analyzer's dedicated stage
 publisher key in the app-created `<prefix>-analyzer-publisher-api-key` Secrets
@@ -133,9 +135,8 @@ scenarios. Release history shows the latest 100 records first. Use **Load older 
 to page back through the remaining history.
 
 On a revision conflict, export unsaved work, reload the shared draft, and reapply
-changes. On a running-policy version change, import the latest reviewed source
-CSVs and reapply changes; reloading an old saved draft alone does not rebase it.
-Never relabel a stale draft's base version to bypass review.
+changes. If the live policy changed, use **Start from live policy** before
+reapplying and reviewing the exported edits.
 
 ## Storage and routes
 
@@ -152,6 +153,7 @@ rollback eligibility. Those records are written atomically.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET / PUT | `/admin/v1/policy/draft` | Read / conditionally save shared draft |
+| POST | `/admin/v1/policy/draft/reset` | Replace a stale draft with the live release at the expected revisions |
 | POST | `/admin/v1/policy/validate` | Validate and review submitted content |
 | POST | `/admin/v1/policy/translations` | Suggest translations for a batch of missing policy text |
 | POST | `/admin/v1/policy/preview` | Evaluate a scenario without side effects |

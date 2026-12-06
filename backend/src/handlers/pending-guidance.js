@@ -1,9 +1,10 @@
+import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { evidenceDeletionKey } from "../analysis/guidance/evidence-deletion.js";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { deriveSiteId } from "../lib/principal.js";
-import { jsonResponse } from "../http.js";
+import { policyJsonResponse as jsonResponse } from "../http.js";
 import { GSI1_NAME } from "./keys.js";
 import { getAssessmentGuidance } from "../analysis/guidance/guidance-store.js";
 
@@ -109,7 +110,10 @@ export const listPendingGuidance = async (event) => {
       conditions.push({ ...condition, activeArtifactId });
     }
     if (conditions.length)
-      guidance.push({ assessment: current.assessment, conditions });
+      guidance.push({
+        assessment: current.assessment,
+        conditions: await withPolicyText(dynamoTable, conditions),
+      });
   }
   return jsonResponse(200, {
     guidance,

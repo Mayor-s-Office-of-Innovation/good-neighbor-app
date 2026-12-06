@@ -18,19 +18,26 @@ test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([]);
 });
 
-/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] @param {boolean} [publicationFixture] */
+/** @param {import('@playwright/test').Page} page @param {boolean} [supervisor] @param {boolean} [translationFixture] @param {boolean} [policyEnabled] @param {boolean} [publicationFixture] @param {boolean} [staleDraftFixture] */
 async function setup(
   page,
   supervisor = true,
   translationFixture = false,
   policyEnabled = true,
   publicationFixture = false,
+  staleDraftFixture = false,
 ) {
   let document = initialPolicyDocument(),
     revision = 0;
   const releaseId = "bf37625e-a5e0-45f3-a342-0bedc321f86a";
   const bundledVersion = document.baseVersion;
   let active = { revision: 0, releaseId: /** @type {string | null} */ (null) };
+  if (staleDraftFixture) {
+    active = { revision: 2, releaseId: null };
+    document.baseVersion = `policy-${releaseId}`;
+    document.categories[0].name = "Stale draft title";
+    revision = 5;
+  }
   if (translationFixture) {
     document.categories[0].name = "Example source for review";
     document.translations.es = {
@@ -72,6 +79,10 @@ async function setup(
         active,
         activationAvailable: publicationFixture,
       };
+    } else if (path.endsWith("/policy/draft/reset")) {
+      expect(body).toEqual({ revision, activeRevision: active.revision });
+      document = initialPolicyDocument();
+      json = { draft: { document, revision: ++revision } };
     } else if (path.endsWith("/policy/releases")) {
       json = {
         releases: publicationFixture
@@ -519,4 +530,24 @@ test("keyboard publication and rollback update release history", async ({
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
   expect(accessibility.violations).toEqual([]);
+});
+
+test("resets a stale shared draft after confirmation", async ({ page }) => {
+  await setup(page, true, false, true, true, true);
+  const reset = page.locator("#policy-reset-draft");
+  await expect(reset).toBeVisible();
+  await expect(page.locator("#policy-categories-table")).toContainText(
+    "Stale draft title",
+  );
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await reset.click();
+  await expect(page.locator("#policy-categories-table")).toContainText(
+    "Stale draft title",
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await reset.click();
+  await expect(reset).toHaveCount(0);
+  await expect(page.locator("#policy-categories-table")).not.toContainText(
+    "Stale draft title",
+  );
 });

@@ -6,6 +6,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { policyJsonResponse } from "../../http.js";
 import { activeCatalog } from "./catalog-registry.js";
 
 const { send, queue311Filing } = vi.hoisted(() => ({
@@ -113,6 +114,66 @@ describe("storeEvaluatedAssessment", () => {
   beforeEach(() => {
     send.mockReset();
     send.mockResolvedValue({});
+  });
+
+  it("keeps large release translations out of assessment transactions and shares text in the response", async () => {
+    const base = activeCatalog();
+    const rule = base.rules.find(
+      (entry) =>
+        entry.category === "Litter" &&
+        entry.severity.min <= 1 &&
+        entry.severity.max >= 1,
+    );
+    if (!rule) throw new Error("Missing fixture rule");
+    const policyVersion = "policy-00000000-0000-4000-8000-000000000001";
+    const locales = ["es", "fil", "vi", "zh-Hant"];
+    const policyTranslations = Object.fromEntries(
+      locales.map((locale) => [
+        locale,
+        Object.fromEntries(
+          ["category", "guidance", "label", "button", "agency"].map((key) => [
+            key,
+            key.padEnd(8000, "x"),
+          ]),
+        ),
+      ]),
+    );
+    const catalog = {
+      ...base,
+      policyVersion,
+      rules: [{ ...rule, policyVersion, policyTranslations }],
+    };
+    mockTaskShortIdAllocation({ nextTaskDisplayNumber: 36 });
+    const result = await storeEvaluatedAssessment(
+      {
+        siteId: "site-1",
+        checkId: "check-1",
+        assessmentId: "large-translations",
+        reportedAt: "2026-12-05T15:00:00Z",
+        rawAssessment: {},
+        conditions: Array.from({ length: 36 }, (_, i) => ({
+          conditionId: `condition-${i}`,
+          category: "Litter",
+          severity: 1,
+        })),
+      },
+      { tableName: "table", catalog, env: {} },
+    );
+    const transaction = send.mock.calls.find(
+      ([command]) => command instanceof TransactWriteCommand,
+    )?.[0];
+    expect(transaction?.input.TransactItems).toHaveLength(74);
+    expect(JSON.stringify(transaction?.input)).not.toContain(
+      "policyTranslations",
+    );
+    expect(result.taskItems).toHaveLength(36);
+    expect(result.taskItems[0].policyTranslations).toEqual(policyTranslations);
+    const response = policyJsonResponse(200, result);
+    expect(Buffer.byteLength(response.body)).toBeLessThan(300_000);
+    const wire = JSON.parse(response.body);
+    expect(
+      wire.policyTextDictionary[wire.taskItems[35].policyTranslations],
+    ).toEqual(policyTranslations);
   });
 
   it.each([1, 24])(

@@ -46,6 +46,27 @@ it("requests deletion-only scope independently of normal task details", async ()
   }
 });
 
+it("expands shared policy translations in task and question responses", async () => {
+  const text = { es: { label: "Texto revisado" } };
+  const response = {
+    task: { policyTranslations: 0 },
+    conditions: [{ needsAnswer: { policyTranslations: 0 } }],
+    policyTextDictionary: [text],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(JSON.stringify(response))),
+  );
+  try {
+    expect(await getTaskUpdates("example-task")).toEqual({
+      task: { policyTranslations: text },
+      conditions: [{ needsAnswer: { policyTranslations: text } }],
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 vi.mock("../db.js", async (importOriginal) => ({
   ...(await importOriginal()),
   getUploadRequestId: vi.fn().mockResolvedValue("durable-request-1"),

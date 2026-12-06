@@ -8,7 +8,11 @@ import { withResolutionProofForTasks } from "../task-updates/resolution-proof.js
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
-import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
+import {
+  policyJsonResponse as jsonResponse,
+  parseLimit,
+  readJsonBody,
+} from "../http.js";
 import { deriveSiteId } from "../lib/principal.js";
 import { GSI2_NAME, artifactKey, taskKey, taskWorklistPk } from "./keys.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";

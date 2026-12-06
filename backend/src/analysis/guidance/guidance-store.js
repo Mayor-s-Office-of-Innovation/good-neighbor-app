@@ -45,7 +45,9 @@ import { queue311Filing } from "./sf311-filing-queue.js";
 import { readCheckPolicy } from "./check-policy.js";
 import {
   activeCatalog,
-  categoryPolicyTranslations,
+  withoutPolicyText,
+  policyTextForRecord,
+  withPolicyText,
   loadPolicyCatalog,
 } from "./catalog-registry.js";
 import { logServerError } from "../../lib/log-server-error.js";
@@ -360,7 +362,6 @@ export function makeConditionId(category, index) {
  * @param {string} opts.reportedAt
  * @param {EvaluationResult} opts.evaluation the rule evaluation for this condition.
  * @param {string} opts.policyVersion
- * @param {import("./rule-catalog.js").PolicyTranslations} [opts.policyTranslations]
  * @param {string[]} opts.taskIds
  * @param {string} opts.now
  * @returns {Record<string, unknown>}
@@ -374,7 +375,6 @@ function buildConditionItem({
   reportedAt,
   evaluation,
   policyVersion,
-  policyTranslations,
   taskIds,
   now,
 }) {
@@ -385,7 +385,6 @@ function buildConditionItem({
     assessmentId,
     checkId,
     policyVersion,
-    ...(policyTranslations ? { policyTranslations } : {}),
     source: {
       artifactIds: condition.sourceArtifactIds ?? [],
       evidenceIndices: condition.evidenceIndices ?? [],
@@ -467,9 +466,6 @@ function buildTaskItem({
       ? {}
       : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
     ruleId: rule.ruleId,
-    ...(rule.policyTranslations
-      ? { policyTranslations: rule.policyTranslations }
-      : {}),
     kind,
     type: kind === "action" ? "onsite" : "city_escalation",
     status,
@@ -722,7 +718,6 @@ export async function storeEvaluatedAssessment(input, options) {
         reportedAt,
         evaluation,
         policyVersion: catalog.policyVersion,
-        ...categoryPolicyTranslations(catalog, evaluation.category),
         taskIds,
         now,
       }),
@@ -876,8 +871,8 @@ export async function storeEvaluatedAssessment(input, options) {
   const transactItems = [
     ...evidenceGuards,
     put(assessmentItem),
-    ...conditionItems.map(put),
-    ...newTaskItems.map(put),
+    ...conditionItems.map((row) => put(withoutPolicyText(row))),
+    ...newTaskItems.map((row) => put(withoutPolicyText(row))),
   ];
   // Publish the pointer and successor together. The predecessor marker also
   // closes the race with answers and safely adopts pre-pointer assessments.
@@ -1014,8 +1009,10 @@ export async function storeEvaluatedAssessment(input, options) {
 
   return {
     assessmentItem,
-    conditionItems,
-    taskItems: [...retainedTasks, ...newTaskItems],
+    conditionItems: conditionItems.map((row) =>
+      policyTextForRecord(row, catalog),
+    ),
+    taskItems: taskItems.map((row) => policyTextForRecord(row, catalog)),
   };
 }
 
@@ -1280,22 +1277,20 @@ export async function answerCondition(opts) {
             )
           ).Item
         : null;
+      const catalog =
+        opts.catalog ??
+        (await loadPolicyCatalog(opts.tableName, conditionItem.policyVersion));
       return {
         assessmentItem,
-        conditionItem,
-        taskItem: taskItem ?? null,
+        conditionItem: policyTextForRecord(conditionItem, catalog),
+        taskItem: taskItem ? policyTextForRecord(taskItem, catalog) : null,
         evaluation: evaluateCondition({
           condition: {
             category: conditionItem.analyzerCategory,
             severity: conditionItem.severity,
           },
           answers: conditionItem.answers || {},
-          catalog:
-            opts.catalog ??
-            (await loadPolicyCatalog(
-              opts.tableName,
-              conditionItem.policyVersion,
-            )),
+          catalog,
         }),
       };
     }
@@ -1390,7 +1385,6 @@ export async function answerCondition(opts) {
             }
           : {}),
         canonicalCategory: rule.category,
-        ...categoryPolicyTranslations(catalog, rule.category),
         detailsEditId: opts.manualEdit.requestId,
       };
     }
@@ -1458,7 +1452,6 @@ export async function answerCondition(opts) {
         Object.assign(taskItem, {
           status,
           guidance: "",
-          policyTranslations: undefined,
           appActions: [],
           appActionStatus: "not_required",
           customAction: {
@@ -1540,7 +1533,7 @@ export async function answerCondition(opts) {
       {
         Put: {
           TableName: opts.tableName,
-          Item: updatedCondition,
+          Item: withoutPolicyText(updatedCondition),
           ConditionExpression: "#status = :needsAnswer",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":needsAnswer": priorCondition.status },
@@ -1552,7 +1545,7 @@ export async function answerCondition(opts) {
       tx.push({
         Put: {
           TableName: opts.tableName,
-          Item: taskItem,
+          Item: withoutPolicyText(taskItem),
           ConditionExpression: "attribute_not_exists(sk)",
         },
       });
@@ -1623,8 +1616,8 @@ export async function answerCondition(opts) {
       await ddb.send(new TransactWriteCommand({ TransactItems: tx }));
       return {
         assessmentItem: updatedAssessment,
-        conditionItem: updatedCondition,
-        taskItem,
+        conditionItem: policyTextForRecord(updatedCondition, catalog),
+        taskItem: taskItem ? policyTextForRecord(taskItem, catalog) : null,
         evaluation,
       };
     } catch (err) {
@@ -2379,9 +2372,15 @@ export async function withConditionDismissals(tableName, siteId, guidance) {
       .filter((row) => row.deletedAt || row.dismissedAt)
       .map((row) => [row.sk, row]),
   );
+  const translated = await withPolicyText(tableName, [
+    ...guidance.tasks,
+    ...guidance.conditions,
+  ]);
+  const tasks = translated.slice(0, guidance.tasks.length);
+  const conditions = translated.slice(guidance.tasks.length);
   return {
     ...guidance,
-    tasks: guidance.tasks.map((task) => {
+    tasks: tasks.map((task) => {
       const receipt = dismissed.get(
         conditionDeletionKey(siteId, guidance.assessment || {}, task)?.sk,
       );
@@ -2400,7 +2399,7 @@ export async function withConditionDismissals(tableName, siteId, guidance) {
         ),
       };
     }),
-    conditions: guidance.conditions.map((condition) =>
+    conditions: conditions.map((condition) =>
       (evidenceIds(condition).length > 0 &&
         (condition.checkId || guidance.assessment?.checkId) &&
         evidenceIds(condition).every((id) =>

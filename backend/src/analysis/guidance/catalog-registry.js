@@ -56,7 +56,10 @@ export async function loadPolicyCatalog(tableName, version) {
     if (published) {
       const { catalog, document } = published.release;
       const categories = new Map(
-        document.categories.map((category) => [category.name, category.id]),
+        document.categories.map((category) => [
+          category.name.trim(),
+          category.id,
+        ]),
       );
       /** @param {Record<string, string>} fields */
       const localize = (fields) =>
@@ -75,7 +78,7 @@ export async function loadPolicyCatalog(tableName, version) {
         rules: catalog.rules.map((rule) => ({
           ...rule,
           policyTranslations: localize({
-            category: `category.${categories.get(rule.category)}.name`,
+            category: `category.${categories.get(rule.category.trim())}.name`,
             label: `rule.${rule.ruleId}.label`,
             button: `rule.${rule.ruleId}.button`,
             guidance: `rule.${rule.ruleId}.guidance`,
@@ -110,4 +113,79 @@ export function categoryPolicyTranslations(catalog, category) {
         .map(([locale, { category }]) => [locale, { category }]),
     ),
   };
+}
+
+/**
+ * Remove presentation text before writing a task or condition. Persist the
+ * policy and rule/question identifiers so read responses can resolve it.
+ * @param {Record<string, any>} row
+ */
+export function withoutPolicyText(row) {
+  const item = { ...row };
+  delete item.policyTranslations;
+  if (item.needsAnswer?.policyTranslations) {
+    item.needsAnswer = { ...item.needsAnswer };
+    delete item.needsAnswer.policyTranslations;
+  }
+  return item;
+}
+
+/**
+ * @template {Record<string, any>} T
+ * @param {T} original
+ * @param {import("./rule-catalog.js").GuidanceCatalog} catalog
+ * @returns {T}
+ */
+export function policyTextForRecord(original, catalog) {
+  const category = original.canonicalCategory ?? original.category;
+  const ruleId = original.actionOverride?.ruleId ?? original.ruleId;
+  const rule = catalog.rules.find(
+    (candidate) =>
+      candidate.ruleId === ruleId && candidate.category === category,
+  );
+  const categoryOnly =
+    original.actionOverride?.type === "custom" || original.customAction;
+  const row = withoutPolicyText(original);
+  const question =
+    row.needsAnswer &&
+    catalog.rules
+      .filter((candidate) => candidate.category === category)
+      .flatMap((candidate) => candidate.requiredQuestions)
+      .find((candidate) => candidate.key === row.needsAnswer.key);
+  return /** @type {T} */ ({
+    ...row,
+    ...(!categoryOnly && rule?.policyTranslations
+      ? { policyTranslations: rule.policyTranslations }
+      : categoryPolicyTranslations(catalog, category)),
+    ...(question?.policyTranslations
+      ? {
+          needsAnswer: {
+            ...row.needsAnswer,
+            policyTranslations: question.policyTranslations,
+          },
+        }
+      : {}),
+  });
+}
+
+/**
+ * Load each release at most once per response. Bundled and legacy rows have
+ * their own display catalogs and require no additional reads.
+ * @template {Record<string, any>} T
+ * @param {string} tableName
+ * @param {T[]} rows
+ * @returns {Promise<T[]>}
+ */
+export async function withPolicyText(tableName, rows) {
+  const versions = new Map();
+  return Promise.all(
+    rows.map(async (row) => {
+      const version = row.policyVersion;
+      if (typeof version !== "string" || !version.startsWith("policy-"))
+        return row;
+      if (!versions.has(version))
+        versions.set(version, loadPolicyCatalog(tableName, version));
+      return policyTextForRecord(row, await versions.get(version));
+    }),
+  );
 }

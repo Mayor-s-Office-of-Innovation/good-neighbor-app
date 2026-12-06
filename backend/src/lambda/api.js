@@ -1,6 +1,7 @@
 import {
   getPolicyDraft,
   savePolicyDraft,
+  resetPolicyDraft,
   validatePolicyDraft,
   suggestPolicyTranslations,
   previewPolicyScenario,
@@ -357,6 +358,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "PUT /admin/v1/profile": updateMyProfile,
   "GET /admin/v1/policy/draft": getPolicyDraft,
   "PUT /admin/v1/policy/draft": savePolicyDraft,
+  "POST /admin/v1/policy/draft/reset": resetPolicyDraft,
   "POST /admin/v1/policy/validate": validatePolicyDraft,
   "POST /admin/v1/policy/translations": suggestPolicyTranslations,
   "POST /admin/v1/policy/preview": previewPolicyScenario,

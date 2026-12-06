@@ -141,8 +141,8 @@ export function compilePolicy(d, version = "draft") {
     },
     aliases: d.categories.flatMap((c) =>
       c.aliases.map((alias) => ({
-        analyzerCategory: alias,
-        canonicalCategory: c.name,
+        analyzerCategory: alias.trim(),
+        canonicalCategory: c.name.trim(),
       })),
     ),
     rules: d.rules.map((r) => {
@@ -151,7 +151,7 @@ export function compilePolicy(d, version = "draft") {
       return {
         policyVersion: version,
         ruleId: r.id,
-        category: c?.name ?? r.categoryId,
+        category: c?.name.trim() ?? r.categoryId,
         weighting: /** @type {import("./rule-catalog.js").RuleWeighting} */ (
           c?.weighting
         ),
@@ -357,7 +357,7 @@ export function validatePolicy(d, { translations = false } = {}) {
       }
     };
     for (const c of d.categories) {
-      const rules = catalog.rules.filter((r) => r.category === c.name);
+      const rules = catalog.rules.filter((r) => r.category === c.name.trim());
       const keys = [
         ...new Set(rules.flatMap((r) => r.requiredQuestions.map((q) => q.key))),
       ];

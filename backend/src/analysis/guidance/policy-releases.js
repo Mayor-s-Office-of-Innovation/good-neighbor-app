@@ -109,7 +109,7 @@ function publicationRequest(release, base) {
   for (const { label, aliases } of categories) {
     for (const emittedLabel of [label, ...aliases]) {
       const resolved = resolveCategory(emittedLabel, release.catalog);
-      if (resolved.kind !== "resolved" || resolved.category !== label) {
+      if (resolved.kind !== "resolved" || resolved.category.trim() !== label) {
         throw new Error(
           "Prepared release category contract does not match its guidance catalog",
         );

@@ -334,6 +334,19 @@ class PolicyEditor extends HTMLElement {
       );
       return;
     }
+    if (target.id === "policy-reset-draft") {
+      if (!window.confirm(t("admin.policy.confirmResetDraft"))) return;
+      let reset = false;
+      await this.run(async () => {
+        await adminApi.resetPolicyDraft(
+          this.revision,
+          this.activePolicy.revision,
+        );
+        reset = true;
+      });
+      if (reset) await this.load();
+      return;
+    }
     if (target.dataset.activation) {
       const action = target.dataset.activation;
       if (
@@ -831,6 +844,7 @@ class PolicyEditor extends HTMLElement {
   }
   releaseView() {
     return `      <section class="subsection"><h2>${text("release")}</h2><p>${text("releaseHelp")}</p>
+      ${this.revision && this.activePolicy && this.document.baseVersion !== this.activeVersion ? `<p>${text("baseChanged")}</p>${button("policy-reset-draft", "resetDraft", this.busy)}` : ""}
       <wa-checkbox id="policy-translations-check" ${this.includeTranslations ? "checked" : ""}>${text("checkTranslations")}</wa-checkbox>
       <wa-textarea id="policy-reason" label="${text("reason")}" value="${e(this.reason)}" maxlength="1000"></wa-textarea>
       ${button("policy-release", "prepare", this.busy || this.dirty || !this.revision || !this.report?.valid || !this.includeTranslations || this.translationJob || this.suggestions.length > 0)}

@@ -75,7 +75,7 @@ const prepared = {
     categories: [
       {
         id: "Bulky-Items",
-        name: "Oversized discarded items",
+        name: " Oversized discarded items ",
         aliases: [" Bulky items "],
         weighting: "Low",
         definition: "Large discarded objects ",
