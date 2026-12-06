@@ -981,6 +981,7 @@
   "admin.policy.preparedStatus": "Prepared; inactive",
   "admin.policy.previousOutcome": "Running policy outcome",
   "admin.policy.problems": "Changes need attention",
+  "admin.policy.proceedToValidation": "Proceed to validation stage",
   "admin.policy.prompt": "Question wording (shared by every rule using this question)",
   "admin.policy.publicationFailed": "Publication failed. The active policy did not change.",
   "admin.policy.publish": "Publish",

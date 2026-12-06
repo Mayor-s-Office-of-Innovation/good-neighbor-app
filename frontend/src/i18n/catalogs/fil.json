@@ -992,6 +992,7 @@
   "admin.policy.publishRubric": "I-publish ang rubric",
   "admin.policy.publishToApp": "I-publish sa app",
   "admin.policy.publishToAppHelp": "Pagkatapos mong mag-publish, gagamitin agad ng app ang na-update na rubric para tukuyin ang mga kondisyon sa kalye at magrekomenda ng mga aksyon sa mga user.",
+  "admin.policy.proceedToValidation": "Magpatuloy sa yugto ng pag-validate",
   "admin.policy.publishedStatus": "Dating aktibo",
   "admin.policy.question": "Question",
   "admin.policy.readyToPublish": "Pumasa sa pagsusuri. Handa nang i-publish ang draft.",

@@ -178,7 +178,9 @@ class PolicyEditor extends HTMLElement {
       this.policyCatalogs = catalogs;
       this.resetTranslationReview();
       this.revision = this.sharedDraft?.revision ?? 0;
-      this.savedChanges = response.draftDiffersFromLive;
+      this.savedChanges = this.sharedDraft
+        ? this.hasRubricEdits(this.sharedDraft.document)
+        : false;
       this.reviewedRevision = this.sharedDraft?.reviewedRevision;
       this.validatedRevision = this.sharedDraft?.validatedRevision;
       this.referenceRules = structuredClone(this.document.rules);
@@ -298,9 +300,7 @@ class PolicyEditor extends HTMLElement {
           const { draft } = await adminApi.savePolicyDraft(document, revision);
           this.sharedDraft = draft;
           this.revision = draft.revision;
-          this.savedChanges =
-            stablePolicyJson(draft.document) !==
-            stablePolicyJson(this.live.document);
+          this.savedChanges = this.hasRubricEdits(draft.document);
           this.reviewedRevision = draft.reviewedRevision;
           this.validatedRevision = null;
           if (this.navigation.editing) {
@@ -423,10 +423,7 @@ class PolicyEditor extends HTMLElement {
     if (stage === "translations")
       return (
         Boolean(this.sharedDraft) &&
-        (this.dirty
-          ? stablePolicyJson(this.document) !==
-            stablePolicyJson(this.live.document)
-          : this.savedChanges)
+        (this.dirty ? this.hasRubricEdits(this.document) : this.savedChanges)
       );
     if (stage === "validate") return this.canValidate();
     return this.canValidate() && this.validatedRevision === this.revision;
@@ -1253,6 +1250,22 @@ class PolicyEditor extends HTMLElement {
     );
     return `<p>${text("rulesIntro")}</p><div class="policy-table-wrap"><table id="policy-rules-table"><caption class="policy-sr-only">${text("rules")}</caption><thead><tr><th scope="col">${text("label")}</th><th scope="col">${text("severity")}</th><th scope="col">${text("actionType")}</th>${this.mode === "live" ? `<th scope="col">${text("guidance")}</th>` : `<th scope="col"><span class="policy-sr-only">${text("edit")}</span></th>`}</tr></thead><tbody>${rules.map((r) => `<tr><th scope="row">${e(r.label || r.id)}</th><td>${r.severityMin}–${r.severityMax}</td><td>${text(`action.${r.actionType}`)}</td><td>${this.mode === "live" ? e(r.guidance) : `<button class="btn-icon" type="button" data-edit-rule="${e(r.id)}" aria-label="${text("editNamedRule", { rule: r.label || r.id })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button>`}</td></tr>`).join("")}</tbody></table></div>${!rules.length ? `<p>${text("noRules")}</p>` : ""}${this.mode === "draft" ? button("policy-add-rule", "createRule", this.busy) : ""}`;
   }
+  hasRubricEdits(document) {
+    const { translations: liveTranslations, ...liveRubric } =
+      this.live.document;
+    const { translations: draftTranslations, ...draftRubric } = document;
+    return (
+      stablePolicyJson(draftRubric) !== stablePolicyJson(liveRubric) ||
+      (stablePolicyJson(draftTranslations) !==
+        stablePolicyJson(liveTranslations) &&
+        changedTranslationFields(
+          document,
+          this.live.document,
+          this.policyCatalogs,
+        ).length > 0)
+    );
+  }
+
   translationChanges() {
     return changedTranslationFields(
       this.document,
@@ -1297,7 +1310,7 @@ class PolicyEditor extends HTMLElement {
           : `<p>${text("noTranslationChanges")}</p>`
       }
       <div class="policy-toolbar">
-        ${button("policy-review-complete", "confirmTranslations", this.busy || working)}
+        ${button("policy-review-complete", fields.length ? "confirmTranslations" : "proceedToValidation", this.busy || working)}
         ${fields.length ? button("policy-fill-translations", "updateTranslations", this.busy || working) : ""}
       </div>
       ${
@@ -1484,7 +1497,10 @@ class PolicyEditor extends HTMLElement {
         })
       : `${t("admin.policy.bundledRubric")} · v${snapshot.versionNumber}`;
     const canRestore = this.canRestoreRelease(release);
-    const draftWarning = this.sharedDraft && this.savedChanges;
+    const draftWarning =
+      this.sharedDraft &&
+      stablePolicyJson(this.sharedDraft.document) !==
+        stablePolicyJson(this.live.document);
     return `<section class="subsection">
       ${button("policy-release-list", "backToReleases", this.busy)}
       <h2 id="policy-release-detail-title" tabindex="-1">${e(name)}</h2>

@@ -466,6 +466,35 @@ test("new records save to their tables and browser Back protects an in-progress 
   );
 });
 
+test("copied live translations do not unlock the translation stage", async ({
+  page,
+}) => {
+  await setup(page, true, false, true, false, false, true);
+  await page.route("**/admin/v1/policy/draft", async (route) => {
+    const live = initialPolicyDocument();
+    const document = structuredClone(live);
+    document.translations.es = { "category.litter.name": "Basura" };
+    await route.fulfill({
+      json: {
+        draft: { revision: 2, document },
+        live: { document: live, versionNumber: 11 },
+        draftVersionNumber: 12,
+        draftDiffersFromLive: true,
+        activeVersion: live.baseVersion,
+        active: { revision: 0, releaseId: null },
+      },
+    });
+  });
+  await page.locator('[data-policy-view="draft"]').click();
+  const translations = page.locator('[data-policy-stage="translations"]');
+  await expect(translations).toBeDisabled();
+  await page.locator('[data-edit-category="litter"]').click();
+  await page
+    .locator('[data-path="categories/0/definition"] textarea')
+    .fill("Synthetic changed definition");
+  await expect(translations).toBeEnabled();
+});
+
 test("translations opens the map and lets supervisors review suggestions", async ({
   page,
 }) => {
@@ -904,6 +933,9 @@ test("entering translations saves the latest edit after an in-flight autosave", 
   await expect(
     page.getByText(t("admin.policy.noTranslationChanges")),
   ).toBeVisible();
+  await expect(page.locator("#policy-review-complete")).toHaveText(
+    t("admin.policy.proceedToValidation"),
+  );
   await expect(page.locator("#policy-translations-map")).toHaveCount(0);
   expect(
     writes.map(({ revision, document }) => [

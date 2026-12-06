@@ -992,6 +992,7 @@
   "admin.policy.publishRubric": "發布評分準則",
   "admin.policy.publishToApp": "發布至應用程式",
   "admin.policy.publishToAppHelp": "發布後，應用程式會立即使用更新後的評分準則辨識街道狀況，並向使用者建議行動。",
+  "admin.policy.proceedToValidation": "繼續進行驗證",
   "admin.policy.publishedStatus": "先前使用",
   "admin.policy.question": "Question",
   "admin.policy.readyToPublish": "驗證通過。此草稿可發布。",

@@ -992,6 +992,7 @@
   "admin.policy.publishRubric": "Xuất bản bộ tiêu chí",
   "admin.policy.publishToApp": "Xuất bản lên ứng dụng",
   "admin.policy.publishToAppHelp": "Sau khi bạn xuất bản, ứng dụng sẽ sử dụng ngay bộ tiêu chí cập nhật này để nhận diện tình trạng đường phố và đề xuất hành động cho người dùng.",
+  "admin.policy.proceedToValidation": "Tiếp tục đến bước xác thực",
   "admin.policy.publishedStatus": "Đã từng áp dụng",
   "admin.policy.question": "Question",
   "admin.policy.readyToPublish": "Đã xác thực thành công. Bản nháp sẵn sàng xuất bản.",

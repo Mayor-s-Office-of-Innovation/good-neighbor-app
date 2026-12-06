@@ -992,6 +992,7 @@
   "admin.policy.publishRubric": "Publicar rúbrica",
   "admin.policy.publishToApp": "Publicar en la aplicación",
   "admin.policy.publishToAppHelp": "Al publicar, la aplicación empezará a usar esta rúbrica actualizada para identificar las condiciones de las calles y recomendar acciones a los usuarios.",
+  "admin.policy.proceedToValidation": "Ir a la etapa de validación",
   "admin.policy.publishedStatus": "Anteriormente activa",
   "admin.policy.question": "Question",
   "admin.policy.readyToPublish": "La validación fue exitosa. El borrador está listo para publicar.",
