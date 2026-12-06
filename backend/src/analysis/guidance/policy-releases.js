@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
 import { RUBRIC_ID } from "../contract.js";
-import { resolveCategory } from "./category-resolver.js";
+import { analyzerCategoryId, resolveCategory } from "./category-resolver.js";
 
 /** @typedef {import("../contract.js").RubricRef} RubricRef */
 /** @typedef {import("../contract.js").RubricPublication} RubricPublication */
@@ -87,7 +87,7 @@ const splitLines = (text) =>
  */
 function publicationRequest(release, base) {
   const categories = release.document.categories.map((category) => ({
-    id: category.id.toLowerCase().replaceAll("-", "_"),
+    id: analyzerCategoryId(category.id),
     label: category.name.trim(),
     aliases: category.aliases.map((alias) => alias.trim()),
     weighting: category.weighting,

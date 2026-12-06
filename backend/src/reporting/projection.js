@@ -36,6 +36,7 @@ const LAKE_INPUT_SQL = {
     raw->>'$.conditionId' AS conditionId, raw->>'$.inProgressAt' AS inProgressAt,
     raw->>'$.completedAt' AS completedAt, resolvedAt, raw->>'$.updatedAt' AS updatedAt,
     raw->>'$.ruleId' AS ruleId, raw->>'$.phoneNumber' AS phoneNumber,
+    raw->>'$.policyVersion' AS policyVersion,
     TRY_CAST(raw->>'$.maxAcceptableResponseHours' AS DOUBLE) AS maxAcceptableResponseHours
     FROM t`,
   in_conditions: `SELECT siteId, assessmentId, conditionId,
@@ -262,6 +263,7 @@ const INPUT_SCHEMAS = {
     updatedAt: V,
     ruleId: V,
     phoneNumber: V,
+    policyVersion: V,
     maxAcceptableResponseHours: D,
   },
   in_conditions: {

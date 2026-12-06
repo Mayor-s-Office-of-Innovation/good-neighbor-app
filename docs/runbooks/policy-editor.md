@@ -15,9 +15,9 @@ to Sites, and the policy API returns 404.
 
 The editor opens on the read-only live rubric. Select **Draft** to open the
 shared draft. If there is no draft, select **Start new draft** to create it.
-**Draft rubric** shows the next version after the live rubric. Autosaves
-preserve that display version. The four draft screens are **Edit**,
-**Check translations**, **Validate draft**, and **Publish**.
+**Draft rubric** shows the next release number. Release numbers keep increasing
+after a rollback. Autosaves preserve the displayed number. The four draft screens
+are **Edit**, **Check translations**, **Validate draft**, and **Publish**.
 
 Edits autosave after a short pause. **Done** returns from a category or rule
 form to its table. Cancel and the editor's Back control can discard changes
@@ -89,10 +89,11 @@ select **Get ready to publish**, enter a change reason, and select **Publish to
 app**. The server requires the same validated revision and live baseline. If
 activation fails after preparation, retrying uses the same immutable release.
 
-Packages contain the structured document, document digest, compiled guidance
-catalog, category CSV, rule CSV, and activation prerequisites. Compiled artifacts
-and analyzer-base metadata are frozen at preparation; later downloads never
-rebuild old releases with newer compiler code. JSON is the full
+Packages store the structured document, document digest, compiled guidance
+catalog, and activation prerequisites. Validation checks the full package size
+and reserves space for the change reason. The compiled catalog and analyzer-base
+metadata are frozen at preparation. Downloads preserve any legacy CSVs and
+generate CSVs for newer releases from their frozen document. JSON is the full
 backup and import format. CSV loses stable category identity, aliases,
 translations, and exception relationships; it is a compatibility export, not a
 replacement for the structured document. Leading spreadsheet formula characters

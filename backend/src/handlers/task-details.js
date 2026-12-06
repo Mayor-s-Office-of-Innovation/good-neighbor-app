@@ -373,9 +373,9 @@ export const updateTaskAction = async (event) => {
     category: rule.category,
     canBeInProgress: rule.canBeInProgress,
     primaryInProgressAgency: rule.primaryInProgressAgency,
-    ...(rule.maxAcceptableResponseHours === undefined
-      ? { maxAcceptableResponseHours: undefined }
-      : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
+    maxAcceptableResponseHours:
+      rule.maxAcceptableResponseHours ??
+      (rule.policyVersion.startsWith("policy-") ? null : undefined),
     kind: rule.outcome.kind,
     type: rule.outcome.kind === "action" ? "onsite" : "city_escalation",
     label: rule.outcome.label,

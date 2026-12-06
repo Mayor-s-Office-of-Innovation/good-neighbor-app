@@ -56,6 +56,7 @@ import {
 } from "../analysis/guidance/policy-releases.js";
 
 const RELEASE_PAGE_SIZE = 100;
+const MAX_RELEASE_REASON_LENGTH = 1000;
 const MAX_BYTES = 280000; // Below DynamoDB's 400 KB item limit, with room for metadata.
 /** @param {string} sk */
 const get = (sk) => readPolicyItem(getDynamoTableName(), sk);
@@ -130,6 +131,88 @@ async function displayVersionNumber(tableName, baseVersion, release) {
   return Number(bundled[1]) + distance;
 }
 
+/** @param {string} tableName */
+async function readReleaseHistory(tableName) {
+  // Existing sort keys use UUIDs. Read all metadata pages before ordering
+  // by creation time so newer records cannot disappear beyond a DynamoDB page.
+  /** @type {Record<string, any>[]} */
+  const history = [];
+  /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandInput["ExclusiveStartKey"]} */
+  let startKey;
+  do {
+    const result = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues: { ":pk": pk, ":prefix": "RELEASE#" },
+        ProjectionExpression:
+          "releaseId, createdAt, createdBy, reason, digest, baseVersion, versionNumber, #status",
+        ExpressionAttributeNames: { "#status": "status" },
+        ConsistentRead: true,
+        ExclusiveStartKey: startKey,
+      }),
+    );
+    history.push(...(result?.Items ?? []));
+    startKey = result?.LastEvaluatedKey;
+  } while (startKey);
+  return history;
+}
+
+/** @param {string} tableName @param {number} liveVersion */
+async function nextReleaseVersion(tableName, liveVersion) {
+  const sequence = await readPolicyItem(tableName, "RELEASE_SEQUENCE");
+  if (sequence)
+    return {
+      previous: sequence.versionNumber,
+      versionNumber: Math.max(sequence.versionNumber, liveVersion) + 1,
+    };
+  // Seed once from all existing releases, including releases prepared before
+  // numbering was persisted, and keep allocation independent of rollback.
+  let latest = liveVersion;
+  for (const release of await readReleaseHistory(tableName)) {
+    const version =
+      release.versionNumber ??
+      (await displayVersionNumber(tableName, release.baseVersion)) + 1;
+    latest = Math.max(latest, version);
+  }
+  return { previous: undefined, versionNumber: latest + 1 };
+}
+
+/** Build the exact DynamoDB item used for preparation and the size preview.
+ * @param {import("../analysis/guidance/policy-document.js").PolicyDocument} document
+ * @param {{releaseId: string, now: string, reason: string, actor: string, revision: number, versionNumber: number}} metadata
+ */
+function releasePackage(
+  document,
+  { releaseId, now, reason, actor, revision, versionNumber },
+) {
+  return {
+    ...key(`RELEASE#${releaseId}`),
+    type: "policyRelease",
+    releaseId,
+    document,
+    catalog: compilePolicy(document, `policy-${releaseId}`),
+    analyzerBase: { id: RUBRIC_ID, version: RUBRIC_VERSION },
+    activationPrerequisites: [
+      "publish_analyzer_rubric",
+      "verify_category_contract",
+    ],
+    digest: createHash("sha256").update(JSON.stringify(document)).digest("hex"),
+    baseVersion: document.baseVersion,
+    reason,
+    createdAt: now,
+    createdBy: actor,
+    status: "prepared",
+    sourceDraftRevision: revision,
+    versionNumber,
+    activationAvailable: true,
+  };
+}
+
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
+const releaseActor = (event) =>
+  adminPrincipal(event).subject || adminPrincipal(event).username;
+
 /** Draft preview is lazy and read-only until explicitly saved. @type {import('aws-lambda').APIGatewayProxyHandlerV2} */
 export const getPolicyDraft = (event) =>
   policyOnly(event, async () => {
@@ -151,6 +234,15 @@ export const getPolicyDraft = (event) =>
       activeVersion,
       published?.release,
     );
+    const prepared = draft?.lastReleaseId
+      ? await get(`RELEASE#${draft.lastReleaseId}`)
+      : undefined;
+    const draftVersionNumber =
+      prepared?.sourceDraftRevision === draft?.revision &&
+      prepared?.versionNumber
+        ? prepared.versionNumber
+        : (await nextReleaseVersion(tableName, liveVersionNumber))
+            .versionNumber;
     return jsonResponse(200, {
       live: {
         document: liveDocument,
@@ -159,7 +251,7 @@ export const getPolicyDraft = (event) =>
         reason: published?.release.reason,
       },
       draft: draft ?? { revision: 0, document: liveDocument },
-      draftVersionNumber: liveVersionNumber + 1,
+      draftVersionNumber,
       draftDiffersFromLive: Boolean(
         draft && !isDeepStrictEqual(draft.document, liveDocument),
       ),
@@ -503,6 +595,27 @@ export const validatePolicyDraft = (event) =>
     const report = validatePolicy(document, {
       translations: saved || body.translations === true,
     });
+    if (draft && report.valid) {
+      const prepared = draft.lastReleaseId
+        ? await get(`RELEASE#${draft.lastReleaseId}`)
+        : undefined;
+      // The reason is entered after validation. Reserve its maximum encoded size.
+      const candidate =
+        prepared?.sourceDraftRevision === draft.revision
+          ? prepared
+          : releasePackage(document, {
+              releaseId: "00000000-0000-4000-8000-000000000000",
+              now: new Date().toISOString(),
+              reason: "\u0000".repeat(MAX_RELEASE_REASON_LENGTH),
+              actor: releaseActor(event),
+              revision: draft.revision,
+              versionNumber: Number.MAX_SAFE_INTEGER,
+            });
+      if (!fits(candidate)) {
+        report.valid = false;
+        report.issues.push({ code: "releaseTooLarge", path: "release" });
+      }
+    }
     if (active && draft && report.valid) {
       try {
         await markDraft(
@@ -730,7 +843,7 @@ export const createPolicyRelease = (event) =>
       !Number.isInteger(body.revision) ||
       typeof body.reason !== "string" ||
       !body.reason.trim() ||
-      body.reason.length > 1000
+      body.reason.length > MAX_RELEASE_REASON_LENGTH
     )
       return jsonResponse(400, { error: "policy_reason_required" });
     const draft = await currentDraft();
@@ -760,39 +873,20 @@ export const createPolicyRelease = (event) =>
           revision: draft.revision,
         });
     }
-    const versionNumber =
-      (await displayVersionNumber(
-        getDynamoTableName(),
-        draft.document.baseVersion,
-      )) + 1;
-    const releaseId = randomUUID(),
-      now = new Date().toISOString();
-    const digest = createHash("sha256")
-      .update(JSON.stringify(draft.document))
-      .digest("hex");
-    const release = {
-      ...key(`RELEASE#${releaseId}`),
-      type: "policyRelease",
+    const tableName = getDynamoTableName();
+    const { previous, versionNumber } = await nextReleaseVersion(
+      tableName,
+      await displayVersionNumber(tableName, draft.document.baseVersion),
+    );
+    const releaseId = randomUUID();
+    const release = releasePackage(draft.document, {
       releaseId,
-      document: draft.document,
-      catalog: compilePolicy(draft.document, `policy-${releaseId}`),
-      ...exportPolicyCsv(draft.document),
-      analyzerBase: { id: RUBRIC_ID, version: RUBRIC_VERSION },
-      activationPrerequisites: [
-        "publish_analyzer_rubric",
-        "verify_category_contract",
-      ],
-      digest,
-      baseVersion: draft.document.baseVersion,
+      now: new Date().toISOString(),
       reason: body.reason.trim(),
-      createdAt: now,
-      createdBy:
-        adminPrincipal(event).subject || adminPrincipal(event).username,
-      status: "prepared",
-      sourceDraftRevision: draft.revision,
+      actor: releaseActor(event),
+      revision: draft.revision,
       versionNumber,
-      activationAvailable: true,
-    };
+    });
     if (!fits(release)) return jsonResponse(413, { error: "policy_too_large" });
     try {
       await ddb.send(
@@ -824,6 +918,19 @@ export const createPolicyRelease = (event) =>
                 },
               },
             },
+            {
+              Put: {
+                TableName: tableName,
+                Item: { ...key("RELEASE_SEQUENCE"), versionNumber },
+                ConditionExpression:
+                  previous === undefined
+                    ? "attribute_not_exists(sk)"
+                    : "versionNumber = :previous",
+                ...(previous === undefined
+                  ? {}
+                  : { ExpressionAttributeValues: { ":previous": previous } }),
+              },
+            },
           ],
         }),
       );
@@ -832,8 +939,6 @@ export const createPolicyRelease = (event) =>
           ...release,
           document: undefined,
           catalog: undefined,
-          categoriesCsv: undefined,
-          rulesCsv: undefined,
         },
         revision: draft.revision,
       });
@@ -851,28 +956,7 @@ export const listPolicyReleases = (event) =>
     if (cursor !== undefined && !/^[0-9a-f-]{36}$/.test(cursor))
       return jsonResponse(400, { error: "invalid_policy_release_cursor" });
 
-    // Existing sort keys use UUIDs. Read all metadata pages before ordering
-    // by creation time so newer records cannot disappear beyond a DynamoDB page.
-    /** @type {Record<string, any>[]} */
-    const history = [];
-    /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandInput["ExclusiveStartKey"]} */
-    let startKey;
-    do {
-      const result = await ddb.send(
-        new QueryCommand({
-          TableName: getDynamoTableName(),
-          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          ExpressionAttributeValues: { ":pk": pk, ":prefix": "RELEASE#" },
-          ProjectionExpression:
-            "releaseId, createdAt, createdBy, reason, digest, baseVersion, versionNumber, #status",
-          ExpressionAttributeNames: { "#status": "status" },
-          ConsistentRead: true,
-          ExclusiveStartKey: startKey,
-        }),
-      );
-      history.push(...(result.Items ?? []));
-      startKey = result.LastEvaluatedKey;
-    } while (startKey);
+    const history = await readReleaseHistory(getDynamoTableName());
     history.sort(
       (a, b) =>
         b.createdAt.localeCompare(a.createdAt) ||
@@ -933,6 +1017,11 @@ export const getPolicyRelease = (event) =>
       return jsonResponse(400, { error: "invalid_policy_release" });
     const release = await get(`RELEASE#${id}`);
     if (!release) return jsonResponse(404, { error: "not_found" });
+    const csv =
+      typeof release.categoriesCsv === "string" &&
+      typeof release.rulesCsv === "string"
+        ? { categoriesCsv: release.categoriesCsv, rulesCsv: release.rulesCsv }
+        : exportPolicyCsv(release.document);
     return jsonResponse(200, {
       release,
       package: {
@@ -945,8 +1034,7 @@ export const getPolicyRelease = (event) =>
         analyzerBase: release.analyzerBase,
         document: release.document,
         catalog: release.catalog,
-        categoriesCsv: release.categoriesCsv,
-        rulesCsv: release.rulesCsv,
+        ...csv,
       },
     });
   });

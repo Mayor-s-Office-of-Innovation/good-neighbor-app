@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GetCommand,
   PutCommand,
+  QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { initialPolicyDocument } from "../analysis/guidance/policy-import.js";
@@ -296,8 +297,12 @@ describe("supervisor policy authoring", () => {
     expect(result.body.draft.revision).toBe(0);
     expect(result.body.live.versionNumber).toBe(11);
     expect(result.body.draftVersionNumber).toBe(12);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
+    expect(send.mock.calls.map(([command]) => command.constructor)).toEqual([
+      GetCommand,
+      GetCommand,
+      GetCommand,
+      QueryCommand,
+    ]);
   });
   it("saves incomplete drafts with optimistic concurrency and normalizes category rename aliases", async () => {
     const before = initialPolicyDocument(),
@@ -486,9 +491,19 @@ describe("supervisor policy authoring", () => {
       activationAvailable: true,
       createdBy: "synthetic-supervisor",
     });
-    const transaction = send.mock.calls[2][0];
+    const transaction = send.mock.lastCall?.[0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
-    expect(transaction.input.TransactItems).toHaveLength(2);
+    expect(transaction.input.TransactItems).toHaveLength(3);
+    expect(transaction.input.TransactItems[0].Put.Item).not.toHaveProperty(
+      "categoriesCsv",
+    );
+    expect(transaction.input.TransactItems[0].Put.Item).not.toHaveProperty(
+      "rulesCsv",
+    );
+    expect(transaction.input.TransactItems[2].Put).toMatchObject({
+      Item: { sk: "RELEASE_SEQUENCE", versionNumber: 12 },
+      ConditionExpression: "attribute_not_exists(sk)",
+    });
     expect(transaction.input.TransactItems[0].Put.Item.versionNumber).toBe(12);
     expect(
       transaction.input.TransactItems[0].Put.Item.catalog.rules[0].category,
@@ -497,7 +512,91 @@ describe("supervisor policy authoring", () => {
       "revision = :revision AND validatedRevision = :revision AND attribute_not_exists(lastReleaseId)",
     );
     expect(JSON.stringify(transaction.input)).not.toContain('"sk":"ACTIVE"');
+
+    const release = transaction.input.TransactItems[0].Put.Item;
+    send.mockResolvedValueOnce({ Item: release });
+    const downloaded = await call(
+      handlers.getPolicyRelease,
+      event({}, "compliance-supervisor", { releaseId: release.releaseId }),
+    );
+    expect(downloaded.body.package.categoriesCsv).toContain("Litter");
+    expect(downloaded.body.package.rulesCsv).toContain("LITTER-1");
   });
+  it("allocates the next release number after rollback and seeds it from existing releases", async () => {
+    const document = initialPolicyDocument();
+    document.categories[0].definition += " Synthetic edit.";
+    document.translations = Object.fromEntries(
+      ["es", "fil", "vi", "zh-Hant"].map((locale) => [
+        locale,
+        policyTexts(document),
+      ]),
+    );
+    const draft = {
+      revision: 2,
+      reviewedRevision: 2,
+      validatedRevision: 2,
+      document,
+    };
+    send.mockImplementation(async (command) => {
+      if (command instanceof QueryCommand)
+        return {
+          Items: [{ versionNumber: 12, baseVersion: document.baseVersion }],
+        };
+      if (command.input.Key?.sk === "DRAFT") return { Item: draft };
+      if (command.input.Key?.sk === "ACTIVE")
+        return { Item: { revision: 3, releaseId: null } };
+      return {};
+    });
+    expect(await call(handlers.getPolicyDraft, event({}))).toMatchObject({
+      body: { live: { versionNumber: 11 }, draftVersionNumber: 13 },
+    });
+    expect(
+      await call(
+        handlers.createPolicyRelease,
+        event({ revision: 2, reason: "Synthetic release" }),
+      ),
+    ).toMatchObject({
+      status: 201,
+      body: { release: { versionNumber: 13 } },
+    });
+    expect(
+      send.mock.lastCall?.[0].input.TransactItems[2].Put.Item,
+    ).toMatchObject({
+      sk: "RELEASE_SEQUENCE",
+      versionNumber: 13,
+    });
+  });
+
+  it("reports an oversized release before marking the saved draft validated", async () => {
+    const document = initialPolicyDocument();
+    for (const rule of document.rules)
+      rule.guidance = "Synthetic release guidance. ".repeat(35);
+    document.translations = Object.fromEntries(
+      ["es", "fil", "vi", "zh-Hant"].map((locale) => [
+        locale,
+        policyTexts(document),
+      ]),
+    );
+    expect(Buffer.byteLength(JSON.stringify(document))).toBeLessThan(280000);
+    send
+      .mockResolvedValueOnce({
+        Item: { document, revision: 3, reviewedRevision: 3 },
+      })
+      .mockResolvedValueOnce({});
+    expect(
+      await call(handlers.validatePolicyDraft, event({ revision: 3 })),
+    ).toMatchObject({
+      status: 200,
+      body: {
+        valid: false,
+        issues: [{ code: "releaseTooLarge", path: "release" }],
+      },
+    });
+    expect(
+      send.mock.calls.every(([command]) => command instanceof GetCommand),
+    ).toBe(true);
+  });
+
   it("prevents releases based on an older running policy", async () => {
     const document = initialPolicyDocument();
     document.categories = document.categories.filter(

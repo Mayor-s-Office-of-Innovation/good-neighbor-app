@@ -303,6 +303,32 @@ describe("buildProjection over a lake written like an export", () => {
     });
   });
 
+  it.each([undefined, null])(
+    "keeps a published rule without a deadline untimed (%s)",
+    async (hours) => {
+      const ruled = items.map((item) =>
+        item.sk === "TASK#t1"
+          ? {
+              ...item,
+              ruleId: "LITTER-1",
+              policyVersion: "policy-synthetic",
+              maxAcceptableResponseHours: hours,
+            }
+          : item,
+      );
+      await writeLocalLake(conn, dir, ruled, {
+        exportedAt: "2026-10-19T18:00:00.000Z",
+        exportId: "e1",
+      });
+      await createLocalViews(conn, dir);
+      const { tables } = await build();
+      expect(tables.issues[0]).toMatchObject({
+        deadlineAt: null,
+        responseState: "notTimed",
+      });
+    },
+  );
+
   it.each([
     [
       "a creation time without seconds",

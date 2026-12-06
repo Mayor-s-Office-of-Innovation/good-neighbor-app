@@ -221,7 +221,12 @@ async function latestUpdates(config) {
 
 /** @param {Record<string, any>} task */
 function taskWithResponseWindow(task) {
-  if (task.maxAcceptableResponseHours !== undefined) return task;
+  if (
+    task.maxAcceptableResponseHours !== undefined ||
+    (typeof task.policyVersion === "string" &&
+      task.policyVersion.startsWith("policy-"))
+  )
+    return task;
   const currentRule = activeCatalog().rules.find(
     (rule) => rule.ruleId === task.ruleId,
   );

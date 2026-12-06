@@ -833,6 +833,36 @@ test("keyboard publication and rollback update release history", async ({
   );
 });
 
+test("a validation issue opens its category for editing", async ({ page }) => {
+  await setup(page);
+  await page.route("**/policy/validate", async (route) => {
+    await route.fulfill({
+      json: {
+        valid: false,
+        issues: [{ code: "required", path: "categories.litter.definition" }],
+        witnesses: {},
+        coverage: [],
+      },
+    });
+  });
+  await page.locator('[data-edit-category="litter"]').click();
+  await page
+    .locator('[data-path="categories/0/definition"] textarea')
+    .fill("Synthetic edit for validation");
+  await page.locator('[data-policy-stage="translations"]').click();
+  await page.locator("#policy-review-complete").click();
+  await expect(page.locator("#policy-validation-title")).toHaveText(
+    t("admin.policy.problems"),
+  );
+  await page.locator('[data-issue-category="litter"]').click();
+  await expect(
+    page.locator('#policy-progress [aria-current="step"]'),
+  ).toHaveText(t("admin.policy.edit"));
+  await expect(
+    page.locator('[data-path="categories/0/definition"] textarea'),
+  ).toBeVisible();
+});
+
 test("resets a stale shared draft after confirmation", async ({ page }) => {
   await setup(page, true, false, true, true, true);
   const reset = page.locator("#policy-reset-draft");

@@ -1,3 +1,4 @@
+import { analyzerCategoryId } from "./category-resolver.js";
 import { evaluateCondition } from "./evaluator.js";
 import { timeRangeContains } from "./rule-catalog.js";
 
@@ -254,7 +255,19 @@ export function validatePolicy(d, { translations = false } = {}) {
   ids(d.rules, "rules");
   if (!d.categories.length) add("required", "categories");
   const names = new Map();
+  const analyzerIdCounts = new Map();
+  for (const { id } of d.categories) {
+    const normalized = analyzerCategoryId(id);
+    analyzerIdCounts.set(
+      normalized,
+      (analyzerIdCounts.get(normalized) ?? 0) + 1,
+    );
+  }
   for (const c of d.categories) {
+    if (analyzerIdCounts.get(analyzerCategoryId(c.id)) > 1)
+      add("analyzerCategoryCollision", `categories.${c.id}.id`, {
+        categoryId: c.id,
+      });
     for (const field of ["name", ...textFields])
       if (!String(c[/** @type {keyof PolicyCategory} */ (field)]).trim())
         add("required", `categories.${c.id}.${field}`);

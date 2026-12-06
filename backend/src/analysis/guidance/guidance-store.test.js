@@ -141,7 +141,14 @@ describe("storeEvaluatedAssessment", () => {
     const catalog = {
       ...base,
       policyVersion,
-      rules: [{ ...rule, policyVersion, policyTranslations }],
+      rules: [
+        {
+          ...rule,
+          policyVersion,
+          policyTranslations,
+          maxAcceptableResponseHours: undefined,
+        },
+      ],
     };
     mockTaskShortIdAllocation({ nextTaskDisplayNumber: 36 });
     const result = await storeEvaluatedAssessment(
@@ -167,6 +174,17 @@ describe("storeEvaluatedAssessment", () => {
       "policyTranslations",
     );
     expect(result.taskItems).toHaveLength(36);
+    expect(transaction.input.TransactItems).toContainEqual(
+      expect.objectContaining({
+        Put: expect.objectContaining({
+          Item: expect.objectContaining({
+            entityType: "TASK",
+            maxAcceptableResponseHours: null,
+          }),
+        }),
+      }),
+    );
+    expect(result.taskItems[0].maxAcceptableResponseHours).toBeNull();
     expect(result.taskItems[0].policyTranslations).toEqual(policyTranslations);
     const response = policyJsonResponse(200, result);
     expect(Buffer.byteLength(response.body)).toBeLessThan(300_000);

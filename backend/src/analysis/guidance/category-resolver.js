@@ -8,6 +8,9 @@
  */
 const normalize = (value) => value.trim().toLowerCase().replace(/\s+/g, " ");
 
+/** @param {string} id */
+export const analyzerCategoryId = (id) => id.toLowerCase().replaceAll("-", "_");
+
 /**
  * @param {string} analyzerCategory
  * @param {GuidanceCatalog} catalog

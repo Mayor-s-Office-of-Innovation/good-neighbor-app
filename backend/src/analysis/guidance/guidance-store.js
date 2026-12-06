@@ -462,9 +462,10 @@ function buildTaskItem({
     policyVersion: rule.policyVersion,
     canBeInProgress: rule.canBeInProgress,
     primaryInProgressAgency: rule.primaryInProgressAgency,
-    ...(rule.maxAcceptableResponseHours === undefined
-      ? {}
-      : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
+    ...(rule.maxAcceptableResponseHours !== undefined ||
+    rule.policyVersion.startsWith("policy-")
+      ? { maxAcceptableResponseHours: rule.maxAcceptableResponseHours ?? null }
+      : {}),
     ruleId: rule.ruleId,
     kind,
     type: kind === "action" ? "onsite" : "city_escalation",

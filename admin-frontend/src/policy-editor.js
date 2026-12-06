@@ -718,6 +718,8 @@ class PolicyEditor extends HTMLElement {
     }
     if (!this.document) return;
     if (target.dataset.issueCategory) {
+      this.stage = "edit";
+      this.comparing = false;
       this.openEdit(
         target.dataset.issueRule ? "rule" : "category",
         target.dataset.issueCategory,
@@ -1777,9 +1779,13 @@ class PolicyEditor extends HTMLElement {
           );
           const category = this.document.categories.find(
             (c) =>
-              issue.path.startsWith(`categories.${c.id}`) ||
+              c.id === issue.categoryId ||
+              issue.path === `categories.${c.id}` ||
+              issue.path.startsWith(`categories.${c.id}.`) ||
               c.id === rule?.categoryId,
           );
+          if (issue.code === "releaseTooLarge")
+            return `<li>${text("issue.releaseTooLarge")}</li>`;
           return `<li>${text(`issue.${issue.code}`)} — ${e(rule?.label || category?.name || issue.path)} ${issue.relatedRuleIds ? e(issue.relatedRuleIds.join(", ")) : ""}${
             issue.scenario
               ? `<p>${text("example", {
