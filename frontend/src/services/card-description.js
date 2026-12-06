@@ -63,27 +63,30 @@ export function syncCardDetails(problem, result, fields) {
       : {}),
   };
   const sharedActionPatch = result.task
-    ? Object.fromEntries(
-        [
-          "category",
-          "actionOverride",
-          "buttons",
-          "appActions",
-          "appActionStatus",
-          "appActionResults",
-          "guidance",
-          "kind",
-          "type",
-          "label",
-          "phoneNumber",
-          "category311",
-          "canBeInProgress",
-          "primaryInProgressAgency",
-          "maxAcceptableResponseHours",
-        ]
-          .filter((key) => result.task[key] !== undefined)
-          .map((key) => [key, result.task[key]]),
-      )
+    ? {
+        ...Object.fromEntries(
+          [
+            "category",
+            "actionOverride",
+            "buttons",
+            "appActions",
+            "appActionStatus",
+            "appActionResults",
+            "guidance",
+            "kind",
+            "type",
+            "label",
+            "phoneNumber",
+            "category311",
+            "canBeInProgress",
+            "primaryInProgressAgency",
+            "maxAcceptableResponseHours",
+          ]
+            .filter((key) => result.task[key] !== undefined)
+            .map((key) => [key, result.task[key]]),
+        ),
+        policyTranslations: result.task.policyTranslations,
+      }
     : {};
   const tasks = (item.analysis.tasks || []).map((task) =>
     task.taskId === result.task?.taskId

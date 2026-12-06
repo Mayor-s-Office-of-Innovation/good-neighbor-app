@@ -2588,8 +2588,21 @@ describe("manual clarification replacement", () => {
         nextTaskDisplayNumber: 43,
       });
       send.mockResolvedValue({});
+      const translations = {
+        es: { category: "Desechos", button: "Presentar informe" },
+      };
+      const base = activeCatalog();
+      const catalog = {
+        ...base,
+        rules: base.rules.map((rule) =>
+          rule.category === "Litter"
+            ? { ...rule, policyTranslations: translations }
+            : rule,
+        ),
+      };
       const result = await answerCondition({
         ...options,
+        catalog,
         manualEdit: {
           revision: 3,
           requestId: "manual-edit",
@@ -2618,6 +2631,9 @@ describe("manual clarification replacement", () => {
         titleEdited: true,
         status: custom ? (resolved ? "completed" : "in_progress") : "open",
       });
+      expect(result.taskItem?.policyTranslations).toEqual(
+        custom ? { es: { category: "Desechos" } } : translations,
+      );
       if (custom) expect(result.taskItem?.guidance).toBe("");
       const tx = send.mock.calls.find(
         ([command]) => command instanceof TransactWriteCommand,
