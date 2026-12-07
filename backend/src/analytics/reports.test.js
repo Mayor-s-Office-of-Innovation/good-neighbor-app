@@ -107,10 +107,9 @@ describe("createViews (qodo #11 regression: empty lake)", () => {
   });
 
   it("probes the right prefix and builds the real deduped view when files exist", async () => {
-    // First call (checks probe) says files exist; the rest say no.
-    send
-      .mockResolvedValueOnce({ KeyCount: 1 })
-      .mockResolvedValue({ KeyCount: 0 });
+    send.mockImplementation(async (command) => ({
+      KeyCount: command.input.Prefix === "readings/checks/" ? 1 : 0,
+    }));
     // Exercise the view creation without letting DuckDB fetch httpfs or
     // contact S3. lake-views.test.js covers the dedupe SQL on local Parquet.
     await conn.run(
@@ -119,7 +118,11 @@ describe("createViews (qodo #11 regression: empty lake)", () => {
     await expect(
       createViews(conn, "bucket-x", { install: false }),
     ).rejects.toThrow(/No files found|fetch failed|HTTP|IO Error|httpfs/i);
-    expect(send.mock.calls[0][0].input.Prefix).toBe("readings/checks/");
-    expect(send.mock.calls[0][0].input.Bucket).toBe("bucket-x");
+    expect(send.mock.calls.map(([command]) => command.input)).toContainEqual(
+      expect.objectContaining({
+        Prefix: "readings/checks/",
+        Bucket: "bucket-x",
+      }),
+    );
   });
 });

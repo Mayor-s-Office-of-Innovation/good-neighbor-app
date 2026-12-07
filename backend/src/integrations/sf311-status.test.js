@@ -7,6 +7,55 @@ import {
 } from "./sf311-status.js";
 
 describe("SF311 status normalization", () => {
+  it("uses Pacific HUB dates for timeline events and response deadlines", () => {
+    const detail = normalizeSf311Detail({
+      record: {
+        SourceAgencyReceiveDate: "2026-12-03 16:55:10.000",
+        Updates: [
+          {
+            UpdateType: "5",
+            EffectiveDate: "2026-12-03 17:00:00.000",
+            Notes: "Synthetic update",
+          },
+        ],
+      },
+      srNum: "test-ticket",
+      task: { maxAcceptableResponseHours: 4 },
+      now: new Date("2026-12-04T02:00:00Z"),
+    });
+    expect(detail).toMatchObject({
+      submittedAt: "2026-12-04T00:55:10.000Z",
+      expectedResponseAt: "2026-12-04T04:55:10.000Z",
+      responseOverdue: false,
+    });
+    expect(detail.events[0].occurredAt).toBe("2026-12-04T01:00:00.000Z");
+  });
+
+  it("keeps internal UTC fallback dates separate from HUB wall times", () => {
+    const detail = normalizeSf311Detail({
+      record: { SourceAgencyReceiveDate: "2026-03-08 02:30:00" },
+      srNum: "test-ticket",
+      task: { createdAt: "2026-03-08T10:30:00Z" },
+    });
+    expect(detail.submittedAt).toBe("2026-03-08T10:30:00.000Z");
+  });
+  it("keeps the submit time of a ticket the old UTC formatter filed", () => {
+    const detail = normalizeSf311Detail({
+      record: { SourceAgencyReceiveDate: "2026-12-03 18:00:04" },
+      srNum: "test-ticket",
+      task: {
+        createdAt: "2026-12-03T17:40:00.000Z",
+        maxAcceptableResponseHours: 4,
+        appActionResults: [
+          { code: "create_311_ticket", recordedAt: "2026-12-03T18:00:04.512Z" },
+        ],
+      },
+      now: new Date("2026-12-03T23:00:00Z"),
+    });
+    expect(detail.submittedAt).toBe("2026-12-03T18:00:04.000Z");
+    expect(detail.expectedResponseAt).toBe("2026-12-03T22:00:04.000Z");
+    expect(detail.responseOverdue).toBe(true);
+  });
   it("distinguishes closed, open, and unknown records for safe retries", () => {
     expect(
       serviceRequestClosureState(

@@ -1,3 +1,4 @@
+import { imageType } from "../domain/image-type.js";
 import {
   connectionFetch,
   connectionFailed,
@@ -694,7 +695,7 @@ export function revokeManagerDeviceBinding(bindingId) {
  * the `idempotency-key` header (not the body), so a replay can't duplicate the
  * header. `siteId` is server-derived.
  * @param {string} checkId
- * @param {{ flowType?: "perimeter" | "single-problem" }} [body]
+ * @param {{ flowType?: "perimeter" | "single-problem", startedAt?: string }} [body]
  * @returns {Promise<{ checkId: string, status: string, startedAt?: string }>}
  */
 export function createCheck(
@@ -716,9 +717,13 @@ export function createCheck(
  * @param {string} checkId
  * @returns {Promise<{ checkId: string, status: string, grade: (string|null), issueCount: number, maxSeverity: number }>}
  */
-export function completeCheck(checkId, { originSiteId = undefined } = {}) {
+export function completeCheck(
+  checkId,
+  { originSiteId = undefined, completedAt = undefined } = {},
+) {
   return request("POST", `/v1/checks/${encodeURIComponent(checkId)}/complete`, {
     originSiteId,
+    ...(completedAt !== undefined ? { body: { completedAt } } : {}),
   });
 }
 
@@ -1406,12 +1411,8 @@ export async function completeTask(taskId, body = {}, options = {}) {
 
 // ── Composed helpers ─────────────────────────────────────────────────────────
 
-/** The MIME types the backend will presign. */
-const UPLOADABLE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-
-/**
- * Detect supported image signatures before trusting the data URL label.
- * Reads at most 12 bytes; does not decode pixels or re-encode the image.
+/** Detect an image's bytes, preserving unknown declarations for server validation.
+ * Never relabel unsupported input as JPEG; changing a MIME type is not conversion.
  * @param {string} dataUrl
  * @returns {string}
  */
@@ -1419,37 +1420,29 @@ export function contentTypeFromDataUrl(dataUrl) {
   const comma = (dataUrl || "").indexOf(",");
   if (comma >= 0 && /;base64/i.test(dataUrl.slice(0, comma))) {
     try {
-      const signature = atob(dataUrl.slice(comma + 1, comma + 1 + 16));
-      const detected = imageSignatureType(signature);
+      const prefix = dataUrl.slice(comma + 1, comma + 1 + 1368);
+      const binary = atob(prefix);
+      const detected = imageType(
+        Uint8Array.from(binary, (char) => char.charCodeAt(0)),
+      );
       if (detected) return detected;
     } catch {
-      // Full data URL decoding retains responsibility for malformed input.
+      // Full decoding reports malformed data URLs.
     }
   }
-  const m = /^data:([^;,]+)[;,]/.exec(dataUrl || "");
-  const type = m ? m[1] : "image/jpeg";
-  return UPLOADABLE_TYPES.has(type) ? type : "image/jpeg";
+  return (
+    /^data:([^;,]+)[;,]/.exec(dataUrl || "")?.[1] || "application/octet-stream"
+  );
 }
 
-/** @param {string} signature */
-function imageSignatureType(signature) {
-  if (signature.startsWith("\xff\xd8\xff")) return "image/jpeg";
-  if (signature.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
-  if (signature.startsWith("RIFF") && signature.slice(8, 12) === "WEBP")
-    return "image/webp";
-  return "";
-}
-
-/** Read only the signature; retain the original bytes without re-encoding.
+/** Read only the header; retain original bytes, including HEIC, without re-encoding.
  * @param {Blob} blob
  */
 export async function contentTypeFromBlob(blob) {
-  const signature = String.fromCharCode(
-    ...new Uint8Array(await blob.slice(0, 12).arrayBuffer()),
-  );
   return (
-    imageSignatureType(signature) ||
-    (UPLOADABLE_TYPES.has(blob.type) ? blob.type : "image/jpeg")
+    imageType(new Uint8Array(await blob.slice(0, 1024).arrayBuffer())) ||
+    blob.type ||
+    "application/octet-stream"
   );
 }
 
@@ -1468,7 +1461,8 @@ export async function dataUrlToBlob(dataUrl) {
   if (comma === -1) throw new ApiError("Malformed data URL", { status: 0 });
   const header = dataUrl.slice(0, comma);
   const data = dataUrl.slice(comma + 1);
-  const declaredType = /^data:([^;,]+)/.exec(header)?.[1] || "image/jpeg";
+  const declaredType =
+    /^data:([^;,]+)/.exec(header)?.[1] || "application/octet-stream";
   const contentType = declaredType.startsWith("image/")
     ? contentTypeFromDataUrl(dataUrl)
     : declaredType;
@@ -1521,6 +1515,10 @@ export async function uploadArtifact(
     ? await contentTypeFromBlob(original)
     : contentTypeFromDataUrl(dataUrl);
   const blob = original || (await dataUrlToBlob(dataUrl));
+  // Older clients could have uploaded HEIC under a JPEG reservation. Keep the
+  // bytes, but use a fresh key when resuming such an unregistered upload.
+  if (checkpoint?.contentType && checkpoint.contentType !== contentType)
+    checkpoint = undefined;
   telemetry.photo_bytes = blob.size;
   const endPresign = span("upload.presign", { art });
   const reservation =
@@ -1537,6 +1535,7 @@ export async function uploadArtifact(
                 { contentType, contentLength: blob.size, uploadRequestId },
                 { originSiteId },
               ),
+            { contentType },
           ),
         );
   const { artifactId, s3Key, uploadUrl, uploadHeaders } = reservation;

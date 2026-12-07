@@ -1,16 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { expect, it, vi, beforeEach } from "vitest";
 import sharp from "sharp";
-const { getObjectBytes, putObject } = vi.hoisted(() => ({
+const { deleteObject, getObjectBytes, putObject } = vi.hoisted(() => ({
+  deleteObject: vi.fn(),
   getObjectBytes: vi.fn(),
   putObject: vi.fn(),
 }));
-vi.mock("../s3.js", () => ({ getObjectBytes, putObject }));
+vi.mock("../s3.js", () => ({ deleteObject, getObjectBytes, putObject }));
 import {
   heicDisplayImage,
-  InvalidTaskPhoto,
-  storeTaskPhotoDisplay,
-} from "./task-photo.js";
+  InvalidPhoto,
+  storeDisplayImage,
+} from "./display.js";
 const fixture = () =>
   readFile(new URL("./fixtures/synthetic.heic", import.meta.url));
 beforeEach(() => {
@@ -33,18 +34,18 @@ it("converts real HEVC pixels to a browser-compatible JPEG", async () => {
 });
 it("rejects invalid or oversized data", async () => {
   await expect(heicDisplayImage(Buffer.from("invalid"))).rejects.toBeInstanceOf(
-    InvalidTaskPhoto,
+    InvalidPhoto,
   );
   await expect(
     heicDisplayImage(Buffer.alloc(10 * 1024 * 1024 + 1)),
-  ).rejects.toBeInstanceOf(InvalidTaskPhoto);
+  ).rejects.toBeInstanceOf(InvalidPhoto);
 });
 it("stores a sibling rendition without replacing the original", async () => {
   const bytes = await fixture();
   getObjectBytes.mockResolvedValue({ bytes, contentType: "image/heic" });
   const key = "checks/site/check/photo";
   expect(
-    await storeTaskPhotoDisplay({
+    await storeDisplayImage({
       bucket: "uploads",
       key,
       contentType: "image/heic",
@@ -60,7 +61,7 @@ it("stores a sibling rendition without replacing the original", async () => {
     }),
   );
   expect(
-    await storeTaskPhotoDisplay({
+    await storeDisplayImage({
       bucket: "uploads",
       key,
       contentType: "image/jpeg",
@@ -75,12 +76,12 @@ it("rejects changed upload metadata before saving a rendition", async () => {
     contentType: "image/jpeg",
   });
   await expect(
-    storeTaskPhotoDisplay({
+    storeDisplayImage({
       bucket: "uploads",
       key: "checks/site/check/photo",
       contentType: "image/heic",
       contentLength: 1,
     }),
-  ).rejects.toBeInstanceOf(InvalidTaskPhoto);
+  ).rejects.toBeInstanceOf(InvalidPhoto);
   expect(putObject).not.toHaveBeenCalled();
 });

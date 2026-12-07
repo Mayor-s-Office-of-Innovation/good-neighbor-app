@@ -13,7 +13,7 @@ import {
 describe("SF311 CreateSR client helpers", () => {
   it("formats HUB datetimes with spaces and without milliseconds or timezone suffix", () => {
     expect(hubDateTime(new Date("2026-09-02T17:11:12.345Z"))).toBe(
-      "2026-09-02 17:11:12",
+      "2026-09-02 10:11:12",
     );
   });
 
@@ -36,7 +36,7 @@ describe("SF311 CreateSR client helpers", () => {
       SourceOperator: "Good Neighbor App",
       ResponsibleAgency: "5",
       ResponsibleAgencyRequestID: "",
-      SourceAgencyReceiveDate: "2026-09-02 17:11:12",
+      SourceAgencyReceiveDate: "2026-09-02 10:11:12",
       TransferToResponsiblAgencyDate: "",
       PublicVisibilityIndicator: "0",
       CustomerName: "",
@@ -88,7 +88,7 @@ describe("SF311 CreateSR client helpers", () => {
       SourceOperator: "Good Neighbor App",
       NumericSubType: "1",
       TextSubType: "https://uploads.example.test/photo.jpg",
-      EffectiveDate: "2026-09-02 17:11:12",
+      EffectiveDate: "2026-09-02 10:11:12",
       ToAgencyDate: "",
       Notes: "",
     });
@@ -131,7 +131,7 @@ describe("SF311 CreateSR client helpers", () => {
       SourceOperator: "Good Neighbor App",
       NumericSubType: "1",
       TextSubType: "",
-      EffectiveDate: "2026-09-02 17:11:12",
+      EffectiveDate: "2026-09-02 10:11:12",
       ToAgencyDate: "",
       Notes: "",
     });

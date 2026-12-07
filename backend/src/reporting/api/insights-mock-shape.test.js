@@ -129,6 +129,9 @@ async function realReplies() {
     "GET reporting/issues/{issueId}": await h.getIssue(
       event({ path: { issueId: "t1" } }),
     ),
+    "GET reporting/activity": await h.listActivity(
+      event({ query: { ...october, dataset: "complaints" } }),
+    ),
     "GET reporting/checks": await h.listChecks(event({ query: october })),
     "GET reporting/checks/{checkId}": await h.getCheck(
       event({ path: { checkId: "c1" } }),

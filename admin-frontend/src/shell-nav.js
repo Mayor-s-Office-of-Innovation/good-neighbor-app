@@ -11,7 +11,7 @@ function activeNavSection(routeName) {
   if (routeName === "system-status" || routeName === "policies")
     return routeName;
   if (routeName.startsWith("administrator")) return "administrators";
-  if (/^insights-(raw|(issue|check)s?)$/.test(routeName))
+  if (/^insights-(raw|activity|(issue|check)s?)$/.test(routeName))
     return "insights/raw/issues";
   if (routeName === "insights-reports") return "insights/reports";
   if (routeName === "insights-trends") return "insights/trends";

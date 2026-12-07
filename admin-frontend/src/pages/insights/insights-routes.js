@@ -3,6 +3,7 @@ export const INSIGHTS_ROUTES = [
   ["insights", /^\/insights\/?$/],
   ["insights-site", /^\/insights\/sites\/([^/]+)\/?$/],
   ["insights-raw", /^\/insights\/raw\/?$/],
+  ["insights-activity", /^\/insights\/raw\/(proactive-care|complaints)\/?$/],
   ["insights-issues", /^\/insights\/raw\/issues\/?$/],
   ["insights-issue", /^\/insights\/raw\/issues\/([^/]+)\/?$/],
   ["insights-checks", /^\/insights\/raw\/checks\/?$/],

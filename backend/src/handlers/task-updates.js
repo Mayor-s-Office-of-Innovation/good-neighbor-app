@@ -2,10 +2,7 @@ import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { openFiledTicketNumbers } from "../domain/open-filed-tickets.js";
 import { isSilent311Ticket } from "../domain/silent-311.js";
 import { filedTicket, isSimulated311Ticket } from "../domain/deliberate-311.js";
-import {
-  storeTaskPhotoDisplay,
-  InvalidTaskPhoto,
-} from "../media/task-photo.js";
+import { storeDisplayImage, InvalidPhoto } from "../media/display.js";
 import {
   canAddResolutionProof,
   withResolutionProof,
@@ -18,6 +15,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config.js";
 import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
+import { eventTimestamp } from "../lib/instants.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import { headObject, setObjectTags } from "../s3.js";
 import { is311SubmissionEnabled } from "../analysis/guidance/app-actions.js";
@@ -473,6 +471,12 @@ export const registerTaskUpdateMedia = async (event) => {
     contentLength > MAX_OBJECT_BYTES
   )
     return jsonResponse(400, { error: "Invalid update media" });
+  let capturedAt;
+  try {
+    capturedAt = eventTimestamp(input.capturedAt);
+  } catch {
+    return jsonResponse(400, { error: "invalid_captured_at" });
+  }
   let object;
   try {
     object = await headObject({ bucket: uploadBucket, key: s3Key });
@@ -498,14 +502,14 @@ export const registerTaskUpdateMedia = async (event) => {
   }
   let displayS3Key;
   try {
-    displayS3Key = await storeTaskPhotoDisplay({
+    displayS3Key = await storeDisplayImage({
       bucket: uploadBucket,
       key: s3Key,
       contentType,
       contentLength,
     });
   } catch (error) {
-    if (error instanceof InvalidTaskPhoto)
+    if (error instanceof InvalidPhoto)
       return jsonResponse(422, { error: "invalid_photo" });
     throw error;
   }
@@ -521,10 +525,7 @@ export const registerTaskUpdateMedia = async (event) => {
       contentType,
       contentLength,
       displayS3Key,
-      capturedAt:
-        typeof input.capturedAt === "string"
-          ? input.capturedAt
-          : new Date().toISOString(),
+      capturedAt,
     });
   } catch (error) {
     if (

@@ -1,3 +1,4 @@
+import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
   publishAnalysis,
@@ -86,6 +87,7 @@ function metricIds(msg) {
  * @property {string} artifactId
  * @property {string} [analysisGeneration]
  * @property {string} [s3Key]
+ * @property {string} [displayS3Key] JPEG display copy of a HEIC original
  * @property {string} [text] supplemental note captured with the photo
  * @property {string} [capturedAt] ISO-8601, this photo's capture time
  * @property {number} [latitude] device latitude at capture
@@ -308,9 +310,11 @@ async function analyzeArtifact(
   let normalizedBytes = null;
   if (typeof msg.s3Key === "string" && msg.s3Key.length > 0) {
     // 1. Fetch the uploaded media (bytes only travel via the S3 key) + downscale.
+    // A HEIC original's JPEG display copy (made at registration) is read in
+    // its place, so the photo is decoded from HEIC once, not again here.
     const object = await getObjectBytes({
       bucket: uploadBucket,
-      key: msg.s3Key,
+      key: imageSourceFor(msg).key,
     });
     if (
       object.bytes.length > MAX_OBJECT_BYTES ||

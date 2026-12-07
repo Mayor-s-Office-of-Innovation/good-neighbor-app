@@ -96,6 +96,7 @@ it("replays an uncertain create unchanged after reopening", async () => {
   await service.retryCareSubmission("work");
   expect(records.get("work").status).toBe("failed");
   const payload = structuredClone(records.get("work").payload);
+  expect(payload.createdAt).toBe(records.get("work").createdAt);
   vi.resetModules();
   service = await import("./care-submissions.js");
   await service.retryCareSubmission("work");
@@ -117,6 +118,22 @@ it("recovers a pending submission from persistent storage", async () => {
   await service.retryCareSubmission("work");
   expect(records.get("work").status).toBe("saved");
 });
+it("sends the original offline date after an overnight delay", async () => {
+  const createdAt = "2026-12-04T07:55:00.000Z";
+  records.set("work", {
+    ...draft(),
+    deviceId: "device",
+    status: "pending",
+    payload: null,
+    createdAt,
+  });
+  await service.recoverCareSubmissions();
+  await service.retryCareSubmission("work");
+  expect(createCareWork).toHaveBeenCalledWith(
+    expect.objectContaining({ createdAt }),
+    expect.objectContaining({ originSiteId: "site" }),
+  );
+});
 it("keeps a failed upload for explicit retry", async () => {
   vi.mocked(putMediaWithProgress).mockRejectedValueOnce(new Error("offline"));
   await service.enqueueCareSubmission(draft());
@@ -126,6 +143,27 @@ it("keeps a failed upload for explicit retry", async () => {
   expect(putMediaWithProgress).toHaveBeenCalledOnce();
   await service.retryCareSubmission("work");
   expect(records.get("work").status).toBe("saved");
+});
+it("preserves the event date while editing a failed offline draft", async () => {
+  const createdAt = "2026-12-04T07:55:00.000Z";
+  const record = {
+    ...draft(),
+    deviceId: "device",
+    status: "failed",
+    editable: true,
+    createdAt,
+  };
+  records.set("work", record);
+  await service.enqueueCareSubmission({
+    ...record,
+    editing: true,
+    note: "Synthetic edited note",
+  });
+  await service.retryCareSubmission("work");
+  expect(createCareWork).toHaveBeenCalledWith(
+    expect.objectContaining({ createdAt, note: "Synthetic edited note" }),
+    expect.anything(),
+  );
 });
 it("does not submit another site's or another device session's work", async () => {
   records.set("work", {

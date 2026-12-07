@@ -472,8 +472,6 @@ const supervisorRoutes = [
   /^[A-Z]+ admin-users(\/|$)/,
   // admin-site-imports.js: every route.
   /^[A-Z]+ site-imports(\/|$)/,
-  // record-photos.js: supervisors only, like the System Status photos.
-  /^GET sites\/[^/]+\/record-photos$/,
 ];
 
 /** @param {string} value */

@@ -71,9 +71,11 @@ export function select(name, allLabel, options, selected, { label, me = "" }) {
   return `<wa-select data-filter="${name}" data-all-label="${escapeHtml(allLabel)}" aria-label="${escapeHtml(label)}" placeholder="${escapeHtml(allLabel)}" value="${escapeHtml(selected)}" size="s" pill>${optionsView(allLabel, options, selected, me)}</wa-select>`;
 }
 
-/** @param {string} key admin.insights.label.* @param {string} body */
-export const controlRow = (key, body) =>
-  `<div class="insights__crow"><span class="insights__clabel" id="insights-label-${key}" data-control-label="${key}">${escapeHtml(t(`admin.insights.label.${key}`))}</span><div class="insights__cbody">${body}</div></div>`;
+/** @param {string} key admin.insights.label.* @param {string} body @param {string} [help] */
+export const controlRow = (key, body, help = "") => {
+  const label = `<span class="insights__clabel" id="insights-label-${key}" data-control-label="${key}">${escapeHtml(t(`admin.insights.label.${key}`))}</span>`;
+  return `<div class="insights__crow">${help ? `<div class="insights__control-heading">${label}${help}</div>` : label}<div class="insights__cbody">${body}</div></div>`;
+};
 
 /**
  * Drawn once; later changes update it in place, so search keeps focus.
@@ -90,27 +92,36 @@ export function filtersView(state, options, me = "") {
       `<div class="insights__seg" role="group" aria-labelledby="insights-label-status">${SHOW.map(
         (value) =>
           `<button type="button" class="btn-plain" data-show="${value}" aria-pressed="${state.show === value}">${escapeHtml(t(`admin.insights.show.${value}`))}</button>`,
-      ).join("")}</div>${helpTip(
+      ).join("")}</div>`,
+      helpTip(
         "insights-tip-status",
         t("admin.insights.label.status"),
         [
           {
             title: t("admin.insights.show.top"),
-            body: t("admin.insights.show.helpTop", {
-              severe: CONCERN_RULES.severeIssues,
-              issues: CONCERN_RULES.issuesPer30Days,
-              days: CONCERN_RULES.unresolvedDays,
-            }),
+            body: [
+              t("admin.insights.show.helpTop.checks"),
+              t("admin.insights.show.helpTop.severe", {
+                severe: CONCERN_RULES.severeIssues,
+              }),
+              t("admin.insights.show.helpTop.issues", {
+                issues: CONCERN_RULES.issuesPer30Days,
+              }),
+              t("admin.insights.show.helpTop.response", {
+                days: CONCERN_RULES.unresolvedDays,
+              }),
+            ],
+            note: t("admin.insights.show.helpTop.contact"),
           },
         ],
-      )}`,
+        true,
+      ),
     )}
     ${controlRow(
       "filter",
       `${select("managerId", t("admin.insights.filter.managerId"), options.managerId, state.managerId, { label: t("admin.insights.field.managerId"), me })}
       ${select("providerId", t("admin.insights.filter.providerId"), options.providerId, state.providerId, { label: t("admin.insights.field.providerId") })}
-      ${select("department", t("admin.insights.filter.department"), options.department, state.department, { label: t("admin.insights.field.department") })}
-      ${helpTip("insights-tip-filter", t("admin.insights.label.filter"), t("admin.insights.filter.help"))}`,
+      ${select("department", t("admin.insights.filter.department"), options.department, state.department, { label: t("admin.insights.field.department") })}`,
     )}
   </div>`;
 }

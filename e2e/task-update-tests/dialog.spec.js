@@ -446,7 +446,7 @@ test("saved HEIC rendition displays in the timeline in Chrome", async ({
 }) => {
   const { readFile } = await import("node:fs/promises");
   const { heicDisplayImage } = await import(
-    "../../backend/src/media/task-photo.js"
+    "../../backend/src/media/display.js"
   );
   const jpeg = await heicDisplayImage(
     await readFile("backend/src/media/fixtures/synthetic.heic"),

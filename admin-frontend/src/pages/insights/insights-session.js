@@ -88,7 +88,12 @@ export function createInsightsSession(catalog = createAdminCatalog()) {
   const session = {
     reportJobs: createReportJobs({ api: adminApi }),
     // One per list, so a Checks page never offers the Issues file as its own.
-    exportJobs: { issues: exportJobs(), checks: exportJobs() },
+    exportJobs: {
+      issues: exportJobs(),
+      checks: exportJobs(),
+      "proactive-care": exportJobs(),
+      complaints: exportJobs(),
+    },
     /**
      * Each Raw data list as last shown, every Load more page included, so
      * the way back from a record lands on the same row.

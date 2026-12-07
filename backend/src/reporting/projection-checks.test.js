@@ -80,7 +80,7 @@ describe("checks in the projection", () => {
     expect(checks[0].completedAt).toBe("2026-11-02T17:20:00.000Z");
   });
 
-  it("dates a completed Check by completion and an unfinished one by start", async () => {
+  it("preserves labeled completion/start times for list display and sorting", async () => {
     const { checks } = await buildChecks([
       check({ checkId: "c1" }),
       check({

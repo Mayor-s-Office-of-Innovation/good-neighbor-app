@@ -5,6 +5,8 @@
 
 /** @type {Record<string, { pk: string, sk: string }>} */
 export const ENTITY_KEY_SHAPES = {
+  care_work: { pk: "SITE#[^#]+", sk: "CARE_WORK#[^#]+" },
+  complaints: { pk: "SITE#[^#]+", sk: "COMPLAINT#[^#]+" },
   checks: { pk: "SITE#[^#]+", sk: "CHECK#[^#]+" },
   tasks: { pk: "SITE#[^#]+", sk: "TASK#[^#]+" },
   // Submitted condition IDs are stored verbatim, including # and whitespace.

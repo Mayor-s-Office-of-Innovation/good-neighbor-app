@@ -17,6 +17,7 @@ import "@awesome.me/webawesome/dist/components/select/select.js";
 import "@awesome.me/webawesome/dist/components/option/option.js";
 import { getSite, hasAdminAccess, listBoundSites } from "../db.js";
 import { t } from "../i18n/i18n.js";
+import { pacificDateKey } from "../i18n/dates.js";
 import {
   currentRoute,
   replaceRoute,
@@ -79,7 +80,7 @@ const RECORD_PAGE = 10;
 
 /** Today's Pacific day key, from the report when we have one. */
 function todayFrom(report) {
-  return report?.today || new Date().toISOString().slice(0, 10);
+  return report?.today || pacificDateKey(new Date());
 }
 
 /**

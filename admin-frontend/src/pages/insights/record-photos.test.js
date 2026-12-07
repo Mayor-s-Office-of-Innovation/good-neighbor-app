@@ -39,7 +39,7 @@ function region() {
 /** @param {HTMLElement} at */
 async function show(at) {
   const signal = new AbortController().signal;
-  void showRecordPhotos(at, readRecordPhotos(at, issue, signal), {
+  void showRecordPhotos(at, readRecordPhotos(issue, signal), {
     level: 3,
     signal,
   });
@@ -61,29 +61,6 @@ test("a photo with no time on record is still named for screen readers", () => {
     box.querySelector("[data-photo-open]")?.getAttribute("aria-label"),
     t("admin.insights.record.photoOpenUndated.check"),
   );
-});
-
-test("a supervisors-only refusal removes the photos region", async () => {
-  vi.spyOn(adminApi, "recordPhotos").mockRejectedValue(
-    new Error("supervisor_required"),
-  );
-  const at = region();
-  await show(at);
-  assert.equal(at.isConnected, false);
-});
-
-test("a Compliance manager's page doesn't ask for photos it can't read", async () => {
-  const read = vi.spyOn(adminApi, "recordPhotos");
-  const page = /** @type {any} */ (
-    document.createElement("admin-insights-page")
-  );
-  page.session = { role: "compliance-manager" };
-  document.body.append(page);
-  const at = region();
-  page.append(at);
-  await show(at);
-  assert.equal(read.mock.calls.length, 0);
-  assert.equal(at.isConnected, false);
 });
 
 test("a blocked photos request says so and Retry reads them again", async () => {

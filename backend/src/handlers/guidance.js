@@ -1,6 +1,7 @@
 import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { randomUUID } from "node:crypto";
+import { eventTimestamp, parseInstant } from "../lib/instants.js";
 import { getConfig } from "../config.js";
 import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
@@ -130,12 +131,15 @@ function normalizeAssessmentBody(body) {
     };
   });
 
-  const reportedAt =
-    typeof input.reportedAt === "string"
-      ? input.reportedAt
-      : typeof metadata.reported_at === "string"
-        ? metadata.reported_at
-        : new Date().toISOString();
+  // The value is analyzer output relayed by the client, which cannot correct
+  // it on retry. Store receipt time rather than lose the assessment.
+  const now = new Date();
+  let reportedAt = now.toISOString();
+  for (const value of [input.reportedAt, metadata.reported_at]) {
+    if (!parseInstant(value)) continue;
+    reportedAt = eventTimestamp(value, now);
+    break;
+  }
 
   return {
     assessmentId:

@@ -187,6 +187,39 @@ const terms = (siteId, effectiveStart, extra = {}) => ({
 });
 
 describe("buildProjection over a lake written like an export", () => {
+  it("credits an overnight check to its Pacific start day after delayed sync", async () => {
+    await writeLocalLake(
+      conn,
+      dir,
+      [
+        items[0],
+        {
+          ...items[1],
+          startedAt: "2026-10-02T06:59:00.000Z",
+          completedAt: "2026-10-02T07:03:00.000Z",
+          synthesizedAt: "2026-10-03T18:00:00.000Z",
+        },
+      ],
+      { exportedAt: "2026-10-19T18:00:00.000Z", exportId: "overnight" },
+    );
+    await createLocalViews(conn, dir);
+    const { tables } = await build();
+    expect(tables.checks).toEqual([
+      expect.objectContaining({
+        checkId: "c1",
+        day: "2026-10-01",
+        state: "completed",
+        activityAt: "2026-10-02T07:03:00.000Z",
+      }),
+    ]);
+    expect(tables.site_days).toEqual([
+      expect.objectContaining({
+        day: "2026-10-01",
+        completedPerimeterChecks: 1,
+      }),
+    ]);
+  });
+
   it("counts one Check and one Issue despite update, media and pointer rows", async () => {
     await writeLocalLake(conn, dir, items, {
       exportedAt: "2026-10-19T18:00:00.000Z",
@@ -620,6 +653,7 @@ describe("buildProjection over a lake written like an export", () => {
       "checks.parquet",
       "checks_owed.parquet",
       "issues.parquet",
+      "logged_activity.parquet",
       "manifest.json",
       "site_contacts.parquet",
       "site_days.parquet",
@@ -734,6 +768,7 @@ describe("buildProjection over a lake written like an export", () => {
       snapshotId: "snap1",
     });
     expect(written).toEqual([
+      "logged_activity.parquet",
       "site_days.parquet",
       "issues.parquet",
       "site_contacts.parquet",

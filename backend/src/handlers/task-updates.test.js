@@ -9,7 +9,7 @@ const {
   send,
   headObject,
   setObjectTags,
-  storeTaskPhotoDisplay,
+  storeDisplayImage,
   getObjectBytes,
   downscaleImage,
   storeThumbnail,
@@ -18,15 +18,15 @@ const {
   send: vi.fn(),
   headObject: vi.fn(),
   setObjectTags: vi.fn(),
-  storeTaskPhotoDisplay: vi.fn(),
+  storeDisplayImage: vi.fn(),
   getObjectBytes: vi.fn(),
   downscaleImage: vi.fn(),
   storeThumbnail: vi.fn(),
   recordThumbnail: vi.fn(),
 }));
-vi.mock("../media/task-photo.js", async (importOriginal) => ({
+vi.mock("../media/display.js", async (importOriginal) => ({
   ...(await importOriginal()),
-  storeTaskPhotoDisplay,
+  storeDisplayImage,
 }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
 vi.mock("../s3.js", () => ({ headObject, setObjectTags, getObjectBytes }));
@@ -56,7 +56,7 @@ function event(body, pathParameters = { taskId: "task-1" }) {
 
 describe("task update handlers", () => {
   beforeEach(() => {
-    storeTaskPhotoDisplay
+    storeDisplayImage
       .mockReset()
       .mockImplementation(async ({ key, contentType }) =>
         contentType === "image/jpeg" ? undefined : `${key}.display.jpg`,
@@ -618,6 +618,37 @@ describe("task update handlers", () => {
     expect(storeThumbnail).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["2026-10-13T07:03:00-07:00", 201, "2026-10-13T14:03:00.000Z"],
+    ["2026-10-13 07:03:00", 400, undefined],
+    ["yesterday", 400, undefined],
+  ])(
+    "normalizes or rejects capturedAt %j",
+    async (capturedAt, status, saved) => {
+      send
+        .mockResolvedValueOnce({
+          Item: { taskId: "task-1", status: "in_progress", checkId: "check-1" },
+        })
+        .mockResolvedValueOnce({});
+      const response = await registerTaskUpdateMedia(
+        event({
+          checkId: "check-1",
+          artifactId: "photo-1",
+          s3Key: "checks/site-1/check-1/photo-1",
+          contentType: "image/jpeg",
+          contentLength: 1024,
+          capturedAt,
+        }),
+      );
+      expect(response.statusCode).toBe(status);
+      if (saved)
+        expect(
+          send.mock.calls[1][0].input.TransactItems[0].Put.Item.capturedAt,
+        ).toBe(saved);
+      else expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not redo the thumbnail on an exact retry that already has one", async () => {
     const conflict = new Error("conflict");
     conflict.name = "TransactionCanceledException";
@@ -1135,7 +1166,7 @@ describe("task update handlers", () => {
 });
 
 it("does not register proof media when conversion fails", async () => {
-  const { InvalidTaskPhoto } = await import("../media/task-photo.js");
+  const { InvalidPhoto } = await import("../media/display.js");
   process.env.DYNAMO_TABLE = "tasks";
   process.env.S3_UPLOAD_BUCKET = "uploads";
   send.mockReset().mockResolvedValue({
@@ -1146,7 +1177,7 @@ it("does not register proof media when conversion fails", async () => {
     contentLength: 1024,
     metadata: { "declared-bytes": "1024" },
   });
-  storeTaskPhotoDisplay.mockRejectedValue(new InvalidTaskPhoto("bad image"));
+  storeDisplayImage.mockRejectedValue(new InvalidPhoto("bad image"));
   const response = await registerTaskUpdateMedia(
     event({
       artifactId: "photo-1",

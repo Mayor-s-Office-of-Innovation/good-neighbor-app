@@ -662,6 +662,15 @@ export const adminApi = {
       `/admin/v1/reporting/issues/${encodeURIComponent(issueId)}${queryOf(params)}`,
       { signal },
     ),
+  /** @param {string} siteId @param {string} complaintId @param {AbortSignal} signal */
+  adminComplaint: (siteId, complaintId, signal) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/complaints/${encodeURIComponent(complaintId)}`,
+      { signal },
+    ),
+  /** @param {Record<string, string>} params @param {AbortSignal} [signal] */
+  reportingActivity: (params, signal) =>
+    adminFetch(`/admin/v1/reporting/activity${queryOf(params)}`, { signal }),
   /** @param {Record<string, string>} params @param {AbortSignal} [signal] */
   reportingChecks: (params, signal) =>
     adminFetch(`/admin/v1/reporting/checks${queryOf(params)}`, { signal }),

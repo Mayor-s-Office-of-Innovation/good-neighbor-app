@@ -194,10 +194,11 @@ run "insights_infra" {
 
   assert {
     condition = (
-      length(aws_apigatewayv2_route.analytics) == 13 &&
+      length(aws_apigatewayv2_route.analytics) == 14 &&
+      contains(keys(aws_apigatewayv2_route.analytics), "GET /admin/v1/reporting/activity") &&
       contains(keys(aws_apigatewayv2_route.analytics), "GET /admin/v1/reports/insights")
     )
-    error_message = "Expected 13 Insights routes, including the past reports list."
+    error_message = "Expected 14 Insights routes, including the activity and past reports lists."
   }
 
   assert {

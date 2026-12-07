@@ -28,6 +28,8 @@ import {
 // once into temp tables, since the rules read some inputs more than once.
 /** @type {Record<string, string>} */
 const LAKE_INPUT_SQL = {
+  in_logged_activity: `SELECT 'proactive-care' AS dataset, siteId, activityId, submittedAt, activityType, status, expiresAt FROM care_work
+    UNION ALL SELECT 'complaints', siteId, activityId, submittedAt, activityType, status, expiresAt FROM complaints`,
   // The severity column is BIGINT, which cuts 4.5 to 4; raw keeps the stored number.
   in_tasks: `WITH t AS (SELECT *, TRY_CAST(raw->>'$.severity' AS DOUBLE) AS s FROM tasks)
     SELECT siteId, taskId, taskStatus AS status, createdAt, category,
@@ -62,6 +64,8 @@ const AS_OF_SQL = `SELECT max(exportedAt) AS asOf FROM (
     SELECT exportedAt FROM checks UNION ALL SELECT exportedAt FROM tasks
     UNION ALL SELECT exportedAt FROM conditions
     UNION ALL SELECT exportedAt FROM task_updates
+    UNION ALL SELECT exportedAt FROM care_work
+    UNION ALL SELECT exportedAt FROM complaints
     UNION ALL SELECT exportedAt FROM duplicate_links
     UNION ALL SELECT exportedAt FROM duplicate_overrides
     UNION ALL SELECT exportedAt FROM sites
@@ -149,6 +153,15 @@ const B = "BOOLEAN";
 // Timestamps stay ISO strings so no reader shifts them a time zone.
 /** @type {Record<string, Record<string, string>>} */
 export const TABLE_SCHEMAS = {
+  logged_activity: {
+    dataset: V,
+    siteId: V,
+    activityId: V,
+    submittedAt: V,
+    activityType: V,
+    status: V,
+    day: "DATE",
+  },
   site_days: {
     siteId: V,
     day: "DATE",
@@ -245,6 +258,15 @@ const D = "DOUBLE";
 // Types for rows handed in as JavaScript, matching what the lake reads give.
 /** @type {Record<string, Record<string, string>>} */
 const INPUT_SCHEMAS = {
+  in_logged_activity: {
+    dataset: V,
+    siteId: V,
+    activityId: V,
+    submittedAt: V,
+    activityType: V,
+    status: V,
+    expiresAt: "BIGINT",
+  },
   in_tasks: {
     siteId: V,
     taskId: V,
@@ -306,6 +328,7 @@ const INPUT_SCHEMAS = {
 
 /** @type {Record<string, string>} projection table → rules table */
 const SQL_TABLES = {
+  logged_activity: "p_logged_activity",
   site_days: "p_site_days",
   issues: "p_issues",
   site_contacts: "p_site_contacts",
@@ -333,7 +356,7 @@ async function loadRows(conn, name, schema, list) {
  * Rows handed in instead of the lake, shaped like its reads (INPUT_SCHEMAS).
  * @typedef {{ tasks?: Record<string, any>[], conditions?: Record<string, any>[], updates?: Record<string, any>[],
  *   links?: Record<string, any>[], overrides?: Record<string, any>[], checks?: Record<string, any>[],
- *   sites?: Record<string, any>[], terms?: Record<string, any>[], asOf?: string | null }} ProjectionInputs
+ *   logged_activity?: Record<string, any>[], sites?: Record<string, any>[], terms?: Record<string, any>[], asOf?: string | null }} ProjectionInputs
  */
 
 /**
@@ -341,19 +364,24 @@ async function loadRows(conn, name, schema, list) {
  * An empty table still gets a file, so readers see zero rows, not a missing file.
  * @param {any} conn
  * @param {string} dir
- * @param {{ evaluatedAt: string, snapshotId: string, inputs?: ProjectionInputs }} opts
+ * @param {{ evaluatedAt: string, snapshotId: string, inputs?: ProjectionInputs, activityReady?: boolean }} opts
  * @returns {Promise<{ manifest: Record<string, any>, written: string[] }>}
  */
 export async function buildProjection(
   conn,
   dir,
-  { evaluatedAt, snapshotId, inputs },
+  { evaluatedAt, snapshotId, inputs, activityReady = true },
 ) {
   // A bad snapshot time would quietly mark every Issue as awaiting.
   if (!Number.isFinite(Date.parse(evaluatedAt)))
     throw new Error("buildProjection needs a valid evaluatedAt");
   try {
-    return await project(conn, dir, { evaluatedAt, snapshotId, inputs });
+    return await project(conn, dir, {
+      evaluatedAt,
+      snapshotId,
+      inputs,
+      activityReady,
+    });
   } finally {
     // Frees the connection's memory, even after a failed build.
     for (const name of TEMP_TABLES)
@@ -368,6 +396,7 @@ const TEMP_TABLES = [
   "category_names",
   "rule_hours",
   "p_sites",
+  "p_logged_activity",
   "p_site_contacts",
   ...Array.from(RULES_SQL.matchAll(/TEMP TABLE (\w+)/g), (m) => m[1]),
 ];
@@ -379,10 +408,14 @@ const TEMP_MACROS = Array.from(
 /**
  * @param {any} conn
  * @param {string} dir
- * @param {{ evaluatedAt: string, snapshotId: string, inputs?: ProjectionInputs }} opts
+ * @param {{ evaluatedAt: string, snapshotId: string, inputs?: ProjectionInputs, activityReady?: boolean }} opts
  * @returns {Promise<{ manifest: Record<string, any>, written: string[] }>}
  */
-async function project(conn, dir, { evaluatedAt, snapshotId, inputs }) {
+async function project(
+  conn,
+  dir,
+  { evaluatedAt, snapshotId, inputs, activityReady },
+) {
   /** @type {Record<string, any>[]} */
   let siteRecords;
   /** @type {string | null} */
@@ -452,6 +485,14 @@ async function project(conn, dir, { evaluatedAt, snapshotId, inputs }) {
   );
   await conn.run(snapshotMacrosSql(evaluatedAt));
   await conn.run(RULES_SQL);
+  await conn.run(`CREATE OR REPLACE TEMP TABLE p_logged_activity AS
+    SELECT a.dataset, a.siteId, a.activityId, a.submittedAt, a.activityType, a.status,
+      pacific_day(parse_time(a.submittedAt)) AS day
+    FROM in_logged_activity a JOIN p_sites s ON s.siteId = a.siteId
+    WHERE by_snapshot(parse_time(a.submittedAt)) IS NOT NULL
+      AND a.expiresAt > epoch(snapshot_at())
+      AND ((a.dataset = 'proactive-care' AND coalesce(a.status, '') NOT IN ('deleting', 'deleted'))
+        OR (a.dataset = 'complaints' AND a.status IN ('analyzing', 'ready', 'analysis_failed')))`);
 
   /** @type {Record<string, number>} */
   const rowCounts = {};
@@ -468,6 +509,7 @@ async function project(conn, dir, { evaluatedAt, snapshotId, inputs }) {
     evaluatedAt,
     timezone: PACIFIC_TIME_ZONE,
     rowCounts,
+    ...(activityReady ? {} : { loggedActivityReady: false }),
     dataQuality: Object.fromEntries(
       Object.entries(quality).map(([k, v]) => [k, Number(v)]),
     ),

@@ -265,7 +265,10 @@ import {
   getStatusMedia,
   getStatusDuplicate,
 } from "../src/handlers/system-status.js";
-import { getRecordPhotos } from "../src/handlers/record-photos.js";
+import {
+  getAdminComplaint,
+  getRecordPhotos,
+} from "../src/handlers/record-photos.js";
 import { seedInsightsRecords } from "./lib/insights-records-seed.mjs";
 import { reportingRoutes } from "../src/handlers/admin-reporting.js";
 
@@ -473,6 +476,11 @@ const routes = [
     "GET",
     "/admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}",
     getStatusMedia,
+  ),
+  route(
+    "GET",
+    "/admin/v1/sites/{siteId}/complaints/{complaintId}",
+    getAdminComplaint,
   ),
   route("GET", "/admin/v1/sites/{siteId}/record-photos", getRecordPhotos),
   route(

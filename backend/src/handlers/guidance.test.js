@@ -103,6 +103,47 @@ describe("guidance handlers", () => {
     delete process.env.GNP_311_SUBMISSION_ENABLED;
   });
 
+  it.each([
+    "",
+    null,
+    "2026-02-30T12:00:00Z",
+    "2026-12-03 16:55:10",
+    "2099-01-01T00:00:00Z",
+  ])(
+    "stores receipt time when reportedAt is %j, keeping the assessment",
+    async (reportedAt) => {
+      send.mockResolvedValue({});
+      const before = Date.now();
+      const result = await invoke(
+        evaluateAssessment,
+        event({ body: { reportedAt, conditions: [] } }),
+      );
+      expect(result.statusCode).toBe(201);
+      const stored = JSON.stringify(send.mock.calls).match(
+        /"reportedAt":"([^"]+)"/,
+      )?.[1];
+      expect(Date.parse(String(stored))).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(String(stored))).toBeLessThanOrEqual(Date.now());
+    },
+  );
+
+  it("keeps an analyzer timestamp with microseconds", async () => {
+    send.mockResolvedValue({});
+    const result = await invoke(
+      evaluateAssessment,
+      event({
+        body: {
+          reportedAt: "2026-12-03T10:00:00.123456+00:00",
+          conditions: [],
+        },
+      }),
+    );
+    expect(result.statusCode).toBe(201);
+    expect(JSON.stringify(send.mock.calls)).toContain(
+      '"reportedAt":"2026-12-03T10:00:00.123Z"',
+    );
+  });
+
   it.each([false, true])(
     "accepts 64 KiB of JSON (base64: %s)",
     async (encoded) => {

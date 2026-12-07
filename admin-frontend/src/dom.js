@@ -1,4 +1,5 @@
 // Small DOM/formatting helpers shared by the admin pages.
+import { formatDateTime } from "../../frontend/src/i18n/dates.js";
 
 /**
  * @param {EventTarget | null} target
@@ -49,8 +50,8 @@ export function formatTimestamp(value) {
   if (!value) return "not available";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "not available";
-  return new Intl.DateTimeFormat(undefined, {
+  return formatDateTime(date, {
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(date);
+  });
 }

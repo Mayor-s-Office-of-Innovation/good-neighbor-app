@@ -174,6 +174,57 @@ describe("createCheck", () => {
     log.mockRestore();
   });
 
+  it("preserves an offline start separately from server receipt", async () => {
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    const res = await invoke(
+      checkEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { startedAt: "2026-10-12T23:59:00-07:00" },
+      }),
+    );
+    expect(res.statusCode).toBe(201);
+    const row = send.mock.calls.find(
+      ([command]) => command instanceof PutCommand,
+    )?.[0].input.Item;
+    expect(row.startedAt).toBe("2026-10-13T06:59:00.000Z");
+    expect(row.gsi1sk).toBe(row.startedAt);
+    expect(row.startedAtSource).toBe("client");
+    expect(row.receivedAt > row.startedAt).toBe(true);
+  });
+
+  it.each(["", null, "2026-02-30T00:00:00Z", "2026-10-12 23:59:00"])(
+    "rejects invalid start %s before writing",
+    async (startedAt) => {
+      const res = await invoke(
+        checkEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: { startedAt },
+        }),
+      );
+      expect(res.statusCode).toBe(400);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stores receipt time for a start from a fast device clock", async () => {
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    const res = await invoke(
+      checkEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { startedAt: "2999-01-01T00:00:00Z" },
+      }),
+    );
+    expect(res.statusCode).toBe(201);
+    const row = send.mock.calls.find(
+      ([command]) => command instanceof PutCommand,
+    )?.[0].input.Item;
+    expect(row.startedAt).toBe(row.receivedAt);
+    expect(row.startedAtSource).toBe("client");
+  });
+
   it("emits no CheckStarted metric on an idempotent replay", async () => {
     send.mockResolvedValueOnce({}).mockRejectedValueOnce(
       Object.assign(new Error("exists"), {
@@ -269,11 +320,13 @@ describe("createCheck", () => {
  * @param {object} opts
  * @param {string} [opts.checkId] path param
  * @param {string} [opts.siteClaim] custom:siteId JWT claim
+ * @param {unknown} [opts.body]
  * @returns {import("aws-lambda").APIGatewayProxyEventV2WithJWTAuthorizer}
  */
-function completeEvent({ checkId, siteClaim }) {
+function completeEvent({ checkId, siteClaim, body }) {
   return /** @type {any} */ ({
     pathParameters: checkId ? { checkId } : {},
+    body: body === undefined ? undefined : JSON.stringify(body),
     requestContext: siteClaim
       ? { authorizer: { jwt: { claims: { "custom:siteId": siteClaim } } } }
       : {},
@@ -380,6 +433,172 @@ describe("completeCheck", () => {
     process.env.SQS_QUEUE_URL = "queue";
     process.env.DYNAMO_TABLE = "gnp-test-app";
   });
+
+  it("keeps offline finish and start times through completion and replay", async () => {
+    const startedAt = "2026-10-13T06:59:00.000Z";
+    const completedAt = "2026-10-13T07:03:00.000Z";
+    const header = {
+      ...headerItem(),
+      startedAt,
+      receivedAt: "2026-10-14T18:00:00.000Z",
+      startedAtSource: "client",
+    };
+    send.mockResolvedValueOnce({ Items: [header] }).mockResolvedValueOnce({});
+    const event = completeEvent({
+      checkId: "chk_01",
+      siteClaim: "site-1",
+      body: { completedAt },
+    });
+    expect((await invokeComplete(event)).statusCode).toBe(200);
+    const writes = send.mock.calls[1][0].input.TransactItems;
+    expect(writes[0].Update.ExpressionAttributeValues[":completedAt"]).toBe(
+      completedAt,
+    );
+    expect(
+      writes[0].Update.ExpressionAttributeValues[":now"] > completedAt,
+    ).toBe(true);
+    expect(writes[1].Put.Item).toMatchObject({ startedAt, completedAt });
+    send
+      .mockResolvedValueOnce({ Items: [{ ...header, status: "completed" }] })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("already complete"), {
+          name: "TransactionCanceledException",
+        }),
+      );
+    expect((await invokeComplete(event)).statusCode).toBe(200);
+    expect(send.mock.calls[3][0].input.TransactItems[1].Put.Item).toEqual(
+      writes[1].Put.Item,
+    );
+  });
+
+  it.each(["", null, "2026-02-30T00:00:00Z", "2026-10-12 23:59:00"])(
+    "rejects invalid completion %s without writing",
+    async (completedAt) => {
+      send.mockResolvedValueOnce({ Items: [headerItem()] });
+      const res = await invokeComplete(
+        completeEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: { completedAt },
+        }),
+      );
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error).toBe("invalid_completed_at");
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("replays a completed check whatever finish time the body holds", async () => {
+    send
+      .mockResolvedValueOnce({
+        Items: [{ ...headerItem(), status: "completed" }],
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("already complete"), {
+          name: "TransactionCanceledException",
+        }),
+      );
+    const res = await invokeComplete(
+      completeEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { completedAt: "garbage" },
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("treats an unreadable body as an omitted finish time", async () => {
+    send
+      .mockResolvedValueOnce({ Items: [headerItem()] })
+      .mockResolvedValueOnce({});
+    const event = completeEvent({ checkId: "chk_01", siteClaim: "site-1" });
+    event.body = "{not json";
+    const res = await invokeComplete(event);
+    expect(res.statusCode).toBe(200);
+    const values =
+      send.mock.calls[1][0].input.TransactItems[0].Update
+        .ExpressionAttributeValues;
+    expect(values[":completedAt"]).toBe(values[":now"]);
+  });
+
+  it("stores receipt time for a finish from a fast device clock", async () => {
+    send
+      .mockResolvedValueOnce({ Items: [headerItem()] })
+      .mockResolvedValueOnce({});
+    const res = await invokeComplete(
+      completeEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { completedAt: "2999-01-01T00:00:00Z" },
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    const values =
+      send.mock.calls[1][0].input.TransactItems[0].Update
+        .ExpressionAttributeValues;
+    expect(values[":completedAt"]).toBe(values[":now"]);
+  });
+
+  it("records a zero-length check when the finish precedes a client start", async () => {
+    const startedAt = "2026-10-13T18:00:00.000Z";
+    send
+      .mockResolvedValueOnce({
+        Items: [
+          {
+            ...headerItem(),
+            startedAt,
+            receivedAt: startedAt,
+            startedAtSource: "client",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({});
+    const res = await invokeComplete(
+      completeEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { completedAt: "2026-10-13T17:00:00Z" },
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    const writes = send.mock.calls[1][0].input.TransactItems;
+    expect(writes[0].Update.ExpressionAttributeValues[":completedAt"]).toBe(
+      startedAt,
+    );
+    expect(writes[1].Put.Item).toMatchObject({
+      startedAt,
+      completedAt: startedAt,
+    });
+  });
+
+  it.each([undefined, "server"])(
+    "records a zero-length check when an offline finish precedes an upload-time start (%s)",
+    async (startedAtSource) => {
+      const startedAt = "2026-10-14T18:00:00.000Z";
+      send
+        .mockResolvedValueOnce({
+          Items: [{ ...headerItem(), startedAt, startedAtSource }],
+        })
+        .mockResolvedValueOnce({});
+      const res = await invokeComplete(
+        completeEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: { completedAt: "2026-10-13T17:00:00Z" },
+        }),
+      );
+      expect(res.statusCode).toBe(200);
+      const writes = send.mock.calls[1][0].input.TransactItems;
+      expect(writes[0].Update.ExpressionAttributeValues[":completedAt"]).toBe(
+        startedAt,
+      );
+      expect(writes[1].Put.Item).toMatchObject({
+        startedAt,
+        completedAt: startedAt,
+      });
+    },
+  );
 
   it("does not record single-problem completions in capture guidance", async () => {
     send
@@ -1166,11 +1385,7 @@ describe("getCaptureGuidance", () => {
       )
     );
   it("rejects missing/invalid capture parameters without reading storage", async () => {
-    for (const params of [
-      {},
-      { startedAt: "invalid", checkId: "c" },
-      { startedAt: "2999-01-01T00:00:00Z", checkId: "c" },
-    ]) {
+    for (const params of [{}, { startedAt: "invalid", checkId: "c" }]) {
       expect((await invokeGuidance(params)).statusCode).toBe(400);
     }
     expect(send).not.toHaveBeenCalled();
@@ -1189,7 +1404,13 @@ describe("getCaptureGuidance", () => {
     send
       .mockResolvedValueOnce({ Item: { status: "ready" } })
       .mockResolvedValueOnce({
-        Items: [{ checkId: "old", completedAt: "2026-10-13T18:00:00.000Z" }],
+        Items: [
+          {
+            checkId: "old",
+            startedAt: "2026-10-13T17:59:00.000Z",
+            completedAt: "2026-10-13T18:00:00.000Z",
+          },
+        ],
       });
     const res = await invokeGuidance({
       startedAt: "2026-10-13T19:00:00Z",

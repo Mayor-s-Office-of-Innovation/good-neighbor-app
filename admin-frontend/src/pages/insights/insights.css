@@ -69,7 +69,7 @@
   color: var(--muted);
 }
 
-.insights__period-heading {
+.insights__control-heading {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -83,12 +83,13 @@
 .insights__period-alerts:not([hidden]) {
   grid-column: 1 / -1;
   display: grid;
-  justify-items: start;
   gap: 8px;
 }
 
 .insights__period-alerts .insights__quality {
   margin: 0;
+  max-width: none;
+  color: var(--insights-warn);
 }
 
 .insights__cbody,
@@ -193,6 +194,15 @@
 .insights__tip-section,
 .insights__tip-section > strong {
   display: block;
+}
+
+.insights__tip-section ul {
+  margin-block: 0.5rem;
+  padding-inline-start: 1.25rem;
+}
+
+.insights__tip-section p {
+  margin: 0;
 }
 
 .insights__tip-section + .insights__tip-section {
@@ -328,6 +338,8 @@
 }
 
 /* Keep wa-select's internal accessible label out of sight where the inline label stands beside it. */
+#activity-site::part(form-control-label),
+#activity-type::part(form-control-label),
 #insights-group::part(form-control-label),
 #insights-history-type::part(form-control-label) {
   position: absolute;
@@ -1167,7 +1179,13 @@ insights-record h2 > .insights__tip-body {
 }
 
 /* One gap between every section, so spacing doesn't depend on each block's margins. */
-:is(insights-overview, insights-site, insights-raw-list, insights-record) {
+:is(
+    insights-overview,
+    insights-site,
+    insights-raw-list,
+    insights-logged-activity,
+    insights-record
+  ) {
   display: flex;
   flex-direction: column;
   gap: var(--wa-space-m, 16px);
@@ -1604,4 +1622,84 @@ insights-past-reports > p:empty {
   .insights__table--history details ul {
     overflow-wrap: anywhere;
   }
+}
+
+[data-complaint-row] {
+  cursor: pointer;
+}
+
+[data-complaint-row] > td {
+  vertical-align: middle;
+}
+
+[data-complaint-row] .activity-detail-button {
+  text-decoration: underline;
+  text-align: start;
+}
+
+#activity-detail {
+  inline-size: min(42rem, calc(100% - 32px));
+  max-inline-size: none;
+  overflow: hidden;
+}
+
+#activity-detail .places-modal__card {
+  max-block-size: calc(100dvh - 32px);
+  gap: 0;
+  padding: 0;
+}
+
+#activity-detail .activity-detail-header,
+#activity-detail [data-complaint-meta] {
+  flex-shrink: 0;
+  padding-inline: 24px;
+}
+
+#activity-detail .activity-detail-header {
+  padding-block-start: 16px;
+}
+
+#activity-detail [data-complaint-meta] p {
+  margin: 8px 0 16px;
+}
+
+#activity-detail [data-complaint-content] {
+  min-block-size: 0;
+  overflow: auto;
+  padding: 0 24px 24px;
+}
+
+#activity-detail [data-complaint-content] h3 {
+  margin: 0 0 0.5rem;
+  font-size: var(--wa-font-size-l);
+}
+
+#activity-detail dd {
+  margin-inline-start: 0;
+  margin-block-end: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.activity-detail-header h2 {
+  margin: 0;
+  font-size: var(--wa-font-size-xl);
+}
+
+.activity-detail-original {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#activity-detail [data-complaint-content] > section + section {
+  border-block-start: 1px solid var(--line);
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
 }

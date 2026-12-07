@@ -1,3 +1,5 @@
+import { decodeHeic, loadHeicDecoder } from "./heic.js";
+
 // Image downscale seam for the analyze worker. The worker calls this before
 // base64-encoding media for the analyzer; keeping it behind a function lets the
 // worker inject a stub in tests and lets us swap the real implementation in
@@ -13,7 +15,8 @@
 // - Long edge ≤ 1568px matches the analyzer's documented working size; larger
 //   inputs are pure upload cost and were rejected outright (413
 //   `input_too_large`) at full camera resolution before this existed.
-// - Re-encode to JPEG q80 normalizes HEIC-adjacent camera output to something
+// - HEIC uses libheif to decode the primary photo into upright RGBA pixels.
+// - Re-encode to JPEG q80 normalizes camera output to something
 //   the analyzer accepts and bounds the base64 payload (< ~1 MB typical).
 // - Throws `DownscaleError` (a permanent, non-retryable condition) when the
 //   bytes are not a decodable image: the worker maps that to an ANALYSIS#
@@ -67,7 +70,7 @@ const FLATTEN_BACKGROUND = { r: 255, g: 255, b: 255 };
 const MAX_INPUT_PIXELS = 40_000_000;
 const MAX_INPUT_EDGE = 12_000;
 /**
- * Formats sharp may decode here. HEIF is deliberately absent: the prebuilt
+ * Formats sharp may decode directly here. HEIF is deliberately absent: the prebuilt
  * libvips bundled with sharp has an AV1 decoder (aom) but no HEVC decoder, so
  * it cannot decode a real HEIC photo, and any "heif" it can decode is AVIF.
  * The codec sharp reports comes from the container's brand labels, which the
@@ -122,9 +125,7 @@ function ftypBrands(bytes) {
  * Identify an allowed image type from its leading bytes, before any decoder
  * sees them. sharp picks its decoder from the bytes, not the declared type, so
  * without this an SVG (or any other libvips format) labeled `image/jpeg` would
- * be parsed by that format's library. HEIC is recognized (so rejections are
- * labeled correctly) but downscaleImage never passes it to sharp; see
- * TYPE_BY_FORMAT.
+ * be parsed by that format's library. HEIC is decoded separately with libheif; sharp only sees its decoded pixels.
  * @param {Buffer} bytes
  * @returns {string | undefined} the matching content type, if any
  */
@@ -203,15 +204,36 @@ function logRejection({ error, stage, bytes, contentType, sniffedType }) {
   );
 }
 
+// A decoded HEIC is a full-resolution RGBA frame (~100 MB at 24 MP, ~400 MB
+// peak with the codec's own copies). Workers handle a batch's photos
+// concurrently, so HEIC conversions queue here: one frame in memory at a time.
+/** @type {Promise<unknown>} */
+let heicQueue = Promise.resolve();
+/** @returns {Promise<() => void>} resolves, in turn, with this caller's release */
+function heicTurn() {
+  /** @type {() => void} */
+  let release = () => {};
+  const previous = heicQueue;
+  heicQueue = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  return previous.then(() => release);
+}
+
 /**
  * Fit an image within the analyzer's max working size before encoding.
  * Always emits JPEG (the analyzer's baseline type); small images pass through
  * the resize untouched (`withoutEnlargement`).
  * @param {Buffer} bytes
  * @param {string} contentType
+ * @param {{maxEdge?: number, quality?: number}} [options]
  * @returns {Promise<DownscaleResult>}
  */
-export async function downscaleImage(bytes, contentType) {
+export async function downscaleImage(
+  bytes,
+  contentType,
+  { maxEdge = MAX_EDGE_PX, quality = JPEG_QUALITY } = {},
+) {
   // Outside the try: a sharp load failure (missing platform binary in the
   // zip) is an infrastructure fault that must surface as an error, never as
   // a permanent "undecodable image" rejection of the upload.
@@ -220,6 +242,11 @@ export async function downscaleImage(bytes, contentType) {
   /** @type {"signature" | "decode"} */
   let stage = "signature";
   const sniffedType = sniffImageType(bytes);
+  const heic =
+    sniffedType === "image/heic" && typeMatches(sniffedType, contentType)
+      ? loadHeicDecoder()
+      : undefined;
+  const release = heic ? await heicTurn() : undefined;
   try {
     // Check the file signature before sharp parses anything (see sniffImageType).
     if (!sniffedType || !typeMatches(sniffedType, contentType)) {
@@ -228,46 +255,46 @@ export async function downscaleImage(bytes, contentType) {
         sniffedType ? "image_type_mismatch" : "undecodable_input",
       );
     }
-    if (sniffedType === "image/heic") {
-      throw new DownscaleError(
-        `Undecodable image input (${contentType}): HEIC/HEIF is not decoded by the bundled sharp`,
-        "undecodable_input",
-      );
-    }
     stage = "decode";
-    const input = sharp(bytes, {
-      failOn: "error",
-      limitInputPixels: MAX_INPUT_PIXELS,
-      animated: false,
-      pages: 1,
-    });
-    const metadata = await input.metadata();
-    const detectedType = TYPE_BY_FORMAT[metadata.format];
-    if (!detectedType || !typeMatches(detectedType, contentType)) {
-      throw new DownscaleError(
-        `Undecodable image input (${contentType}): declared type ${contentType} does not match decoded type ${detectedType ?? "unknown"}`,
-        detectedType ? "image_type_mismatch" : "undecodable_input",
-      );
-    }
-    if (
-      !metadata.width ||
-      !metadata.height ||
-      metadata.width > MAX_INPUT_EDGE ||
-      metadata.height > MAX_INPUT_EDGE ||
-      (metadata.pages ?? 1) > 1
-    ) {
-      throw new Error("image dimensions or page count exceed policy");
+    let input;
+    if (heic) {
+      const { data, ...raw } = await decodeHeic(bytes, heic);
+      input = sharp(data, { raw });
+    } else {
+      input = sharp(bytes, {
+        failOn: "error",
+        limitInputPixels: MAX_INPUT_PIXELS,
+        animated: false,
+        pages: 1,
+      });
+      const metadata = await input.metadata();
+      const detectedType = TYPE_BY_FORMAT[metadata.format];
+      if (!detectedType || !typeMatches(detectedType, contentType)) {
+        throw new DownscaleError(
+          `Undecodable image input (${contentType}): declared type ${contentType} does not match decoded type ${detectedType ?? "unknown"}`,
+          detectedType ? "image_type_mismatch" : "undecodable_input",
+        );
+      }
+      if (
+        !metadata.width ||
+        !metadata.height ||
+        metadata.width > MAX_INPUT_EDGE ||
+        metadata.height > MAX_INPUT_EDGE ||
+        (metadata.pages ?? 1) > 1
+      ) {
+        throw new Error("image dimensions or page count exceed policy");
+      }
     }
     result = await input
       .rotate()
       .flatten({ background: FLATTEN_BACKGROUND })
       .resize({
-        width: MAX_EDGE_PX,
-        height: MAX_EDGE_PX,
+        width: maxEdge,
+        height: maxEdge,
         fit: "inside",
         withoutEnlargement: true,
       })
-      .jpeg({ quality: JPEG_QUALITY })
+      .jpeg({ quality })
       .toBuffer({ resolveWithObject: true });
   } catch (err) {
     const error =
@@ -278,6 +305,8 @@ export async function downscaleImage(bytes, contentType) {
           );
     logRejection({ error, stage, bytes, contentType, sniffedType });
     throw error;
+  } finally {
+    release?.();
   }
   return {
     bytes: result.data,
