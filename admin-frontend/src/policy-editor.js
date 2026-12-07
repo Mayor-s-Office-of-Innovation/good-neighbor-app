@@ -307,6 +307,34 @@ class PolicyEditor extends HTMLElement {
             this.navigation.snapshot = structuredClone(draft.document);
             this.navigation.priorDirty = false;
           }
+          // Keep newer edits and apply only aliases the server added to this save.
+          const submitted = new Map(
+            document.categories.map((category) => [
+              category.id,
+              category.aliases,
+            ]),
+          );
+          const saved = new Map(
+            draft.document.categories.map((category) => [
+              category.id,
+              category.aliases,
+            ]),
+          );
+          for (const [index, category] of this.document.categories.entries()) {
+            const aliases = saved
+              .get(category.id)
+              ?.filter(
+                (alias) =>
+                  !submitted.get(category.id)?.includes(alias) &&
+                  !category.aliases.includes(alias),
+              );
+            if (!aliases?.length) continue;
+            category.aliases.push(...aliases);
+            const input = this.querySelector(
+              `[data-path="categories/${index}/aliases"]`,
+            );
+            if (input) input.value = category.aliases.join("\n");
+          }
           if (generation === this.editGeneration) {
             this.document = draft.document;
             this.dirty = false;

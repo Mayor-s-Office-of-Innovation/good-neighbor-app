@@ -105,7 +105,23 @@ async function setup(
     } else if (path.endsWith("/policy/draft")) {
       if (route.request().method() === "PUT") {
         expect(body.revision).toBe(revision);
-        document = body.document;
+        const next = structuredClone(
+          /** @type {ReturnType<typeof initialPolicyDocument>} */ (
+            body.document
+          ),
+        );
+        for (const category of next.categories) {
+          const previous = document.categories.find(
+            (item) => item.id === category.id,
+          );
+          if (
+            previous?.name.trim() &&
+            previous.name !== category.name &&
+            !category.aliases.includes(previous.name)
+          )
+            category.aliases.push(previous.name);
+        }
+        document = next;
         revision++;
       }
       json = {
@@ -976,4 +992,44 @@ test("entering translations saves the latest edit after an in-flight autosave", 
     [1, "First synthetic edit"],
     [2, "Latest synthetic edit"],
   ]);
+});
+
+test("autosave carries forward server-added aliases without restoring locally removed aliases", async ({
+  page,
+}) => {
+  await setup(page);
+  const draftRoute = "**/admin/v1/policy/draft";
+  let releaseFirst = () => {};
+  const firstResponse = new Promise((resolve) => {
+    releaseFirst = () => resolve(undefined);
+  });
+  let saveCount = 0;
+  await page.route(draftRoute, async (route) => {
+    if (route.request().method() === "PUT" && ++saveCount === 1)
+      await firstResponse;
+    await route.fallback();
+  });
+
+  await page.locator('[data-edit-category="litter"]').click();
+  const name = page.locator('[data-path="categories/0/name"] input');
+  const aliases = page.locator('[data-path="categories/0/aliases"] textarea');
+  const first = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/policy/draft") && request.method() === "PUT",
+  );
+  await name.fill("Street litter");
+  await first;
+  await name.fill("Street litter and debris");
+  await aliases.fill("Loose waste");
+  const second = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/policy/draft") && request.method() === "PUT",
+  );
+  releaseFirst();
+  const payload = (await second).postDataJSON();
+  expect(payload.document.categories[0]).toMatchObject({
+    name: "Street litter and debris",
+    aliases: ["Loose waste", "Litter"],
+  });
+  await expect(aliases).toHaveValue("Loose waste\nLitter\nStreet litter");
 });
