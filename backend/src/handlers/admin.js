@@ -1,3 +1,8 @@
+import { provisioningOrSupervisor } from "../lib/admin-auth.js";
+import {
+  provisioningActiveParent,
+  provisioningCheckpoint,
+} from "../lib/provisioning-operation.js";
 import { assignmentPointerPut } from "../lib/assignment-pointers.js";
 import { perimeterAttribution } from "../lib/perimeter-attribution.js";
 import { readSiteParts, boundedReads } from "../lib/admin-site-reads.js";
@@ -208,10 +213,10 @@ export const listProviders = (event) =>
 
 /**
  * POST /admin/v1/providers
- * @type {import("aws-lambda").APIGatewayProxyHandlerV2}
+ * @param {import("aws-lambda").APIGatewayProxyEventV2} event
  */
 export const createProvider = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const name = String(body.name ?? "").trim();
     if (!name) return jsonResponse(400, { error: "name_required" });
     const providerId = slug(body.providerId, name);
@@ -244,6 +249,7 @@ export const createProvider = (event) =>
                 Item: providerSearchItem(providerId, name, now),
               },
             },
+            ...provisioningCheckpoint(event, "complete", { providerId }),
           ],
         }),
       );
@@ -345,10 +351,10 @@ export const deactivateProvider = (event) =>
 
 /**
  * POST /admin/v1/providers/{providerId}/sites
- * @type {import("aws-lambda").APIGatewayProxyHandlerV2}
+ * @param {import("aws-lambda").APIGatewayProxyEventV2} event
  */
 export const createSite = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const name = String(body.name ?? "").trim();
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -587,6 +593,13 @@ export const createSite = (event) =>
     }
     if (primaryContact?.personId)
       transactItems.push(...(await registerPeopleChanges(transactItems)));
+    transactItems.push(
+      ...provisioningActiveParent(event, `PROVIDER#${providerId}`),
+      ...(program
+        ? provisioningActiveParent(event, `PROGRAM#${leadProgramId}`)
+        : []),
+      ...provisioningCheckpoint(event, "complete", { siteId, providerId }),
+    );
     try {
       await ddb.send(
         new TransactWriteCommand({ TransactItems: transactItems }),

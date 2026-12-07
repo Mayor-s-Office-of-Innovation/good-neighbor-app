@@ -439,6 +439,15 @@ resource "aws_apigatewayv2_stage" "default" {
     throttling_rate_limit  = 20
   }
 
+  dynamic "route_settings" {
+    for_each = aws_apigatewayv2_route.provisioning
+    content {
+      route_key              = route_settings.value.route_key
+      throttling_burst_limit = 10
+      throttling_rate_limit  = 5
+    }
+  }
+
   default_route_settings {
     # Match account capacity instead of imposing a lower application ceiling.
     # Keep explicit values: removing this block can retain old settings, while

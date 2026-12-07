@@ -1,0 +1,671 @@
+import { URLSearchParams } from "node:url";
+import { createHash } from "node:crypto";
+import {
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { send, sendSiteInvitation, sendProviderInvitation } = vi.hoisted(() => ({
+  send: vi.fn(),
+  sendSiteInvitation: vi.fn(),
+  sendProviderInvitation: vi.fn(),
+}));
+vi.mock("../db.js", () => ({ ddb: { send } }));
+vi.mock("../integrations/email.js", async (original) => ({
+  ...(await original()),
+  sendManagerEnrollmentEmail: sendSiteInvitation,
+  sendProviderManagerEnrollmentEmail: sendProviderInvitation,
+  sendManagerSecurityNotification: vi.fn(),
+}));
+vi.mock("../domain/site-metadata.js", async (original) => ({
+  ...(await original()),
+  geocodeSiteAddress: vi.fn(async () => ({
+    latitude: 37.77,
+    longitude: -122.42,
+    matchedAddress: "1 Test Street",
+  })),
+}));
+
+const { handler } = await import("../lambda/api.js");
+const roleId = "test-provisioning-role";
+const email = "staff@example.test";
+
+/** @type {Map<string, Record<string, any>>} */
+const rows = new Map();
+/** @param {Record<string, any>} row */
+const key = (row) => JSON.stringify([row.pk, row.sk]);
+
+beforeEach(() => {
+  rows.clear();
+  send.mockReset().mockImplementation(table);
+  sendSiteInvitation
+    .mockReset()
+    .mockResolvedValue({ provider: "ses", messageId: "site-mail" });
+  sendProviderInvitation
+    .mockReset()
+    .mockResolvedValue({ provider: "ses", messageId: "provider-mail" });
+  vi.stubEnv("DYNAMO_TABLE", "provisioning-test");
+  vi.stubEnv("PROVISIONING_ROLE_ID", roleId);
+  vi.stubEnv("SHORT_CODE_ORIGIN_TOKEN", "synthetic-edge-test");
+  vi.stubEnv("DEVICE_TOKEN_SECRET", "synthetic-provisioning-test-device-key");
+  vi.stubEnv(
+    "SETUP_CODE_VERIFIER_SECRET",
+    "synthetic-provisioning-test-verifier",
+  );
+  vi.stubEnv("PROVIDER_APP_URL", "https://app.example.test/");
+  vi.spyOn(console, "info").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe("Good Neighbor integration routes", () => {
+  it("requires the dedicated IAM role and authenticated CloudFront origin", async () => {
+    const routeKey = "GET /integrations/v1/providers";
+    expect(
+      (await request(routeKey, { userId: "another-role:session" })).status,
+    ).toBe(403);
+    expect((await request(routeKey, { origin: "wrong" })).status).toBe(403);
+    expect((await request(routeKey, { userId: undefined })).status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+    const admin = await request("POST /admin/v1/providers", {
+      body: { name: "Forbidden Provider" },
+    });
+    expect(admin.status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("creates and looks up a Provider, Program, and Site with stable IDs", async () => {
+    const providerRequest = {
+      id: "test-create-provider-01",
+      body: { name: "Sample Provider", externalReference: "provider-example" },
+    };
+    const [{ body: provider }, { body: replay }] = await Promise.all([
+      request("POST /integrations/v1/providers", providerRequest),
+      request("POST /integrations/v1/providers", providerRequest),
+    ]);
+    expect(provider).toMatchObject({
+      status: "complete",
+      providerId: expect.any(String),
+    });
+    expect(replay).toEqual(provider);
+    const { providerId } = provider;
+    const program = (
+      await request("POST /integrations/v1/programs", {
+        id: "test-create-program-01",
+        body: { name: "Sample Program", providerId },
+      })
+    ).body;
+    expect(program).toMatchObject({
+      status: "complete",
+      programId: expect.any(String),
+      providerId,
+    });
+    const site = (
+      await request("POST /integrations/v1/sites", {
+        id: "test-create-site-0001",
+        body: {
+          name: "Sample Site",
+          address: "1 Test Street",
+          providerId,
+          leadProgramId: program.programId,
+        },
+      })
+    ).body;
+    expect(site).toMatchObject({
+      status: "complete",
+      siteId: expect.any(String),
+      providerId,
+    });
+    expect(
+      (await request("GET /integrations/v1/providers")).body.items,
+    ).toEqual([{ providerId, name: "Sample Provider", status: "active" }]);
+    expect(
+      (
+        await request("GET /integrations/v1/programs", {
+          query: { providerId },
+        })
+      ).body.items,
+    ).toEqual([
+      {
+        providerId,
+        programId: program.programId,
+        name: "Sample Program",
+        status: "active",
+      },
+    ]);
+    expect(
+      (
+        await request("GET /integrations/v1/sites", {
+          query: { leadProgramId: program.programId },
+        })
+      ).body.items,
+    ).toEqual([
+      {
+        providerId,
+        siteId: site.siteId,
+        leadProgramId: program.programId,
+        address: "1 Test Street",
+        providerSiteId: `provider-site-${site.siteId}`,
+        name: "Sample Site",
+        status: "active",
+      },
+    ]);
+    const changed = await request("POST /integrations/v1/providers", {
+      ...providerRequest,
+      body: { name: "Different Provider" },
+    });
+    expect(changed).toMatchObject({
+      status: 409,
+      body: { error: "idempotency_key_conflict" },
+    });
+    expect(
+      (
+        await request("GET /integrations/v1/operations/{operationId}", {
+          params: { operationId: providerRequest.id },
+        })
+      ).body,
+    ).toEqual(provider);
+  });
+
+  it("accepts long slugs returned by organization creation", async () => {
+    const { body: provider } = await request(
+      "POST /integrations/v1/providers",
+      {
+        id: "test-long-provider-id",
+        body: { name: "a".repeat(200) },
+      },
+    );
+    const { body: site } = await request("POST /integrations/v1/sites", {
+      id: "test-long-site-id-001",
+      body: {
+        name: "b".repeat(200),
+        providerId: provider.providerId,
+        address: "1 Test Street",
+      },
+    });
+    expect(site.siteId).toHaveLength(401);
+    const invite = await request(
+      "POST /integrations/v1/site-team-invitations",
+      {
+        id: "test-long-site-invite",
+        body: { siteId: site.siteId, email },
+      },
+    );
+    expect(invite).toMatchObject({
+      status: 200,
+      body: { siteId: site.siteId, invitationStatus: "accepted" },
+    });
+  });
+
+  it("can provision a Provider Manager after another manager changes that email", async () => {
+    seedSite();
+    const route = "POST /integrations/v1/provider-managers";
+    const body = {
+      providerId: "provider-1",
+      firstName: "Sample",
+      lastName: "Person",
+      email,
+      phone: "415-555-0100",
+    };
+    const initial = await request(route, {
+      id: "test-first-provider-manager",
+      body,
+    });
+    expect(initial.status).toBe(200);
+    expect(
+      send.mock.calls.some(
+        ([command]) =>
+          command instanceof GetCommand &&
+          command.input.Key?.sk ===
+            `PROVIDER_MANAGER#${initial.body.membershipId}` &&
+          command.input.ConsistentRead === true,
+      ),
+    ).toBe(true);
+
+    const conflicting = await request(route, {
+      id: "test-duplicate-provider-manager",
+      body,
+    });
+    expect(conflicting).toMatchObject({
+      status: 409,
+      body: { error: "provider_manager_email_already_assigned" },
+    });
+    const membership = rows.get(
+      key({
+        pk: "PROVIDER#provider-1",
+        sk: `PROVIDER_MANAGER#${initial.body.membershipId}`,
+      }),
+    );
+    if (!membership) throw new Error("Missing test membership");
+    membership.email = "updated@example.test";
+    const replacement = await request(route, {
+      id: "test-next-provider-manager",
+      body,
+    });
+    expect(replacement).toMatchObject({
+      status: 200,
+      body: { invitationStatus: "accepted" },
+    });
+    expect(replacement.body.membershipId).not.toBe(initial.body.membershipId);
+  });
+
+  it("keeps lookup cursors bound to their original scope and filters", async () => {
+    seedSite();
+    for (const [membershipId, address] of [
+      ["first", "different@example.test"],
+      ["second", email],
+    ]) {
+      const row = {
+        pk: "SITE#site-1",
+        sk: `MANAGER_MEMBERSHIP#${membershipId}`,
+        membershipId,
+        siteId: "site-1",
+        email: address,
+        status: "active",
+        phone: "415-555-0101",
+      };
+      rows.set(key(row), row);
+    }
+    const route = "GET /integrations/v1/site-managers";
+    const query = { siteId: "site-1", email, limit: "1" };
+    const firstPage = (await request(route, { query })).body;
+    expect(firstPage).toEqual({ items: [], nextCursor: expect.any(String) });
+    const cursor = firstPage.nextCursor;
+    expect(
+      (await request(route, { query: { ...query, cursor } })).body,
+    ).toEqual({
+      items: [
+        { membershipId: "second", siteId: "site-1", email, status: "active" },
+      ],
+    });
+    expect(
+      await request(route, {
+        query: { ...query, email: "different@example.test", cursor },
+      }),
+    ).toMatchObject({ status: 400, body: { error: "invalid_cursor" } });
+    expect(await request(route, { query: { email } })).toMatchObject({
+      status: 400,
+      body: { error: "scope_required" },
+    });
+  });
+
+  it.each([
+    ["site-team-invitations", "general", false],
+    ["site-managers", "manager", true],
+    ["provider-managers", "manager", true],
+  ])(
+    "issues and redeems one %s link under concurrent retries",
+    async (resource, accessLevel, named) => {
+      seedSite();
+      const provider = resource === "provider-managers";
+      const input = {
+        id: "test-invitation-key-01",
+        body: {
+          ...(provider
+            ? { providerId: "provider-1", phone: "415-555-0100" }
+            : { siteId: "site-1" }),
+          email,
+          ...(named ? { firstName: "Sample", lastName: "Person" } : {}),
+        },
+      };
+      const route = `POST /integrations/v1/${resource}`;
+      await Promise.all([request(route, input), request(route, input)]);
+      const { body } = await request(route, input);
+      expect(body).toMatchObject({
+        status: "complete",
+        invitationStatus: "accepted",
+        grantId: expect.any(String),
+      });
+      const mail = provider ? sendProviderInvitation : sendSiteInvitation;
+      expect(mail).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: email,
+          ...(provider ? { siteCount: 1 } : { team: !named }),
+        }),
+      );
+      const link = new URL(mail.mock.calls[0][0].enrollmentUrl);
+      const token =
+        new URLSearchParams(link.hash.slice(1)).get("enrollment_token") ?? "";
+      const grants = [...rows.values()].filter(
+        (row) =>
+          row.grantId === body.grantId &&
+          row.tokenHash &&
+          row.status === "pending",
+      );
+      expect(grants).toHaveLength(1);
+      expect(grants[0]).toMatchObject({
+        accessLevel,
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+      });
+      expect(JSON.stringify([...rows.values()])).not.toContain(token);
+      expect(JSON.stringify(body)).not.toContain(email);
+      if (named) {
+        const query = {
+          [provider ? "providerId" : "siteId"]: provider
+            ? "provider-1"
+            : "site-1",
+          email: email.toUpperCase(),
+        };
+        const lookup = (
+          await request(`GET /integrations/v1/${resource}`, { query })
+        ).body;
+        expect(lookup.items).toHaveLength(1);
+        expect(lookup.items[0]).toEqual({
+          membershipId: body.membershipId,
+          name: "Sample Person",
+          firstName: "Sample",
+          lastName: "Person",
+          email,
+          status: "active",
+          ...(provider ? { providerId: "provider-1" } : { siteId: "site-1" }),
+        });
+      } else {
+        expect(
+          [...rows.values()].some((row) => row.personId || row.membershipId),
+        ).toBe(false);
+      }
+      const enrollment = await request("POST /app/v1/enrollment/redeem", {
+        body: { grantId: body.grantId, token },
+      });
+      expect(enrollment.status).toBe(201);
+      const binding = [...rows.values()].find((row) =>
+        row.sk.startsWith("DEVICE_BINDING#"),
+      );
+      expect(binding).toMatchObject({ accessLevel, siteId: "site-1" });
+      const repeated = await request("POST /app/v1/enrollment/redeem", {
+        body: { grantId: body.grantId, token },
+      });
+      expect(repeated.status).toBe(409);
+    },
+  );
+
+  it("retries a definite delivery failure with the same grant and link", async () => {
+    seedSite();
+    sendSiteInvitation.mockRejectedValueOnce(
+      Object.assign(new Error("Synthetic test failure"), {
+        emailNotSubmitted: true,
+      }),
+    );
+    const route = "POST /integrations/v1/site-team-invitations";
+    const input = {
+      id: "test-delivery-retry-01",
+      body: { siteId: "site-1", email },
+    };
+    const failed = await request(route, input);
+    expect(failed).toMatchObject({
+      status: 502,
+      body: { invitationStatus: "delivery_failed" },
+    });
+    const accepted = await request(route, input);
+    expect(accepted).toMatchObject({
+      status: 200,
+      body: { grantId: failed.body.grantId, invitationStatus: "accepted" },
+    });
+    expect(sendSiteInvitation.mock.calls[0][0].enrollmentUrl).toBe(
+      sendSiteInvitation.mock.calls[1][0].enrollmentUrl,
+    );
+  });
+
+  it("does not resend an invitation with an unknown delivery outcome", async () => {
+    seedSite();
+    sendSiteInvitation.mockRejectedValueOnce(
+      new Error("Synthetic mail timeout"),
+    );
+    const route = "POST /integrations/v1/site-team-invitations";
+    const input = {
+      id: "test-delivery-unknown",
+      body: { siteId: "site-1", email },
+    };
+    expect(await request(route, input)).toMatchObject({
+      status: 409,
+      body: { invitationStatus: "delivery_unknown" },
+    });
+    expect(await request(route, input)).toMatchObject({
+      status: 409,
+      body: { invitationStatus: "delivery_unknown" },
+    });
+    expect(sendSiteInvitation).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a Provider Manager email after the Provider becomes inactive", async () => {
+    seedSite();
+    sendProviderInvitation.mockRejectedValueOnce(
+      Object.assign(new Error("Synthetic test failure"), {
+        emailNotSubmitted: true,
+      }),
+    );
+    const route = "POST /integrations/v1/provider-managers";
+    const input = {
+      id: "test-provider-deactivation",
+      body: {
+        providerId: "provider-1",
+        firstName: "Sample",
+        lastName: "Person",
+        email,
+        phone: "415-555-0100",
+      },
+    };
+    expect(await request(route, input)).toMatchObject({ status: 502 });
+    const provider = rows.get(key({ pk: "PROVIDER#provider-1", sk: "#META" }));
+    if (!provider) throw new Error("Missing test provider");
+    provider.status = "inactive";
+    expect(await request(route, input)).toMatchObject({
+      status: 409,
+      body: { error: "invitation_unavailable" },
+    });
+    expect(sendProviderInvitation).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a conflict when a Provider is deactivated during Program creation", async () => {
+    seedSite();
+    send.mockImplementation(async (command) => {
+      if (command instanceof TransactWriteCommand) {
+        const provider = rows.get(
+          key({ pk: "PROVIDER#provider-1", sk: "#META" }),
+        );
+        if (!provider) throw new Error("Missing test provider");
+        provider.status = "inactive";
+      }
+      return table(command);
+    });
+    const result = await request("POST /integrations/v1/programs", {
+      id: "test-program-parent-race",
+      body: { providerId: "provider-1", name: "Sample Program" },
+    });
+    expect(result).toMatchObject({
+      status: 409,
+      body: { error: "provisioning_conflict" },
+    });
+    expect([...rows.values()].some(({ type }) => type === "program")).toBe(
+      false,
+    );
+  });
+
+  it("rejects a Provider Manager request before writing if the Provider has no active Sites", async () => {
+    seedSite();
+    rows.delete(key({ pk: "PROVIDER#provider-1", sk: "SITE#site-1" }));
+    const result = await request("POST /integrations/v1/provider-managers", {
+      id: "test-provider-empty-01",
+      body: {
+        providerId: "provider-1",
+        firstName: "Sample",
+        lastName: "Person",
+        email,
+        phone: "415-555-0100",
+      },
+    });
+    expect(result).toMatchObject({
+      status: 409,
+      body: { error: "provider_has_no_active_sites" },
+    });
+    expect(
+      send.mock.calls.some(
+        ([command]) => command instanceof TransactWriteCommand,
+      ),
+    ).toBe(false);
+  });
+});
+
+/**
+ * @param {string} routeKey
+ * @param {{ id?: string, body?: object, origin?: string, userId?: string | undefined, params?: Record<string,string>, query?: Record<string,string> }} [options]
+ */
+async function request(routeKey, options = {}) {
+  const event = /** @type {any} */ ({
+    routeKey,
+    headers: {
+      "x-support-origin": options.origin ?? "synthetic-edge-test",
+      "idempotency-key": options.id,
+    },
+    requestContext: {
+      requestId: "test-request",
+      authorizer: {
+        iam: {
+          userId: Object.hasOwn(options, "userId")
+            ? options.userId
+            : `${roleId}:session`,
+        },
+      },
+    },
+    pathParameters: options.params,
+    queryStringParameters: options.query,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const response =
+    /** @type {import("aws-lambda").APIGatewayProxyStructuredResultV2} */ (
+      await handler(event, /** @type {any} */ ({}), () => {})
+    );
+  return {
+    status: response.statusCode,
+    body: JSON.parse(String(response.body)),
+  };
+}
+
+function seedSite() {
+  for (const row of [
+    {
+      pk: "PROVIDER#provider-1",
+      sk: "#META",
+      status: "active",
+      name: "Example Provider",
+    },
+    {
+      pk: "PROVIDER#provider-1",
+      sk: "SITE#site-1",
+      siteId: "site-1",
+      status: "active",
+    },
+    {
+      pk: "SITE#site-1",
+      sk: "#META",
+      siteId: "site-1",
+      providerId: "provider-1",
+      name: "Example Site",
+      status: "active",
+      siteCredentialGeneration: 2,
+    },
+  ])
+    rows.set(key(row), row);
+}
+
+// In-memory state exercises the real handlers and mail/redemption paths. This
+// models conditional operation claims and inserts; it does not emulate DynamoDB.
+/** @param {any} command */
+async function table(command) {
+  const { input } = command;
+  if (command instanceof GetCommand) return { Item: rows.get(key(input.Key)) };
+  if (command instanceof QueryCommand) {
+    const pk = Object.values(input.ExpressionAttributeValues ?? {})[0];
+    const prefix =
+      input.ExpressionAttributeValues?.[":prefix"] ??
+      input.ExpressionAttributeValues?.[":sk"] ??
+      "";
+    const items = [...rows.values()].filter(
+      (row) =>
+        row.pk === pk &&
+        row.sk.startsWith(prefix) &&
+        (!input.ExpressionAttributeValues?.[":start"] ||
+          row.sk >= input.ExpressionAttributeValues[":start"]),
+    );
+    if (input.Limit) {
+      const start = input.ExclusiveStartKey
+        ? items.findIndex((row) => row.sk === input.ExclusiveStartKey.sk) + 1
+        : 0;
+      const end = start + input.Limit;
+      return {
+        Items: items.slice(start, end),
+        ...(end < items.length
+          ? { LastEvaluatedKey: { pk, sk: items[end - 1].sk } }
+          : {}),
+      };
+    }
+    return { Items: items };
+  }
+  if (command instanceof UpdateCommand) {
+    const row = rows.get(key(input.Key));
+    if (input.ExpressionAttributeValues[":previous"] !== row?.stage)
+      throw Object.assign(new Error("Conditional write"), {
+        name: "ConditionalCheckFailedException",
+      });
+    applyUpdate(input);
+    return {};
+  }
+  if (command instanceof TransactWriteCommand) {
+    /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
+    const items = input.TransactItems ?? [];
+    const reasons = items.map((item) => {
+      if (
+        item.ConditionCheck?.Key &&
+        item.ConditionCheck.ExpressionAttributeValues?.[":inactive"]
+      ) {
+        const parent = rows.get(key(item.ConditionCheck.Key));
+        if (!parent || parent.status === "inactive")
+          return { Code: "ConditionalCheckFailed" };
+      }
+      if (item.Put?.Item) {
+        const previous = rows.get(key(item.Put.Item));
+        const values = item.Put.ExpressionAttributeValues;
+        if (
+          (item.Put.ConditionExpression?.startsWith("attribute_not_exists") &&
+            previous) ||
+          (values?.[":previous"] && previous?.stage !== values[":previous"]) ||
+          (values?.[":previousMembership"] &&
+            previous?.membershipId !== values[":previousMembership"])
+        )
+          return { Code: "ConditionalCheckFailed" };
+      }
+      return { Code: "None" };
+    });
+    if (reasons.some(({ Code }) => Code !== "None"))
+      throw Object.assign(new Error("Conditional transaction"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: reasons,
+      });
+    for (const item of items) {
+      if (item.Put?.Item) rows.set(key(item.Put.Item), item.Put.Item);
+      if (item.Update) applyUpdate(item.Update);
+      if (item.Delete?.Key) rows.delete(key(item.Delete.Key));
+    }
+    return {};
+  }
+  throw new Error(`Unexpected DynamoDB command ${command.constructor.name}`);
+}
+
+/** @param {any} update */
+function applyUpdate(update) {
+  const previous = rows.get(key(update.Key));
+  const row = { ...previous, ...update.Key };
+  for (const [, raw, value] of update.UpdateExpression.matchAll(
+    /([#\w]+) = (:\w+)/g,
+  )) {
+    row[update.ExpressionAttributeNames?.[raw] ?? raw] =
+      update.ExpressionAttributeValues[value];
+  }
+  rows.set(key(update.Key), row);
+}

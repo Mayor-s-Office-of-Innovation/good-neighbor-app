@@ -1,4 +1,10 @@
 import {
+  provisioningCheckpoint,
+  provisioningOperation,
+  provisioningSiteCondition,
+} from "../lib/provisioning-operation.js";
+import { provisioningVerifier } from "./setup-codes.js";
+import {
   enrollmentLookupExpiry,
   retireEnrollmentLookup,
 } from "./enrollment-retention.js";
@@ -33,7 +39,7 @@ const MANAGER_HOURLY_LIMIT = 100;
 const SITE_HOURLY_LIMIT = 200;
 
 /** Create one short-lived general-access enrollment grant. */
-/** @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer} */
+/** @param {import("aws-lambda").APIGatewayProxyEventV2WithJWTAuthorizer} event */
 export const createStaffGrant = async (event) => {
   for (let attempt = 0; attempt < 5; attempt++) {
     const response = await createStaffGrantAttempt(event);
@@ -55,7 +61,8 @@ export const createStaffGrant = async (event) => {
 
 /** @param {import("aws-lambda").APIGatewayProxyEventV2WithJWTAuthorizer} event */
 const createStaffGrantAttempt = async (event) => {
-  if (deriveAccessLevel(event) !== "manager") {
+  const operation = provisioningOperation(event);
+  if (!operation && deriveAccessLevel(event) !== "manager") {
     return jsonResponse(403, { error: "manager_access_required" });
   }
   let body;
@@ -69,8 +76,11 @@ const createStaffGrantAttempt = async (event) => {
     .slice(0, 100);
   if (!label) return jsonResponse(400, { error: "device_label_required" });
 
-  const siteId = deriveSiteId(event);
-  const issuerBindingId = deriveActorId(event);
+  const siteId = operation
+    ? (event.pathParameters?.siteId ?? "")
+    : deriveSiteId(event);
+  const issuerBindingId = operation ? "" : deriveActorId(event);
+  const actor = operation?.actor ?? `binding:${issuerBindingId}`;
   const tableName = getDynamoTableName();
   const now = new Date();
   const nowIso = now.toISOString();
@@ -87,19 +97,20 @@ const createStaffGrantAttempt = async (event) => {
   );
   const version = guard.Item?.version;
   const [siteResult, issuerResult, recent] = await Promise.all([
-    get(tableName, `SITE#${siteId}`, "#META"),
-    get(tableName, `SITE#${siteId}`, `DEVICE_BINDING#${issuerBindingId}`),
+    get(tableName, `SITE#${siteId}`, "#META", Boolean(operation)),
+    operation
+      ? null
+      : get(tableName, `SITE#${siteId}`, `DEVICE_BINDING#${issuerBindingId}`),
     recentStaffGrants(tableName, siteId, hourAgo),
   ]);
   const site = siteResult.Item;
-  const issuer = issuerResult.Item;
+  const issuer = issuerResult?.Item;
   if (!site || site.status === "inactive") {
     return jsonResponse(404, { error: "site_not_found" });
   }
   if (
-    !issuer ||
-    issuer.status !== "active" ||
-    issuer.accessLevel !== "manager"
+    !operation &&
+    (!issuer || issuer.status !== "active" || issuer.accessLevel !== "manager")
   ) {
     return jsonResponse(403, { error: "manager_access_required" });
   }
@@ -108,8 +119,11 @@ const createStaffGrantAttempt = async (event) => {
     return jsonResponse(429, { error: "site_grant_rate_limited" });
   }
   if (
-    recent.filter((item) => item.issuedByBindingId === issuerBindingId)
-      .length >= MANAGER_HOURLY_LIMIT
+    recent.filter(
+      (item) =>
+        item.issuedBy === actor ||
+        (!operation && item.issuedByBindingId === issuerBindingId),
+    ).length >= MANAGER_HOURLY_LIMIT
   ) {
     return jsonResponse(429, { error: "manager_grant_rate_limited" });
   }
@@ -118,16 +132,16 @@ const createStaffGrantAttempt = async (event) => {
   if (!["general", "manager"].includes(String(accessLevel)))
     return jsonResponse(400, { error: "invalid_invitation_role" });
   const providerAuthority =
-    issuer.authorityScope === "provider"
+    issuer?.authorityScope === "provider"
       ? await providerInvitationAuthority(
           tableName,
           { ...site, siteId },
           issuer,
         )
       : null;
-  if (issuer.authorityScope === "provider" && !providerAuthority)
+  if (issuer?.authorityScope === "provider" && !providerAuthority)
     return jsonResponse(403, { error: "manager_access_required" });
-  if (accessLevel === "manager" && !providerAuthority)
+  if (accessLevel === "manager" && !providerAuthority && !operation)
     return jsonResponse(403, { error: "provider_manager_required" });
   const firstName = String(body.firstName ?? "").trim();
   const lastName = String(body.lastName ?? "").trim();
@@ -143,6 +157,11 @@ const createStaffGrantAttempt = async (event) => {
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
   )
     return jsonResponse(400, { error: "invalid_manager_contact" });
+  const serviceSiteCheck = provisioningSiteCondition(
+    tableName,
+    siteId,
+    Number(site.siteCredentialGeneration ?? 0),
+  );
   const assignmentWrites = [];
   let membership;
   let primaryChange;
@@ -173,8 +192,8 @@ const createStaffGrantAttempt = async (event) => {
       generation: 1,
       createdAt: nowIso,
       updatedAt: nowIso,
-      createdBy: `binding:${issuerBindingId}`,
-      updatedBy: `binding:${issuerBindingId}`,
+      createdBy: actor,
+      updatedBy: actor,
     };
     person.sources = [{ pk: membership.pk, sk: membership.sk }];
     assignmentWrites.push(
@@ -210,14 +229,14 @@ const createStaffGrantAttempt = async (event) => {
         eventType: "manager_membership_created",
         siteId,
         membershipId,
-        actor: `binding:${issuerBindingId}`,
+        actor,
         createdAt: nowIso,
       }),
     );
     const primary = await sitePrimaryContactChange(tableName, siteId, nowIso, {
       add: membership,
     });
-    const check = providerAuthority?.siteCheck;
+    const check = operation ? serviceSiteCheck : providerAuthority?.siteCheck;
     if (!check)
       return jsonResponse(403, { error: "provider_manager_required" });
     primaryChange = {
@@ -233,10 +252,12 @@ const createStaffGrantAttempt = async (event) => {
     };
   }
   const grantId = randomUUID();
-  const token = randomBytes(32).toString("base64url");
+  const token = operation
+    ? await provisioningVerifier("invite", grantId)
+    : randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
-  const code = await generateEnrollmentCode();
-  const codeHash = await enrollmentCodeVerifier(code);
+  const code = operation ? null : await generateEnrollmentCode();
+  const codeHash = code ? await enrollmentCodeVerifier(code) : undefined;
   const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
   const grant = {
     pk: `SITE#${siteId}`,
@@ -251,20 +272,26 @@ const createStaffGrantAttempt = async (event) => {
           membershipId: membership.membershipId,
           membershipGeneration: 1,
           issuedTo: email,
+          ...(operation ? { recipientName: name } : {}),
         }
       : {}),
     ...(providerAuthority?.snapshot || {}),
     label,
     tokenHash,
-    codeHash,
+    ...(codeHash ? { codeHash } : {}),
     status: "pending",
-    issuedBy: `binding:${issuerBindingId}`,
-    issuedByBindingId: issuerBindingId,
-    ...(!providerAuthority
+    issuedBy: actor,
+    ...(operation
+      ? {
+          issuerAuthorityScope: "provisioning",
+          siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
+        }
+      : { issuedByBindingId: issuerBindingId }),
+    ...(!providerAuthority && !operation
       ? {
           issuerAuthorityScope: "site",
-          issuerMembershipId: issuer.membershipId,
-          issuerMembershipGeneration: Number(issuer.membershipGeneration ?? 0),
+          issuerMembershipId: issuer?.membershipId,
+          issuerMembershipGeneration: Number(issuer?.membershipGeneration ?? 0),
           siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
         }
       : {}),
@@ -287,21 +314,23 @@ const createStaffGrantAttempt = async (event) => {
             siteId,
             expiresAt: enrollmentLookupExpiry(expiresAt),
           }),
-          providerAuthority
-            ? providerAuthority.checks[0]
-            : {
-                ConditionCheck: {
-                  TableName: tableName,
-                  Key: { pk: issuer.pk, sk: issuer.sk },
-                  ConditionExpression:
-                    "#status = :active AND accessLevel = :manager",
-                  ExpressionAttributeNames: { "#status": "status" },
-                  ExpressionAttributeValues: {
-                    ":active": "active",
-                    ":manager": "manager",
+          operation
+            ? primaryChange || { ConditionCheck: serviceSiteCheck }
+            : providerAuthority
+              ? providerAuthority.checks[0]
+              : {
+                  ConditionCheck: {
+                    TableName: tableName,
+                    Key: { pk: issuer?.pk, sk: issuer?.sk },
+                    ConditionExpression:
+                      "#status = :active AND accessLevel = :manager",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":active": "active",
+                      ":manager": "manager",
+                    },
                   },
                 },
-              },
           {
             Put: {
               TableName: tableName,
@@ -330,7 +359,7 @@ const createStaffGrantAttempt = async (event) => {
             siteId,
             grantId,
             targetLabel: label,
-            actor: `binding:${issuerBindingId}`,
+            actor,
             createdAt: nowIso,
           }),
           ...(providerAuthority
@@ -341,15 +370,26 @@ const createStaffGrantAttempt = async (event) => {
                 },
               ]
             : []),
-          put(tableName, {
-            pk: `ENROLLMENT_TOKEN#${codeHash}`,
-            sk: "#META",
-            type: "enrollmentGrantToken",
+          ...(codeHash
+            ? [
+                put(tableName, {
+                  pk: `ENROLLMENT_TOKEN#${codeHash}`,
+                  sk: "#META",
+                  type: "enrollmentGrantToken",
+                  grantPk: grant.pk,
+                  grantSk: grant.sk,
+                  grantId,
+                  siteId,
+                  expiresAt: enrollmentLookupExpiry(expiresAt),
+                }),
+              ]
+            : []),
+          ...provisioningCheckpoint(event, "ready", {
+            siteId,
+            ...(membership ? { membershipId: membership.membershipId } : {}),
+            grantId,
             grantPk: grant.pk,
             grantSk: grant.sk,
-            grantId,
-            siteId,
-            expiresAt: enrollmentLookupExpiry(expiresAt),
           }),
         ],
       }),
@@ -375,7 +415,9 @@ const createStaffGrantAttempt = async (event) => {
       if (
         reasons[2 + assignmentWrites.length]?.Code === "ConditionalCheckFailed"
       ) {
-        return jsonResponse(403, { error: "manager_access_required" });
+        return operation
+          ? jsonResponse(409, { error: "staff_grant_create_conflict" })
+          : jsonResponse(403, { error: "manager_access_required" });
       }
       if (
         reasons[3 + assignmentWrites.length]?.Code ===
@@ -391,6 +433,7 @@ const createStaffGrantAttempt = async (event) => {
     throw error;
   }
 
+  if (operation) return jsonResponse(201, { grantId });
   const enrollmentUrl = new URL(
     process.env.PROVIDER_APP_URL ?? "http://localhost:5173/",
   );
@@ -683,9 +726,15 @@ export const revokeGeneralBinding = async (event) => {
   });
 };
 
-/** @param {string} tableName @param {string} pk @param {string} sk */
-function get(tableName, pk, sk) {
-  return ddb.send(new GetCommand({ TableName: tableName, Key: { pk, sk } }));
+/** @param {string} tableName @param {string} pk @param {string} sk @param {boolean} [consistent] */
+function get(tableName, pk, sk, consistent = false) {
+  return ddb.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { pk, sk },
+      ...(consistent ? { ConsistentRead: true } : {}),
+    }),
+  );
 }
 
 /** @param {string} tableName @param {Record<string, unknown>} Item */

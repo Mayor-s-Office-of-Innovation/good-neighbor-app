@@ -1,3 +1,8 @@
+import { provisioningOrSupervisor } from "../lib/admin-auth.js";
+import {
+  provisioningActiveParent,
+  provisioningCheckpoint,
+} from "../lib/provisioning-operation.js";
 import { assignmentPointerDelete } from "../lib/assignment-pointers.js";
 import {
   getPerson,
@@ -45,9 +50,9 @@ export const listPrograms = (event) =>
     return jsonResponse(200, { programs });
   });
 
-/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProgram = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const name = clean(body.name);
     const providerId = clean(body.providerId);
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -214,6 +219,11 @@ export const createProgram = (event) =>
           TransactItems: [
             ...sourceChecks,
             put(program),
+            ...provisioningActiveParent(event, `PROVIDER#${providerId}`),
+            ...provisioningCheckpoint(event, "complete", {
+              programId,
+              providerId,
+            }),
             ...(user ? [put(user)] : []),
             ...personChanges,
             put({

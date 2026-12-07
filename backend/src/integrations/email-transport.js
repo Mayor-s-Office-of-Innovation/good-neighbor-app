@@ -6,6 +6,7 @@ import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import nodemailer from "nodemailer";
 
 const ses = new SESv2Client({});
+const sesSingleAttempt = new SESv2Client({ maxAttempts: 1 });
 const secrets = new SecretsManagerClient({});
 const SMTP_TRANSPORT_TTL_MS = 5 * 60 * 1000;
 
@@ -23,6 +24,7 @@ let smtpTransportCreatedAt = 0;
  * @property {string} text
  * @property {string} html
  * @property {string | undefined} replyTo
+ * @property {boolean} [singleAttempt]
  */
 
 /**
@@ -37,7 +39,8 @@ export async function sendEmail(email) {
     return { provider: "smtp", messageId: response.messageId };
   }
 
-  const response = await ses.send(
+  const client = email.singleAttempt ? sesSingleAttempt : ses;
+  const response = await client.send(
     new SendEmailCommand({
       FromEmailAddress: email.from,
       Destination: {

@@ -220,6 +220,13 @@ export async function emailHash(email) {
     .digest("hex");
 }
 
+/** @param {"request" | "invite"} purpose @param {string} value */
+export async function provisioningVerifier(purpose, value) {
+  return createHmac("sha256", await verifierSecret())
+    .update(JSON.stringify(["good-neighbor-provisioning-v1", purpose, value]))
+    .digest("hex");
+}
+
 /**
  * @returns {string}
  */
