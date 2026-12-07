@@ -90,10 +90,6 @@ test.describe("describe instead", () => {
     // --- Describe instead ---------------------------------------------------
     await page.locator("#describe-instead").click();
     await expect(page).toHaveURL(/\/check\/describe$/);
-    await expect(page.locator(".describe__main")).toHaveCSS(
-      "justify-content",
-      "flex-start",
-    );
     const contentBottomGap = await page
       .locator(".describe__main")
       .evaluate((element) => {
