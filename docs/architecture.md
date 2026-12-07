@@ -579,7 +579,7 @@ The organization’s integration workload can look up Providers, Programs, Sites
 
 ### Authentication and configuration
 
-Set the `PROVISIONING_VERCEL_OIDC` GitHub Actions variable on the Good Neighbor deployment environment. Use the Vercel team slug, project slug, deployment environment (`preview` or `production`), and project OIDC issuer mode. For example, a dedicated Vercel test project might use `{"team":"example-team","project":"training-test","environment":"production","issuer_mode":"team"}`. Vercel’s deployment environment and Good Neighbor’s deployment environment can have different names. Trusting `preview` permits any preview deployment of the named project, so use a dedicated Vercel test project if access must be isolated from other previews. Match `PROVISIONING_VERCEL_OIDC` between `dev` and `dev-plan`, and between `prod` and `prod-plan`.
+Set the `PROVISIONING_VERCEL_OIDC` GitHub Actions variable on the Good Neighbor deployment environment. Use the Vercel team slug, project slug, deployment environment (`production`), and project OIDC issuer mode. For example, a dedicated Vercel test project might use `{"team":"example-team","project":"training-test","environment":"production","issuer_mode":"team"}`. Vercel’s deployment environment and Good Neighbor’s deployment environment can have different names. For isolated testing, use the Production deployment of a dedicated Vercel test project. Match `PROVISIONING_VERCEL_OIDC` between `dev` and `dev-plan`, and between `prod` and `prod-plan`.
 
 The deploy workflow creates the IAM OIDC provider and dedicated provisioning role. The role requires an exact Vercel audience and subject and grants access only to the routes below. An empty variable disables integration access. If the AWS account already has an OIDC provider for the same issuer, import it into the provisioning module through the infrastructure deployment workflow before enabling the variable. Configure the Vercel server function with the Terraform output `provisioning_client_role_arn` and use Vercel OIDC to obtain temporary AWS credentials. Sign requests with SigV4 for service `execute-api` in the API’s AWS Region. [Vercel AWS OIDC setup](https://vercel.com/docs/oidc/aws)
 
@@ -621,6 +621,8 @@ Results carry `operationId`, `status`, and the IDs created so far. An invitation
 - For `502 delivery_failed`, retry the same POST with the same key while the grant is valid. It uses the original grant and link.
 - For `409 delivery_unknown`, check the mail transport or confirm receipt before initiating any replacement. A timeout after submission can leave delivery unconfirmed. The API preserves the grant and avoids automatically sending a duplicate message.
 - If a Provider Manager result is at the `membership` checkpoint, the assignment exists and grant issuance is pending. Resolve the returned error and retry with the same key.
+
+Query the API Lambda log group in CloudWatch Logs Insights to review provisioning writes. Each authorized POST attempt emits a `ProvisioningWrite` record with its resource, outcome, HTTP status, request ID, and a hashed operation identifier for correlation.
 
 Before enabling the production workload, verify the dev CloudFront route, Vercel OIDC role assumption, all five lookups, and email receipt and redemption with synthetic contacts. Use a Vercel deployment outside the trust policy and a direct API Gateway request to confirm access is denied.
 

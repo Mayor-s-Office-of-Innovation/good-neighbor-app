@@ -173,6 +173,101 @@ describe("Good Neighbor integration routes", () => {
     ).toEqual(provider);
   });
 
+  it("keeps operation IDs stable after the authorized role is replaced", async () => {
+    const route = "POST /integrations/v1/providers";
+    const input = {
+      id: "test-role-rotation-key",
+      body: { name: "Sample Provider", externalReference: "sample-ref" },
+    };
+    const created = await request(route, input);
+    expect(created.status).toBe(200);
+    vi.stubEnv("PROVISIONING_ROLE_ID", "replacement-role");
+    expect((await request(route, input)).status).toBe(403);
+    expect(
+      await request(route, { ...input, userId: "replacement-role:session" }),
+    ).toEqual(created);
+    expect(
+      await request("GET /integrations/v1/operations/{operationId}", {
+        userId: "replacement-role:session",
+        params: { operationId: input.id },
+      }),
+    ).toEqual(created);
+    expect(
+      await request(route, {
+        ...input,
+        id: "test-role-new-operation",
+        userId: "replacement-role:session",
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: { error: "provider_already_exists" },
+    });
+    expect(console.info).toHaveBeenCalledWith(
+      expect.stringContaining('"marker":"ProvisioningWrite"'),
+    );
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain(
+      input.id,
+    );
+  });
+
+  it.each(["cancel", "replace"])(
+    "lets a supervisor %s a provisioned Site Manager grant",
+    async (action) => {
+      seedSite();
+      const siteId = "site-1";
+      const { body } = await request("POST /integrations/v1/site-managers", {
+        id: "test-managed-site-grant",
+        body: { siteId, firstName: "Sample", lastName: "Person", email },
+      });
+      const token = new URLSearchParams(
+        new URL(sendSiteInvitation.mock.calls[0][0].enrollmentUrl).hash.slice(
+          1,
+        ),
+      ).get("enrollment_token");
+      const admin = {
+        supervisor: true,
+        params: { siteId, grantId: body.grantId },
+      };
+      const listed = await request(
+        "GET /admin/v1/sites/{siteId}/grants",
+        admin,
+      );
+      expect(listed.body.grants).toEqual([
+        expect.objectContaining({
+          grantId: body.grantId,
+          membershipId: body.membershipId,
+          status: "pending",
+        }),
+      ]);
+      if (action === "cancel") {
+        expect(
+          (
+            await request(
+              "DELETE /admin/v1/sites/{siteId}/grants/{grantId}",
+              admin,
+            )
+          ).status,
+        ).toBe(200);
+      } else {
+        expect(
+          (
+            await request("POST /admin/v1/sites/{siteId}/manager-grants", {
+              ...admin,
+              body: { membershipId: body.membershipId },
+            })
+          ).status,
+        ).toBe(201);
+      }
+      expect(
+        (
+          await request("POST /app/v1/enrollment/redeem", {
+            body: { grantId: body.grantId, token },
+          })
+        ).status,
+      ).toBe(401);
+    },
+  );
+
   it("accepts long slugs returned by organization creation", async () => {
     const { body: provider } = await request(
       "POST /integrations/v1/providers",
@@ -374,6 +469,16 @@ describe("Good Neighbor integration routes", () => {
         body: { grantId: body.grantId, token },
       });
       expect(enrollment.status).toBe(201);
+      if (resource === "site-managers") {
+        expect(
+          rows.has(
+            key({
+              pk: "SITE#site-1",
+              sk: `MANAGER_GRANT_CURRENT#${body.membershipId}`,
+            }),
+          ),
+        ).toBe(false);
+      }
       const binding = [...rows.values()].find((row) =>
         row.sk.startsWith("DEVICE_BINDING#"),
       );
@@ -514,7 +619,7 @@ describe("Good Neighbor integration routes", () => {
 
 /**
  * @param {string} routeKey
- * @param {{ id?: string, body?: object, origin?: string, userId?: string | undefined, params?: Record<string,string>, query?: Record<string,string> }} [options]
+ * @param {{ id?: string, supervisor?: boolean, body?: object, origin?: string, userId?: string | undefined, params?: Record<string,string>, query?: Record<string,string> }} [options]
  */
 async function request(routeKey, options = {}) {
   const event = /** @type {any} */ ({
@@ -525,13 +630,17 @@ async function request(routeKey, options = {}) {
     },
     requestContext: {
       requestId: "test-request",
-      authorizer: {
-        iam: {
-          userId: Object.hasOwn(options, "userId")
-            ? options.userId
-            : `${roleId}:session`,
-        },
-      },
+      authorizer: options.supervisor
+        ? {
+            jwt: { claims: { "cognito:groups": "compliance-supervisor" } },
+          }
+        : {
+            iam: {
+              userId: Object.hasOwn(options, "userId")
+                ? options.userId
+                : `${roleId}:session`,
+            },
+          },
     },
     pathParameters: options.params,
     queryStringParameters: options.query,
@@ -591,7 +700,8 @@ async function table(command) {
         row.pk === pk &&
         row.sk.startsWith(prefix) &&
         (!input.ExpressionAttributeValues?.[":start"] ||
-          row.sk >= input.ExpressionAttributeValues[":start"]),
+          (row.sk >= input.ExpressionAttributeValues[":start"] &&
+            row.sk <= input.ExpressionAttributeValues[":end"])),
     );
     if (input.Limit) {
       const start = input.ExclusiveStartKey
@@ -633,7 +743,9 @@ async function table(command) {
         const values = item.Put.ExpressionAttributeValues;
         if (
           (item.Put.ConditionExpression?.startsWith("attribute_not_exists") &&
-            previous) ||
+            previous &&
+            (!values?.[":replacedGrantId"] ||
+              previous.grantId !== values[":replacedGrantId"])) ||
           (values?.[":previous"] && previous?.stage !== values[":previous"]) ||
           (values?.[":previousMembership"] &&
             previous?.membershipId !== values[":previousMembership"])

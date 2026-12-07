@@ -401,7 +401,7 @@ export const redeemEnrollmentGrant = async (event) => {
               },
             },
           },
-          ...(accessLevel === "manager" && !serviceIssued
+          ...(accessLevel === "manager"
             ? [
                 {
                   Delete: {

@@ -96,13 +96,17 @@ const createStaffGrantAttempt = async (event) => {
     }),
   );
   const version = guard.Item?.version;
-  const [siteResult, issuerResult, recent] = await Promise.all([
-    get(tableName, `SITE#${siteId}`, "#META", Boolean(operation)),
-    operation
-      ? null
-      : get(tableName, `SITE#${siteId}`, `DEVICE_BINDING#${issuerBindingId}`),
-    recentStaffGrants(tableName, siteId, hourAgo),
-  ]);
+  const [siteResult, issuerResult, recent, recentProvisionedManagers] =
+    await Promise.all([
+      get(tableName, `SITE#${siteId}`, "#META", Boolean(operation)),
+      operation
+        ? null
+        : get(tableName, `SITE#${siteId}`, `DEVICE_BINDING#${issuerBindingId}`),
+      recentStaffGrants(tableName, siteId, hourAgo),
+      operation
+        ? recentStaffGrants(tableName, siteId, hourAgo, "MANAGER_GRANT#")
+        : [],
+    ]);
   const site = siteResult.Item;
   const issuer = issuerResult?.Item;
   if (!site || site.status === "inactive") {
@@ -115,6 +119,11 @@ const createStaffGrantAttempt = async (event) => {
     return jsonResponse(403, { error: "manager_access_required" });
   }
 
+  recent.push(
+    ...recentProvisionedManagers.filter(
+      (grant) => grant.issuerAuthorityScope === "provisioning",
+    ),
+  );
   if (recent.length >= SITE_HOURLY_LIMIT) {
     return jsonResponse(429, { error: "site_grant_rate_limited" });
   }
@@ -259,9 +268,10 @@ const createStaffGrantAttempt = async (event) => {
   const code = operation ? null : await generateEnrollmentCode();
   const codeHash = code ? await enrollmentCodeVerifier(code) : undefined;
   const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
+  const managedInvitation = operation && membership;
   const grant = {
     pk: `SITE#${siteId}`,
-    sk: `STAFF_GRANT#${nowIso}#${grantId}`,
+    sk: `${managedInvitation ? "MANAGER_GRANT" : "STAFF_GRANT"}#${nowIso}#${grantId}`,
     type: "enrollmentGrant",
     entityType: "ENROLLMENT_GRANT",
     grantId,
@@ -280,6 +290,13 @@ const createStaffGrantAttempt = async (event) => {
     tokenHash,
     ...(codeHash ? { codeHash } : {}),
     status: "pending",
+    ...(managedInvitation
+      ? {
+          deliveryMode: "link",
+          deliveryChannel: "email",
+          deliveryStatus: "queued",
+        }
+      : {}),
     issuedBy: actor,
     ...(operation
       ? {
@@ -381,6 +398,23 @@ const createStaffGrantAttempt = async (event) => {
                   grantId,
                   siteId,
                   expiresAt: enrollmentLookupExpiry(expiresAt),
+                }),
+              ]
+            : []),
+          ...(managedInvitation
+            ? [
+                put(tableName, {
+                  pk: grant.pk,
+                  sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
+                  type: "currentManagerEnrollmentGrant",
+                  siteId,
+                  membershipId: managedInvitation.membershipId,
+                  grantId,
+                  grantPk: grant.pk,
+                  grantSk: grant.sk,
+                  tokenHash,
+                  expiresAt,
+                  updatedAt: nowIso,
                 }),
               ]
             : []),
@@ -834,9 +868,15 @@ async function issuerGrants(tableName, siteId, issuer) {
  * @param {string} tableName
  * @param {string} siteId
  * @param {string} since
+ * @param {string} [prefix]
  * @returns {Promise<Record<string, any>[]>}
  */
-async function recentStaffGrants(tableName, siteId, since) {
+async function recentStaffGrants(
+  tableName,
+  siteId,
+  since,
+  prefix = "STAFF_GRANT#",
+) {
   const grants = [];
   /** @type {Record<string, any> | undefined} */
   let cursor;
@@ -847,8 +887,8 @@ async function recentStaffGrants(tableName, siteId, since) {
         KeyConditionExpression: "pk = :pk AND sk BETWEEN :start AND :end",
         ExpressionAttributeValues: {
           ":pk": `SITE#${siteId}`,
-          ":start": `STAFF_GRANT#${since}`,
-          ":end": "STAFF_GRANT#~",
+          ":start": `${prefix}${since}`,
+          ":end": `${prefix}~`,
         },
         ConsistentRead: true,
         ExclusiveStartKey: cursor,

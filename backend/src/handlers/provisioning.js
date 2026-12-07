@@ -110,7 +110,7 @@ export async function provisioning(event) {
   });
   if (!originMatches(event.headers?.["x-support-origin"], origin))
     return problem(403, "forbidden");
-  const actor = `integration:${roleId}`;
+  const actor = "integration:provisioning";
   const route = event.routeKey;
   if (route === `GET ${path}/operations/{operationId}`) {
     const id = event.pathParameters?.operationId ?? "";
@@ -124,17 +124,50 @@ export async function provisioning(event) {
   const resource = resourcePath?.slice(path.length + 1);
   if (method === "GET" && Object.hasOwn(reads, resource))
     return list(event, /** @type {keyof typeof reads} */ (resource));
-  if (method === "POST" && Object.hasOwn(writes, resource))
-    return write(event, actor, /** @type {keyof typeof writes} */ (resource));
+  if (method === "POST" && Object.hasOwn(writes, resource)) {
+    const id =
+      Object.entries(event.headers ?? {}).find(
+        ([name]) => name.toLowerCase() === "idempotency-key",
+      )?.[1] ?? "";
+    const operationHash = keyPattern.test(id)
+      ? operationKey(actor, id).pk
+      : undefined;
+    const log = {
+      marker: "ProvisioningWrite",
+      actor,
+      resource,
+      operationHash,
+      requestId: event.requestContext.requestId,
+    };
+    try {
+      const result = await write(
+        event,
+        actor,
+        /** @type {keyof typeof writes} */ (resource),
+        id,
+      );
+      const { status, error } = JSON.parse(String(result.body));
+      console.info(
+        JSON.stringify({
+          ...log,
+          httpStatus: result.statusCode,
+          status,
+          error,
+        }),
+      );
+      return result;
+    } catch (error) {
+      console.info(
+        JSON.stringify({ ...log, httpStatus: 500, error: "internal_error" }),
+      );
+      throw error;
+    }
+  }
   return problem(404, "not_found");
 }
 
-/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource */
-async function write(event, actor, resource) {
-  const id =
-    Object.entries(event.headers ?? {}).find(
-      ([name]) => name.toLowerCase() === "idempotency-key",
-    )?.[1] ?? "";
+/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource @param {string} id */
+async function write(event, actor, resource, id) {
   if (!keyPattern.test(id)) return problem(400, "invalid_idempotency_key");
   const schema = writes[resource];
   const fields = [...schema.required, ...schema.optional];

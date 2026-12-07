@@ -92,10 +92,10 @@ variable "provisioning_vercel_oidc" {
     condition = var.provisioning_vercel_oidc == null ? true : (
       can(regex("^[a-zA-Z0-9][a-zA-Z0-9_-]*$", var.provisioning_vercel_oidc.team)) &&
       can(regex("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", var.provisioning_vercel_oidc.project)) &&
-      contains(["preview", "production"], var.provisioning_vercel_oidc.environment) &&
+      var.provisioning_vercel_oidc.environment == "production" &&
       contains(["team", "global"], var.provisioning_vercel_oidc.issuer_mode)
     )
-    error_message = "Set exact Vercel team and project slugs, a preview or production environment, and issuer mode team or global."
+    error_message = "Set exact Vercel team and project slugs, the production deployment environment, and issuer mode team or global."
   }
 }
 
