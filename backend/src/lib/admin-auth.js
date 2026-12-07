@@ -1,3 +1,4 @@
+import { provisioningOperation } from "./provisioning-operation.js";
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
@@ -141,6 +142,37 @@ export async function supervisorOnly(event, fn) {
   if (!isComplianceSupervisor(event))
     return jsonResponse(403, { error: "supervisor_required" });
   return withBody(event, fn);
+}
+
+/**
+ * Permit a validated internal provisioning request on explicitly shared routes.
+ * @param {import("aws-lambda").APIGatewayProxyEventV2} event
+ * @param {(body: Record<string, unknown>) => Promise<any>} fn
+ */
+export async function provisioningOrSupervisor(event, fn) {
+  if (!provisioningOperation(event)) return supervisorOnly(event, fn);
+  try {
+    return await withBody(event, fn);
+  } catch (error) {
+    const failure =
+      /** @type {{name?: string, CancellationReasons?: {Code?: string}[]}} */ (
+        error
+      );
+    const reasons = (failure?.CancellationReasons ?? []).filter(
+      ({ Code }) => Code && Code !== "None",
+    );
+    if (
+      failure?.name === "TransactionCanceledException" &&
+      reasons.length &&
+      reasons.every(
+        ({ Code }) =>
+          Code === "ConditionalCheckFailed" || Code === "TransactionConflict",
+      )
+    ) {
+      return jsonResponse(409, { error: "provisioning_conflict" });
+    }
+    throw error;
+  }
 }
 
 /**

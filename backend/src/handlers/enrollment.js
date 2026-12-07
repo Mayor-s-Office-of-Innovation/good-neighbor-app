@@ -1,3 +1,4 @@
+import { provisioningSiteCondition } from "../lib/provisioning-operation.js";
 import { retireEnrollmentLookup } from "./enrollment-retention.js";
 import { withMediaCookies } from "../lib/media-cookie.js";
 import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
@@ -126,6 +127,8 @@ export const redeemEnrollmentGrant = async (event) => {
 
   const siteId = String(grant.siteId);
   const accessLevel = /** @type {"general"|"manager"} */ (grant.accessLevel);
+  const serviceIssued = grant.issuerAuthorityScope === "provisioning";
+  const serviceTeam = serviceIssued && accessLevel === "general";
   const membershipId =
     accessLevel === "manager" ? String(grant.membershipId) : "";
   const issuerBindingId =
@@ -142,18 +145,20 @@ export const redeemEnrollmentGrant = async (event) => {
         Key: { pk: `SITE#${siteId}`, sk: "#META" },
       }),
     ),
-    ddb.send(
-      new GetCommand({
-        TableName: tableName,
-        Key: {
-          pk: `SITE#${siteId}`,
-          sk:
-            accessLevel === "manager"
-              ? `MANAGER_MEMBERSHIP#${membershipId}`
-              : `DEVICE_BINDING#${issuerBindingId}`,
-        },
-      }),
-    ),
+    serviceTeam
+      ? Promise.resolve({ Item: undefined })
+      : ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: {
+              pk: `SITE#${siteId}`,
+              sk:
+                accessLevel === "manager"
+                  ? `MANAGER_MEMBERSHIP#${membershipId}`
+                  : `DEVICE_BINDING#${issuerBindingId}`,
+            },
+          }),
+        ),
     ddb.send(
       new GetCommand({
         TableName: tableName,
@@ -191,7 +196,10 @@ export const redeemEnrollmentGrant = async (event) => {
   if (providerIssued && !providerAuthority)
     return rejectEnrollment(event, "access_unavailable", 403, grant);
   const issuerMembership =
-    accessLevel === "general" && !providerIssued && grant.issuerMembershipId
+    accessLevel === "general" &&
+    !providerIssued &&
+    !serviceTeam &&
+    grant.issuerMembershipId
       ? (
           await ddb.send(
             new GetCommand({
@@ -210,19 +218,22 @@ export const redeemEnrollmentGrant = async (event) => {
     (grant.siteCredentialGeneration !== undefined &&
       Number(grant.siteCredentialGeneration) !==
         Number(site.siteCredentialGeneration ?? 0)) ||
-    !authority ||
-    authority.status !== "active" ||
+    (!serviceTeam && (!authority || authority.status !== "active")) ||
     (accessLevel === "manager" &&
       grant.membershipGeneration !== undefined &&
-      Number(authority.generation ?? 0) !==
+      Number(authority?.generation ?? 0) !==
         Number(grant.membershipGeneration)) ||
-    (accessLevel === "general" && authority.accessLevel !== "manager") ||
+    (accessLevel === "general" &&
+      !serviceTeam &&
+      authority?.accessLevel !== "manager") ||
     (accessLevel === "general" &&
       !providerIssued &&
-      Number(authority.siteCredentialGeneration ?? 0) !==
+      !serviceTeam &&
+      Number(authority?.siteCredentialGeneration ?? 0) !==
         Number(site.siteCredentialGeneration ?? 0)) ||
     (accessLevel === "general" &&
       !providerIssued &&
+      !serviceTeam &&
       (!issuerMembership ||
         issuerMembership.status !== "active" ||
         Number(issuerMembership.generation ?? 0) !==
@@ -276,7 +287,7 @@ export const redeemEnrollmentGrant = async (event) => {
   ).toISOString();
   const siteGeneration = Number(site.siteCredentialGeneration ?? 0);
   const membershipGeneration =
-    accessLevel === "manager" ? Number(authority.generation ?? 1) : undefined;
+    accessLevel === "manager" ? Number(authority?.generation ?? 1) : undefined;
   const binding = {
     pk: `SITE#${siteId}`,
     sk: `DEVICE_BINDING#${bindingId}`,
@@ -406,13 +417,13 @@ export const redeemEnrollmentGrant = async (event) => {
                 },
               ]
             : []),
-          ...(providerIssued && accessLevel === "general"
+          ...((providerIssued && accessLevel === "general") || serviceTeam
             ? []
             : [
                 {
                   ConditionCheck: {
                     TableName: tableName,
-                    Key: { pk: authority.pk, sk: authority.sk },
+                    Key: { pk: authority?.pk, sk: authority?.sk },
                     ConditionExpression:
                       accessLevel === "manager"
                         ? "#status = :active AND generation = :generation"
@@ -436,7 +447,7 @@ export const redeemEnrollmentGrant = async (event) => {
                 { ConditionCheck: providerAuthority.siteCheck },
               ]
             : []),
-          ...(accessLevel === "general" && !providerIssued
+          ...(accessLevel === "general" && !providerIssued && !serviceTeam
             ? [
                 {
                   ConditionCheck: {
@@ -455,6 +466,17 @@ export const redeemEnrollmentGrant = async (event) => {
                       ),
                     },
                   },
+                },
+              ]
+            : []),
+          ...(serviceIssued
+            ? [
+                {
+                  ConditionCheck: provisioningSiteCondition(
+                    tableName,
+                    siteId,
+                    siteGeneration,
+                  ),
                 },
               ]
             : []),
@@ -509,7 +531,7 @@ export const redeemEnrollmentGrant = async (event) => {
     throw error;
   }
   recordEnrollment(event, grant);
-  if (accessLevel === "manager") {
+  if (accessLevel === "manager" && authority) {
     await notifyManagerEnrollment({
       event,
       tableName,

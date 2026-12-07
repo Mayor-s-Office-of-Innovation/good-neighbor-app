@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 // Shared Secrets Manager loader for the CloudFront origin-verification token.
 // Local dev and unit tests supply the plaintext env var directly; deployed
 // Lambdas receive only the secret ARN and fetch + cache SecretString at cold
@@ -83,4 +84,12 @@ export async function getOriginToken(env, { envKey, secretArnKey }) {
 export function resetOriginTokenCache() {
   tokenCache.clear();
   failedAt.clear();
+}
+
+/** @param {string | undefined} actual @param {string | undefined} expected */
+export function originMatches(actual, expected) {
+  if (!actual || !expected) return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

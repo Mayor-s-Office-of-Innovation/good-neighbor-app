@@ -573,6 +573,59 @@ replayed automatically because of a 429. Telemetry continues to drop rejected re
 These edge responses apply to static assets too. A throttled document or script cannot
 render an in-app wait message; no CloudFront error-page mapping substitutes a success page.
 
+## Good Neighbor provisioning API
+
+The organization’s integration workload can look up Providers, Programs, Sites, and Manager memberships, create selected records, and email Good Neighbor invitations. All paths below are relative to `/integrations/v1`.
+
+### Authentication and configuration
+
+Set the `PROVISIONING_VERCEL_OIDC` GitHub Actions variable on the Good Neighbor deployment environment. Use the Vercel team slug, project slug, deployment environment (`production`), and project OIDC issuer mode. For example, a dedicated Vercel test project might use `{"team":"example-team","project":"training-test","environment":"production","issuer_mode":"team"}`. Vercel’s deployment environment and Good Neighbor’s deployment environment can have different names. For isolated testing, use the Production deployment of a dedicated Vercel test project. Match `PROVISIONING_VERCEL_OIDC` between `dev` and `dev-plan`, and between `prod` and `prod-plan`.
+
+The deploy workflow creates the IAM OIDC provider and dedicated provisioning role. The role requires an exact Vercel audience and subject and grants access only to the routes below. An empty variable disables integration access. If the AWS account already has an OIDC provider for the same issuer, import it into the provisioning module through the infrastructure deployment workflow before enabling the variable. Configure the Vercel server function with the Terraform output `provisioning_client_role_arn` and use Vercel OIDC to obtain temporary AWS credentials. Sign requests with SigV4 for service `execute-api` in the API’s AWS Region. [Vercel AWS OIDC setup](https://vercel.com/docs/oidc/aws)
+
+Send requests to the CloudFront `api_url`. Use `provisioning_signing_host` for the canonical `host` in the signature and let the HTTP client send the CloudFront hostname on the wire. CloudFront forwards the signed headers and replaces the transport Host with the API Gateway origin hostname. Preserve the signed method, path, query, headers, and body bytes. API Gateway checks the signature and route permission. The Lambda checks the dedicated role ID and CloudFront origin header. [CloudFront managed origin request policies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html)
+
+### Lookup routes
+
+| Method and path          | Query parameters                 | Records returned                                      |
+| ------------------------ | -------------------------------- | ----------------------------------------------------- |
+| `GET /providers`         |                                  | Active Providers                                      |
+| `GET /programs`          | Optional `providerId`            | Active Programs and their Providers                   |
+| `GET /sites`             | Optional `providerId` and `leadProgramId` | Active Sites, addresses, and their lead relationships |
+| `GET /provider-managers` | Required `providerId`, optional `email` | Provider Manager memberships and their status        |
+| `GET /site-managers`     | Required `siteId`, optional `email` | Site Manager memberships and their status             |
+
+Every lookup accepts `limit` from 1 to 50, defaulting to 25. Follow `nextCursor` with the same filters until a response omits it. A filtered page can contain zero results and still have a next cursor. Manager email matching is exact after trimming and lowercasing. Manager records return assignment IDs, name, email, and status. Existing memberships can share an email, so handle multiple matches explicitly.
+
+### Creation and invitations
+
+| Method and path              | Required JSON fields                                  | Optional JSON fields                |
+| ---------------------------- | ----------------------------------------------------- | ----------------------------------- |
+| `POST /providers`            | `name`                                                | `externalReference`                 |
+| `POST /programs`             | `name`, `providerId`                                  | `externalReference`                 |
+| `POST /sites`                | `name`, `providerId`, `address` (geocodable string)   | `leadProgramId`, `externalReference` |
+| `POST /provider-managers`    | `providerId`, `firstName`, `lastName`, `email`, `phone` | `phoneExtension`                    |
+| `POST /site-managers`        | `siteId`, `firstName`, `lastName`, `email`             |                                     |
+| `POST /site-team-invitations` | `siteId`, `email`                                     |                                     |
+
+Create dependencies first and supply the returned IDs to subsequent calls. An optional `externalReference` gives a new Provider, Program, or Site a stable ID in the integration’s namespace. Reusing that reference with a different operation key conflicts with the existing record. A Site’s lead Program is optional and can be associated with a different Provider.
+
+Manager operations create a membership and email a single-use enrollment link. A Provider Manager requires at least one and at most 21 active Sites. The active Site set is checked again at redemption. Team invitations email the existing general-access magic link and create an access binding on redemption. The email serves as the delivery address. The link is a bearer credential. Site invitations expire after eight hours and Provider Manager invitations expire after 24 hours.
+
+### Idempotency and delivery status
+
+Each POST requires an `Idempotency-Key` header containing 16–128 letters, digits, dots, underscores, or hyphens and starting with a letter or digit. Use a fresh random UUID for each new operation. Reuse the same key and JSON fields when retrying. A key is shared across the integration’s POST routes, and conflicting reuse returns `409 idempotency_key_conflict`. Operation checkpoints are retained for at least 30 days.
+
+Results carry `operationId`, `status`, and the IDs created so far. An invitation result also carries `invitationStatus`. Query `GET /operations/{operationId}` with the original key to read the latest checkpoint. A POST that completes returns `200`. During a concurrent request, `202` reports work in progress. `invitationStatus: "accepted"` means the mail transport accepted the message for sending.
+
+- For `502 delivery_failed`, retry the same POST with the same key while the grant is valid. It uses the original grant and link.
+- For `409 delivery_unknown`, check the mail transport or confirm receipt before initiating any replacement. A timeout after submission can leave delivery unconfirmed. The API preserves the grant and avoids automatically sending a duplicate message.
+- If a Provider Manager result is at the `membership` checkpoint, the assignment exists and grant issuance is pending. Resolve the returned error and retry with the same key.
+
+Query the API Lambda log group in CloudWatch Logs Insights to review provisioning writes. Each authorized POST attempt emits a `ProvisioningWrite` record with its resource, outcome, HTTP status, request ID, and a hashed operation identifier for correlation.
+
+Before enabling the production workload, verify the dev CloudFront route, Vercel OIDC role assumption, all five lookups, and email receipt and redemption with synthetic contacts. Use a Vercel deployment outside the trust policy and a direct API Gateway request to confirm access is denied.
+
 ## Offline capture and sync
 
 Perimeter checks are idempotent by design: the client mints the `checkId` (a UUID) and

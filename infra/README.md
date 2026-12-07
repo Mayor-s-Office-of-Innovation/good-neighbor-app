@@ -96,6 +96,10 @@ address. It uses the read-only role in `infra/modules/app/plan-role.tf`, through
 GitHub Environment that holds the secrets `AWS_ACCOUNT_ID` and `AWS_PLAN_ROLE_ARN` (the
 `terraform_plan_role_arn` output), and the variable `AWS_REGION`.
 
+When provisioning is enabled, copy `PROVISIONING_VERCEL_OIDC` from `dev` to `dev-plan` so
+the plan uses the same Vercel trust configuration as deployment.
+Leave it unset in both environments while provisioning is disabled.
+
 **Before creating `AWS_PLAN_ROLE_ARN`, give the `dev-plan` Environment required reviewers.** The
 role can read the dev state file, which holds secrets such as the support origin token, and Lambda
 environment values. Any run of a job in `dev-plan` can assume it, from any branch, and a branch can

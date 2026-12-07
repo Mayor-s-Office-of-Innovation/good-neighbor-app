@@ -247,6 +247,28 @@ describe("sendEmail", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { code: "EENVELOPE", command: "MAIL FROM", responseCode: 550 },
+    { code: "EENVELOPE", command: "RCPT TO", responseCode: 450 },
+    { code: "EENVELOPE", command: "DATA", responseCode: 451 },
+    { code: "EMESSAGE", command: "DATA", responseCode: 554 },
+  ])(
+    "marks a negative SMTP reply as definitely not submitted (%j)",
+    async (reply) => {
+      configureSmtp();
+      secretSend.mockResolvedValue({
+        SecretString: JSON.stringify({ password: "current-password" }),
+      });
+      const rejection = Object.assign(new Error("SMTP rejection"), reply);
+      sendMail.mockRejectedValueOnce(rejection);
+      await expect(sendEmail(email)).rejects.toMatchObject({
+        ...reply,
+        emailNotSubmitted: true,
+      });
+      expect(sendMail).toHaveBeenCalledOnce();
+    },
+  );
+
   it("does not retry an SMTP failure with ambiguous delivery status", async () => {
     configureSmtp();
     secretSend.mockResolvedValue({
@@ -254,10 +276,12 @@ describe("sendEmail", () => {
     });
     const timeout = Object.assign(new Error("socket timed out"), {
       code: "ETIMEDOUT",
+      command: "DATA",
     });
     sendMail.mockRejectedValueOnce(timeout);
 
     await expect(sendEmail(email)).rejects.toBe(timeout);
+    expect(timeout).not.toHaveProperty("emailNotSubmitted");
 
     expect(secretSend).toHaveBeenCalledOnce();
     expect(sendMail).toHaveBeenCalledOnce();
