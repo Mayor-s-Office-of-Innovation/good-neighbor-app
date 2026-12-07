@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { eventTimestamp, parseInstant } from "../lib/instants.js";
 import {
   DeleteCommand,
   GetCommand,
@@ -311,10 +312,29 @@ export async function createCareWork(event) {
   )
     return jsonResponse(400, { error: "invalid_care_work" });
   const { workId, kind } = body;
+  const receivedAt = new Date().toISOString();
+  let createdAt;
+  try {
+    createdAt = eventTimestamp(body.createdAt, new Date(receivedAt));
+  } catch {
+    return jsonResponse(400, { error: "invalid_created_at" });
+  }
   const note = body.note.trim();
   const photoIds = [...body.photoIds].sort();
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ kind, note, photoIds, actor }))
+    .update(
+      JSON.stringify({
+        kind,
+        note,
+        photoIds,
+        actor,
+        // The supplied time, not a receipt-time substitute for a fast
+        // device clock, so a replay of the same payload still matches.
+        ...(body.createdAt !== undefined
+          ? { createdAt: parseInstant(body.createdAt) }
+          : {}),
+      }),
+    )
     .digest("hex");
   const existing = await read(logKey(siteId, workId));
   if (existing?.status) return jsonResponse(410, { error: "work_deleted" });
@@ -396,7 +416,6 @@ export async function createCareWork(event) {
       throw error;
     }
   }
-  const createdAt = new Date().toISOString();
   const item = {
     ...logKey(siteId, workId),
     type: "careWork",
@@ -405,6 +424,7 @@ export async function createCareWork(event) {
     note,
     photos,
     createdAt,
+    receivedAt,
     createdBy: actor,
     fingerprint,
     expiresAt: now + 365 * DAY,

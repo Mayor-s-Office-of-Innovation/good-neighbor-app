@@ -86,9 +86,21 @@ describe("site_days in the projection", () => {
     const { siteDays } = await buildSiteDays(
       {
         checks: [
-          check({ checkId: "a", completedAt: "2026-11-01T07:00:00.000Z" }),
-          check({ checkId: "b", completedAt: "2026-11-02T07:59:59.000Z" }),
-          check({ checkId: "c", completedAt: "2026-11-02T08:00:00.000Z" }),
+          check({
+            checkId: "a",
+            startedAt: "2026-11-01T07:00:00.000Z",
+            completedAt: "2026-11-01T07:10:00.000Z",
+          }),
+          check({
+            checkId: "b",
+            startedAt: "2026-11-02T07:59:59.000Z",
+            completedAt: "2026-11-02T08:09:59.000Z",
+          }),
+          check({
+            checkId: "c",
+            startedAt: "2026-11-02T08:00:00.000Z",
+            completedAt: "2026-11-02T08:10:00.000Z",
+          }),
         ],
         tasks: [],
       },
@@ -157,7 +169,7 @@ describe("site_days in the projection", () => {
   });
 
   it.each([[""], ["garbage"]])(
-    "falls back to the synthesis time when completedAt is %j",
+    "uses synthesis to establish completion while crediting start when completedAt is %j",
     async (completedAt) => {
       const { siteDays } = await buildSiteDays(
         {
@@ -169,7 +181,7 @@ describe("site_days in the projection", () => {
         EVALUATED,
       );
       expect(siteDays).toMatchObject([
-        { day: "2026-11-03", completedPerimeterChecks: 1 },
+        { day: "2026-11-02", completedPerimeterChecks: 1 },
       ]);
     },
   );

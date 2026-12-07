@@ -8,6 +8,8 @@ vi.mock("./analytics.js", () => ({
 }));
 import {
   ApiError,
+  createCheck,
+  completeCheck,
   dataUrlToBlob,
   contentTypeFromBlob,
   contentTypeFromDataUrl,
@@ -31,6 +33,23 @@ import {
   uploadTaskUpdatePhoto,
   uploadArtifact,
 } from "./api.js";
+
+it("sends original check event times through the HTTP boundary", async () => {
+  const fetch = vi.fn().mockImplementation(async () => new Response("{}"));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const startedAt = "2026-12-04T07:59:00.000Z";
+    const completedAt = "2026-12-04T08:03:00.000Z";
+    await createCheck("synthetic-check", { startedAt });
+    await completeCheck("synthetic-check", { completedAt });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ startedAt });
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ completedAt });
+    await completeCheck("legacy-check");
+    expect(fetch.mock.calls[2][1].body).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("requests deletion-only scope independently of normal task details", async () => {
   const response = {

@@ -1153,7 +1153,7 @@ export function listLoggedActivity(
   });
 }
 
-// Completed Checks by completion day, unfinished ones by start day.
+// Completed and unfinished Checks share their Pacific start day.
 /**
  * @param {Snapshot} snap
  * @param {{ interval: Interval, filter: SiteFilter, list: ListQuery, now: number }} req

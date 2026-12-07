@@ -1236,7 +1236,7 @@ describe("app action execution", () => {
               SourceOperator: "Good Neighbor App",
               ResponsibleAgency: "",
               ResponsibleAgencyRequestID: "",
-              SourceAgencyReceiveDate: "2026-08-18 12:00:00",
+              SourceAgencyReceiveDate: "2026-08-18 05:00:00",
               TransferToResponsiblAgencyDate: "",
               PublicVisibilityIndicator: "0",
               CustomerName: "",
@@ -2034,7 +2034,7 @@ describe("app action execution", () => {
         NumericSubType: "1",
         TextSubType:
           "https://uploads.example.test/image.jpg?X-Amz-Signature=secret",
-        EffectiveDate: "2026-08-18 12:00:00",
+        EffectiveDate: "2026-08-18 05:00:00",
         ToAgencyDate: "",
         Notes: "",
       });
@@ -2539,7 +2539,7 @@ describe("311 ticket closure", () => {
         SourceOperator: "Good Neighbor App",
         NumericSubType: closedReasonCode,
         TextSubType: "",
-        EffectiveDate: "2026-08-18 12:00:00",
+        EffectiveDate: "2026-08-18 05:00:00",
         ToAgencyDate: "",
         Notes: "",
       });

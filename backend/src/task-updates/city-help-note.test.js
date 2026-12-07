@@ -133,7 +133,7 @@ describe("311 City help note", () => {
       SourceOperator: "Good Neighbor App",
       NumericSubType: "2",
       TextSubType: "",
-      EffectiveDate: "2026-10-09 12:00:00",
+      EffectiveDate: "2026-10-09 05:00:00",
       ToAgencyDate: "",
       Notes: `The provider site "St. John's" reports that the issue is resolved or City help is no longer needed.`,
     });

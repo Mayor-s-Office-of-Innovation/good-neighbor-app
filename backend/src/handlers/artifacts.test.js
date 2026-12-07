@@ -535,6 +535,27 @@ describe("registerArtifact", () => {
     text: "north gate clear",
   };
 
+  it.each(["", null, "2026-02-30T12:00:00Z", "2026-12-03 16:55:10"])(
+    "rejects invalid capturedAt %j without writing or enqueuing",
+    async (capturedAt) => {
+      const result = await callRegister(
+        artifactEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: {
+            artifactId: "art_1",
+            text: "A synthetic description",
+            capturedAt,
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(400);
+      expect(JSON.parse(result.body).error).toBe("invalid_captured_at");
+      expect(ddbSend).not.toHaveBeenCalled();
+      expect(sqsSend).not.toHaveBeenCalled();
+    },
+  );
+
   it("removes the display copy of a HEIC photo deleted while it registered", async () => {
     const displayS3Key = `${validBody.s3Key}.display.jpg`;
     headObject.mockResolvedValue({
