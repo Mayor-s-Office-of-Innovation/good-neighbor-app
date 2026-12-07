@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
 import { getObjectBytes } from "../../s3.js";
+import { imageSourceFor } from "../../lib/media-display.js";
 import { create311MediaLink } from "../../integrations/sf311-media.js";
 import { downscaleImage } from "../../media/downscale.js";
 import { getAnalyzerApiKey } from "../api-key.js";
@@ -504,13 +505,15 @@ async function loadClassifierEvidence({ tableName, siteId, task, config }) {
       String(item.contentType).startsWith("image/"),
   );
   if (imageArtifact) {
+    // A HEIC photo's JPEG display copy stands in, saving a second decode.
+    const source = imageSourceFor(imageArtifact);
     const object = await getObjectBytes({
       bucket: config.uploadBucket,
-      key: String(imageArtifact.s3Key),
+      key: source.key,
     });
     const downscaled = await downscaleImage(
       object.bytes,
-      String(object.contentType || imageArtifact.contentType),
+      String(object.contentType || source.contentType),
     );
     const contentType = downscaled.contentType;
     if (!["image/jpeg", "image/png", "image/webp"].includes(contentType)) {

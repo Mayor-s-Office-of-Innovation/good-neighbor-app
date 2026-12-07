@@ -54,7 +54,7 @@ are esbuild ESM outputs of `backend/scripts/build-lambdas.mjs`:
 
 | Function | Trigger | Memory | Timeout | Role |
 |---|---|---|---|---|
-| `-api` | API Gateway, sync | 512 MB | 29 s | Every route handler behind one dispatch; uses unreserved account concurrency |
+| `-api` | API Gateway, sync | 2048 MB | 29 s | Every route handler behind one dispatch; uses unreserved account concurrency |
 | `-authorizer` | API Gateway REQUEST authorizer | 256 MB | 5 s | Verifies the HS256 device token, pins `siteId`; verdicts cached 60 s by the gateway; reserved concurrency 200 |
 | `-worker` | SQS and DynamoDB outbox | 1024 MB | 300 s | Background translations, complaints, submissions and outbox jobs; also drains previously queued perimeter analyses |
 | `-311-worker` | Dedicated 311 SQS | 1024 MB | 300 s | Filing, attachments and closures; own role, reserved concurrency 5, batch size 1, event-source maximum concurrency 5 |

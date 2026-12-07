@@ -52,7 +52,13 @@ export async function ensureDuplicateHistory(table, site, from) {
             availableAt: analysis.analyzedAt,
             ...(artifact.capturedAt ? { capturedAt: artifact.capturedAt } : {}),
             ...(artifact.s3Key
-              ? { s3Key: artifact.s3Key, contentType: artifact.contentType }
+              ? {
+                  s3Key: artifact.s3Key,
+                  contentType: artifact.contentType,
+                  ...(artifact.displayS3Key
+                    ? { displayS3Key: artifact.displayS3Key }
+                    : {}),
+                }
               : {}),
             conditions: (analysis.concerns ?? [])
               .filter((/** @type {any} */ c) => c.rating > 0 && c.conditionId)

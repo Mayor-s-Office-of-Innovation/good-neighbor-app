@@ -8,6 +8,7 @@ vi.mock("../config.js", () => ({
 vi.mock("../s3.js", () => ({
   presignGet: vi.fn(async () => "https://example.test/photo"),
 }));
+import { presignGet } from "../s3.js";
 import {
   getSystemStatus,
   getStatusEntries,
@@ -185,6 +186,31 @@ describe("supervisor system status", () => {
     );
     expect(result.urlExpiresAt).toBe("2026-10-24T18:05:00.000Z");
   });
+  it.each([
+    ["full size", undefined, { thumbS3Key: "thumb" }, "photo.heic.display.jpg"],
+    ["a missing thumbnail", "true", {}, "photo.heic.display.jpg"],
+    ["a thumbnail", "true", { thumbS3Key: "thumb" }, "thumb"],
+  ])(
+    "signs a HEIC photo's display copy for %s",
+    async (_name, thumbnail, extra, key) => {
+      vi.mocked(presignGet).mockClear();
+      send.mockResolvedValue({
+        Item: {
+          s3Key: "photo.heic",
+          displayS3Key: "photo.heic.display.jpg",
+          ...extra,
+        },
+      });
+      await invoke(
+        getStatusMedia,
+        event(undefined, {
+          pathParameters: { siteId: "one", checkId: "c", artifactId: "a" },
+          queryStringParameters: thumbnail ? { thumbnail } : {},
+        }),
+      );
+      expect(vi.mocked(presignGet).mock.calls[0][0].key).toBe(key);
+    },
+  );
   it("rejects pagination cursors crossing sites", async () => {
     send.mockResolvedValue({ Item: { siteId: "one" } });
     const cursor = Buffer.from(
