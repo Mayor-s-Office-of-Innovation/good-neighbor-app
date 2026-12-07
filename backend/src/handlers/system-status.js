@@ -9,6 +9,7 @@ import { supervisorOnly } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { pacificToday, pacificDayStartIso } from "../lib/pacific-dates.js";
 import { health } from "../domain/system-status.js";
+import { displayKeyFor } from "../lib/media-display.js";
 import { presignGet } from "../s3.js";
 import { jsonResponse } from "../http.js";
 
@@ -194,7 +195,9 @@ async function media(siteId, checkId, artifactId, full = false) {
     sk: `CHECK#${checkId}#ART#${artifactId}`,
   });
   if (!artifact) return { unavailable: true };
-  const key = full ? artifact.s3Key : artifact.thumbS3Key || artifact.s3Key;
+  // A HEIC photo is shown as its JPEG display copy; browsers cannot show the original.
+  const shown = displayKeyFor(artifact);
+  const key = full ? shown : artifact.thumbS3Key || shown;
   return {
     text: artifact.text || "",
     ...(key
