@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { downscaleImage, DownscaleError, sniffImageType } from "./downscale.js";
@@ -375,9 +376,54 @@ describe("AVIF is not HEIC", () => {
       .map(([line]) => JSON.parse(String(line)))
       .find((e) => e.marker === "ImageRejected");
     expect(entry).toMatchObject({
-      stage: "signature",
+      stage: "decode",
       signature: "image/heic",
     });
     vi.restoreAllMocks();
+  });
+});
+
+describe("HEIC originals", () => {
+  it.each(["image/heic", "image/heif"])(
+    "decodes %s without changing the original",
+    async (type) => {
+      const bytes = await readFile(
+        new URL("./fixtures/synthetic.heic", import.meta.url),
+      );
+      const original = Buffer.from(bytes);
+      const result = await downscaleImage(bytes, type);
+      expect(result.contentType).toBe("image/jpeg");
+      expect(await sharp(result.bytes).metadata()).toMatchObject({
+        format: "jpeg",
+        width: 48,
+        height: 32,
+        channels: 3,
+      });
+      expect((await sharp(result.bytes).metadata()).exif).toBeUndefined();
+      expect(bytes).toEqual(original);
+      expect(sniffImageType(bytes)).toBe("image/heic");
+    },
+  );
+  it("still rejects a HEIC falsely declared as JPEG", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bytes = await readFile(
+      new URL("./fixtures/synthetic.heic", import.meta.url),
+    );
+    await expect(downscaleImage(bytes, "image/jpeg")).rejects.toMatchObject({
+      code: "image_type_mismatch",
+    });
+  });
+  it("rejects oversized and truncated HEIC before creating a model input", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bytes = await readFile(
+      new URL("./fixtures/synthetic.heic", import.meta.url),
+    );
+    for (const invalid of [
+      Buffer.concat([bytes, Buffer.alloc(10 * 1024 * 1024)]),
+      bytes.subarray(0, 32),
+    ])
+      await expect(downscaleImage(invalid, "image/heic")).rejects.toMatchObject(
+        { code: "undecodable_input" },
+      );
   });
 });

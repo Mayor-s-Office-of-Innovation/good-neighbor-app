@@ -24,6 +24,7 @@ import {
   observationId,
   projectionKey,
 } from "../analysis/duplicates/jobs.js";
+import { imageSourceFor } from "../lib/media-display.js";
 import { reusableImage } from "../analysis/duplicates/prepared-cache.js";
 import { latencyTracker } from "../analysis/duplicates/latency.js";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -92,9 +93,11 @@ async function loadImage(item) {
   const metadata = await headObject({ bucket, key: item.s3Key });
   const policy = preparedRetention(metadata.lastModified);
   if (policy.expired) throw new Error("Comparison media retention expired");
+  // A HEIC photo's JPEG display copy stands in, saving a second decode.
+  const source = imageSourceFor(item);
   const prepared = await reusableImage({
-    identity: `${bucket}:${item.s3Key}`,
-    contentType: item.contentType,
+    identity: `${bucket}:${source.key}`,
+    contentType: source.contentType,
     read: async (key) => {
       if (!policy.cacheable) return undefined;
       try {
@@ -138,7 +141,7 @@ async function loadImage(item) {
         }),
       );
     },
-    load: async () => (await getObjectBytes({ bucket, key: item.s3Key })).bytes,
+    load: async () => (await getObjectBytes({ bucket, key: source.key })).bytes,
   });
   return /** @type {Record<string, import("@aws-sdk/util-dynamodb").NativeAttributeValue> & import("../analysis/duplicates/image-matcher.js").ImageObservation} */ ({
     ...item,
@@ -356,7 +359,13 @@ export const handler = async (event, context) => {
         availableAt: analysis.analyzedAt,
         ...(artifact.capturedAt ? { capturedAt: artifact.capturedAt } : {}),
         ...(artifact.s3Key
-          ? { contentType: artifact.contentType, s3Key: artifact.s3Key }
+          ? {
+              contentType: artifact.contentType,
+              s3Key: artifact.s3Key,
+              ...(artifact.displayS3Key
+                ? { displayS3Key: artifact.displayS3Key }
+                : {}),
+            }
           : {}),
         conditions: (analysis.concerns ?? [])
           .filter(

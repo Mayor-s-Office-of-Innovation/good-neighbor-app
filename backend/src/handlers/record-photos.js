@@ -1,3 +1,4 @@
+import { displayKeyFor } from "../lib/media-display.js";
 // Photos and notes behind one Check or Issue, for Insights' record panels.
 // Read from the live table, since Insights' snapshot keeps no photos or free
 // text. Access follows the same capability as the other Insights routes.
@@ -80,11 +81,8 @@ async function photo(item, source, siteId, checkId) {
       );
     return null;
   }
-  // iPhone HEIC uploads get a JPEG copy, since most browsers can't show HEIC.
-  const shown =
-    source === "update" && item.displayS3Key === `${original}.display.jpg`
-      ? item.displayS3Key
-      : original;
+  // HEIC uploads get a compatible viewer copy alongside the original.
+  const shown = displayKeyFor(item);
   const bucket = getConfig().uploadBucket;
   const [url, thumbnailUrl] = await Promise.all(
     [shown, inFolder(item.thumbS3Key) ?? shown].map((key) =>

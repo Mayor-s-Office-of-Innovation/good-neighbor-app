@@ -1,3 +1,4 @@
+import { displayKeyFor } from "./media-display.js";
 // CloudFront signed cookies for check media (notes/media-signed-cookies-plan.md,
 // infra/modules/app/media.tf). Card photos are plain `/checks/<site>/...` paths
 // on the app origin, the object key itself; the edge admits them only with these cookies, which
@@ -75,13 +76,7 @@ export function mediaPathsFor(
     !key.includes("..")
       ? `/${key}`
       : undefined;
-  const original =
-    artifact.entityType === "task_update_media" &&
-    typeof artifact.displayS3Key === "string" &&
-    artifact.displayS3Key === `${artifact.s3Key}.display.jpg`
-      ? artifact.displayS3Key
-      : artifact.s3Key;
-  const mediaPath = pathFor(original);
+  const mediaPath = pathFor(displayKeyFor(artifact));
   if (!mediaPath) return {};
   const thumbnailPath = pathFor(artifact.thumbS3Key);
   return thumbnailPath ? { mediaPath, thumbnailPath } : { mediaPath };

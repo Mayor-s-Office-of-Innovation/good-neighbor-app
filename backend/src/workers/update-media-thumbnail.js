@@ -2,6 +2,7 @@ import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { getObjectBytes } from "../s3.js";
+import { imageSourceFor } from "../lib/media-display.js";
 import { downscaleImage, DownscaleError } from "../media/downscale.js";
 import { recordThumbnail, storeThumbnail } from "../media/thumbnail.js";
 
@@ -35,13 +36,15 @@ export const handler = async (event) => {
     )
       continue;
     try {
+      // A HEIC photo's JPEG display copy stands in, saving a second decode.
+      const source = imageSourceFor(media);
       const object = await getObjectBytes({
         bucket: uploadBucket,
-        key: media.s3Key,
+        key: source.key,
       });
       const normalized = await downscaleImage(
         object.bytes,
-        object.contentType ?? media.contentType,
+        object.contentType ?? source.contentType,
       );
       const thumbS3Key = await storeThumbnail({
         bucket: uploadBucket,

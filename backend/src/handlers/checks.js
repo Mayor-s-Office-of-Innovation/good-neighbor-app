@@ -32,7 +32,7 @@ import {
 // analysisGeneration are needed to select current rows, including legacy data.
 const CARD_EVIDENCE_PROJECTION = {
   ProjectionExpression:
-    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key",
+    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key, displayS3Key",
   ExpressionAttributeNames: { "#text": "text" },
 };
 

@@ -1,10 +1,7 @@
 import { openFiledTicketNumbers } from "../domain/open-filed-tickets.js";
 import { isSilent311Ticket } from "../domain/silent-311.js";
 import { filedTicket, isSimulated311Ticket } from "../domain/deliberate-311.js";
-import {
-  storeTaskPhotoDisplay,
-  InvalidTaskPhoto,
-} from "../media/task-photo.js";
+import { storeDisplayImage, InvalidPhoto } from "../media/display.js";
 import {
   canAddResolutionProof,
   withResolutionProof,
@@ -500,14 +497,14 @@ export const registerTaskUpdateMedia = async (event) => {
   }
   let displayS3Key;
   try {
-    displayS3Key = await storeTaskPhotoDisplay({
+    displayS3Key = await storeDisplayImage({
       bucket: uploadBucket,
       key: s3Key,
       contentType,
       contentLength,
     });
   } catch (error) {
-    if (error instanceof InvalidTaskPhoto)
+    if (error instanceof InvalidPhoto)
       return jsonResponse(422, { error: "invalid_photo" });
     throw error;
   }
