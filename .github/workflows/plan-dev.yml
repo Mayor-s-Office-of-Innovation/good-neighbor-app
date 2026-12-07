@@ -112,6 +112,8 @@ jobs:
 
       # No lock: it would fail a deploy that starts meanwhile, and the role can't write it.
       - name: Plan
+        env:
+          TF_VAR_provisioning_vercel_oidc: ${{ vars.PROVISIONING_VERCEL_OIDC || 'null' }}
         run: bash "$GITHUB_WORKSPACE/infra/scripts/run-filtered.sh" "$RUNNER_TEMP/plan.log" terraform plan -input=false -lock=false -out=tfplan -json
 
       # This repo is public, so the summary names changed attributes but never their values.

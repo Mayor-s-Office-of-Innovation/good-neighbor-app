@@ -129,8 +129,32 @@ async function sendSmtpEmail(email, canRetryAuthentication = true) {
         },
       );
     }
+    if (isSmtpMessageRejection(error)) {
+      throw Object.assign(error, { emailNotSubmitted: true });
+    }
     throw error;
   }
+}
+
+/** Identify an explicit negative SMTP reply to an envelope or message command.
+ * @param {unknown} error
+ * @returns {error is Error}
+ */
+function isSmtpMessageRejection(error) {
+  if (!(error instanceof Error)) return false;
+  const { code, command, responseCode } =
+    /** @type {Error & {code?: string, command?: string, responseCode?: number}} */ (
+      error
+    );
+  return (
+    typeof responseCode === "number" &&
+    Number.isInteger(responseCode) &&
+    responseCode >= 400 &&
+    responseCode <= 599 &&
+    ((code === "EENVELOPE" &&
+      (command === "MAIL FROM" || command === "RCPT TO")) ||
+      (command === "DATA" && (code === "EENVELOPE" || code === "EMESSAGE")))
+  );
 }
 
 /** @returns {"ses" | "smtp"} */
