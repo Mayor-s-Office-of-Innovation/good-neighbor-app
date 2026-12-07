@@ -55,8 +55,8 @@ const GRADE_SCORE = {
 };
 
 // Bump when toRow, ENTITY_COLUMNS or key shapes change, so raw exports re-convert.
-// Version 5 re-converts historical task updates to recover action metadata.
-export const FORMAT_VERSION = 5;
+// Version 6 backfills care and complaint reporting records.
+export const FORMAT_VERSION = 6;
 
 // Entities recognized by key shape; see classifyItem(). Anything unrecognized
 // (receipts, counters, pointers, PROVIDER_SEARCH, setup-code items) is
@@ -76,16 +76,37 @@ export function toRow(entity, item, exportedAt) {
     gradeScore: gradeScore(item.grade),
     exportedAt,
     raw: JSON.stringify(
-      entity === "task_updates"
-        ? updateOnly(item)
-        : entity === "programs"
-          ? programOnly(item)
-          : entity === "compliance_terms"
-            ? termsOnly(item)
-            : item,
+      entity === "care_work" || entity === "complaints"
+        ? { pk: item.pk, sk: item.sk }
+        : entity === "task_updates"
+          ? updateOnly(item)
+          : entity === "programs"
+            ? programOnly(item)
+            : entity === "compliance_terms"
+              ? termsOnly(item)
+              : item,
     ),
   };
   switch (entity) {
+    case "care_work":
+    case "complaints": {
+      const care = entity === "care_work";
+      // A complaint header may have been created while reserving draft uploads.
+      const submittedAt = care
+        ? str(item.createdAt)
+        : str(item.gsi1sk)?.split("#")[0];
+      Object.assign(row, {
+        activityId:
+          str(care ? item.workId : item.complaintId) ??
+          str(item.sk)?.split("#")[1],
+        submittedAt,
+        activityType: care ? str(item.kind) : null,
+        status: str(item.status),
+        expiresAt: num(item.expiresAt),
+        date: dateFromTimestamp(submittedAt ?? null),
+      });
+      break;
+    }
     case "checks": {
       Object.assign(row, {
         checkId: str(item.checkId),
@@ -373,8 +394,21 @@ function siteIdFromPk(pk) {
 }
 
 // Column order per entity — Parquet needs a stable schema per file set.
+const activityColumns = [
+  "siteId",
+  "activityId",
+  "submittedAt",
+  "activityType",
+  "status",
+  "expiresAt",
+  "exportedAt",
+  "raw",
+];
+
 /** @type {Record<string, string[]>} */
 export const ENTITY_COLUMNS = {
+  care_work: activityColumns,
+  complaints: activityColumns,
   checks: [
     "siteId",
     "checkId",
@@ -497,6 +531,7 @@ export function columnSchema(columns) {
     "issueCount",
     "maxSeverity",
     "severity",
+    "expiresAt",
   ]);
   return Object.fromEntries(
     columns.map((c) => [
@@ -510,7 +545,7 @@ export function columnSchema(columns) {
  * Parse one export data file (gzipped NDJSON) into classified rows.
  * Handles both export shapes: full (`{"Item": …}`) and incremental
  * NEW_IMAGE_ONLY (`{"Keys":…, "NewImage":…}` — items without NewImage are
- * deletes and are skipped; ADR 0013 §Consequences).
+ * deletes; care and complaint deletes are retained as metadata-only markers).
  * @param {NodeJS.ReadableStream} body
  * @param {string} exportedAt
  * @returns {Promise<Map<string, Record<string, unknown>[]>>} entity → rows
@@ -531,10 +566,16 @@ export async function parseExportFile(body, exportedAt) {
       continue; // torn/trailing line — skip rather than fail the whole export
     }
     const image = record.Item ?? record.NewImage;
-    if (!image) continue; // delete record (no NewImage) — skip
-    const item = /** @type {Record<string, unknown>} */ (unmarshall(image));
+    if (!image && !record.Keys) continue;
+    const item = /** @type {Record<string, unknown>} */ (
+      unmarshall(image ?? record.Keys)
+    );
     const entity = classifyItem(/** @type {any} */ (item));
     if (!entity) continue;
+    if (!image) {
+      if (entity !== "care_work" && entity !== "complaints") continue;
+      item.status = "deleted";
+    }
     const rows = byEntity.get(entity) ?? [];
     rows.push(toRow(entity, item, exportedAt));
     byEntity.set(entity, rows);

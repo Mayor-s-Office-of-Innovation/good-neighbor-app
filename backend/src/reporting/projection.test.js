@@ -627,6 +627,7 @@ describe("buildProjection over a lake written like an export", () => {
       "checks.parquet",
       "checks_owed.parquet",
       "issues.parquet",
+      "logged_activity.parquet",
       "manifest.json",
       "site_contacts.parquet",
       "site_days.parquet",
@@ -741,6 +742,7 @@ describe("buildProjection over a lake written like an export", () => {
       snapshotId: "snap1",
     });
     expect(written).toEqual([
+      "logged_activity.parquet",
       "site_days.parquet",
       "issues.parquet",
       "site_contacts.parquet",

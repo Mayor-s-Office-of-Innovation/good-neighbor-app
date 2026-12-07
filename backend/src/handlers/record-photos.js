@@ -1,17 +1,23 @@
 // Photos and notes behind one Check or Issue, for Insights' record panels.
 // Read from the live table, since Insights' snapshot keeps no photos or free
-// text; supervisors only, as for the admin's other photo route.
+// text. Access follows the same capability as the other Insights routes.
 
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
-import { getConfig, getDynamoTableName } from "../config.js";
-import { supervisorOnly } from "../lib/admin-auth.js";
+import {
+  getComplaintBucket,
+  getConfig,
+  getDynamoTableName,
+} from "../config.js";
+import { adminPrincipal } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { presignGet } from "../s3.js";
 import { jsonResponse } from "../http.js";
 import {
   checkArtifactPrefix,
   checkHeaderKey,
+  complaintKey,
+  complaintArtifactPrefix,
   conditionKey,
   sitePk,
   taskKey,
@@ -254,9 +260,16 @@ async function issueTasks(siteId, requested) {
  */
 const byTime = (a, b) => String(a ?? "").localeCompare(String(b ?? ""));
 
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {() => Promise<import("aws-lambda").APIGatewayProxyResult>} read */
+async function withInsightsAccess(event, read) {
+  if (!adminPrincipal(event).capabilities.viewInsights)
+    return jsonResponse(403, { error: "forbidden" });
+  return read();
+}
+
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const getRecordPhotos = (event) =>
-  supervisorOnly(event, async () => {
+  withInsightsAccess(event, async () => {
     const siteId = event.pathParameters?.siteId ?? "";
     const checkId = event.queryStringParameters?.checkId ?? "";
     const issueId = event.queryStringParameters?.issueId ?? "";
@@ -343,5 +356,66 @@ export const getRecordPhotos = (event) =>
       notes: [...sources.flatMap((s) => s.notes), ...notes].sort((a, b) =>
         byTime(a.at, b.at),
       ),
+    });
+  });
+
+// Complaint content stays in the live store and uses the same access gate as other evidence.
+/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+export const getAdminComplaint = (event) =>
+  withInsightsAccess(event, async () => {
+    const { siteId = "", complaintId = "" } = event.pathParameters ?? {};
+    if (
+      !/^[a-z0-9_-]{1,200}$/i.test(siteId) ||
+      !/^[a-z0-9_-]{1,200}$/i.test(complaintId)
+    )
+      return jsonResponse(400, { error: "invalid_complaint" });
+    const item = await get(complaintKey(siteId, complaintId));
+    if (
+      !item ||
+      !["ready", "analyzing", "analysis_failed"].includes(item.status) ||
+      !item.gsi1sk ||
+      !(item.expiresAt > Date.now() / 1000)
+    )
+      return jsonResponse(404, { error: "complaint_not_found" });
+    const fields = [
+      "description",
+      "label",
+      "detail",
+      "what",
+      "where",
+      "when",
+      "notes",
+    ];
+    const folder = `complaints/${siteId}/${complaintId}/`;
+    const artifacts = await under(
+      sitePk(siteId),
+      complaintArtifactPrefix(complaintId),
+    );
+    const files = await Promise.all(
+      artifacts
+        .filter(
+          (file) =>
+            typeof file.s3Key === "string" &&
+            file.s3Key.startsWith(folder) &&
+            file.status !== "deleting",
+        )
+        .map(async (file) => ({
+          name: String(file.name ?? file.artifactId),
+          url: await presignGet({
+            bucket: getComplaintBucket(),
+            key: file.s3Key,
+            expiresIn: URL_SECONDS,
+          }),
+        })),
+    );
+    return jsonResponse(200, {
+      fields: Object.fromEntries(
+        fields.flatMap((field) =>
+          typeof item[field] === "string" && item[field].trim()
+            ? [[field, item[field]]]
+            : [],
+        ),
+      ),
+      files,
     });
   });

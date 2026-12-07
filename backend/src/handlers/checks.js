@@ -262,13 +262,12 @@ export const completeCheck = async (event) => {
       return jsonResponse(400, { error: "invalid_completed_at" });
   }
   if (header.status !== "completed") {
-    // Old clients/headers used upload time as startedAt, which can be after an
-    // offline finish, so order only applies to a client-event start. A finish
-    // before it means the two times came from different clocks (a server
-    // fallback, or a device clock corrected mid-check). The device resends the
-    // same times on retry, so record a zero-length check rather than reject.
-    if (header.startedAtSource === "client" && completedAt < header.startedAt)
-      completedAt = header.startedAt;
+    // A finish before the start means the two times came from different
+    // clocks: a device clock corrected mid-check, or an upload-time start from
+    // an old client or header paired with an offline finish. The device resends
+    // the same times on retry, so record a zero-length check rather than
+    // reject. Reports and capture guidance then credit the same day.
+    if (completedAt < header.startedAt) completedAt = header.startedAt;
   }
 
   const artifactPrefix = checkArtifactPrefix(checkId);

@@ -171,7 +171,7 @@ export function contactWord(contact) {
  * "?" help, opened by click so touch screens can read it too.
  * @param {string} id unique on the page; also names the anchor
  * @param {string} topic what it explains, for its button's name
- * @param {string | { title: string, body: string }[]} text already translated
+ * @param {string | { title: string, body: string | string[], note?: string }[]} text already translated
  * @param {boolean} [compact] use the dashboard info icon
  */
 export function helpTip(id, topic, text, compact = false) {
@@ -180,12 +180,16 @@ export function helpTip(id, topic, text, compact = false) {
       ? escapeHtml(text)
       : text
           .map(
-            ({ title, body }) =>
-              `<span class="insights__tip-section"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(body)}</span></span>`,
+            ({ title, body, note }) =>
+              `<div class="insights__tip-section"><strong>${escapeHtml(title)}</strong>${
+                Array.isArray(body)
+                  ? `<ul>${body.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
+                  : `<span>${escapeHtml(body)}</span>`
+              }${note ? `<p>${escapeHtml(note)}</p>` : ""}</div>`,
           )
           .join("");
   // Anchor positioning keeps the bubble by its "?"; elsewhere it centres.
-  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><span id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}</span>`;
+  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><div id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}</div>`;
 }
 
 /** Says how old the data is and why counts may be short, so no one reads a gap as zero. @param {ReplyMeta | null} meta @param {boolean} [showQuality] */
@@ -253,14 +257,15 @@ const atEarliest = (interval) => {
  * Overview's period control and the Site page's range both mark a running period.
  * @param {Interval | null} interval
  * @param {string | null} dataTime the reply's data time; the browser clock would claim data no snapshot holds
+ * @param {boolean} [asAlert] render as a callout in the expanded Period alerts
  */
-export function incompletePill(interval, dataTime) {
+export function incompletePill(interval, dataTime, asAlert = false) {
   return interval?.incomplete && dataTime
-    ? `<span class="insights__pill" data-period-incomplete>${escapeHtml(
+    ? `<${asAlert ? 'p class="insights__quality" role="note"' : 'span class="insights__pill"'} data-period-incomplete>${escapeHtml(
         t("admin.insights.period.incomplete", {
           time: formatInstant(dataTime),
         }),
-      )}</span>`
+      )}</${asAlert ? "p" : "span"}>`
     : "";
 }
 
@@ -409,7 +414,7 @@ export function periodInterval(host) {
 
 export function periodAlertRow() {
   return `<div class="insights__crow" data-period-alert-row>
-      <div class="insights__period-heading">
+      <div class="insights__control-heading">
         <span class="insights__clabel" id="insights-label-period" data-control-label="period">${escapeHtml(t("admin.insights.label.period"))}</span>
         <button type="button" class="btn-plain insights__period-warning" id="insights-period-warning" aria-label="${escapeHtml(t("admin.insights.period.alerts"))}" aria-expanded="false" aria-controls="insights-period-alerts" hidden><wa-icon name="triangle-exclamation" aria-hidden="true"></wa-icon></button>
       </div>
@@ -439,7 +444,7 @@ export function drawPeriodControl(host, region) {
     const warning = alertRow.querySelector("#insights-period-warning");
     const alerts = alertRow.querySelector("#insights-period-alerts");
     alerts.innerHTML =
-      incompletePill(interval, meta?.interval?.observedTo ?? null) +
+      incompletePill(interval, meta?.interval?.observedTo ?? null, true) +
       dataQualityView(meta);
     warning.toggleAttribute("hidden", !alerts.innerHTML);
     if (!alerts.innerHTML) {

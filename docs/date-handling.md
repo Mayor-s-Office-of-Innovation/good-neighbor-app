@@ -86,10 +86,10 @@ the user taps Done as `completedAt`. Retries retain those event times. Headers
 store server acceptance as `receivedAt` and scorecard processing as `synthesizedAt`.
 Older clients that omit event times keep the server-time fallback. `startedAtSource`
 records whether a new header's start came from the client or server. A finish earlier
-than a client-event start means the two times came from different clocks; the
-finish is stored as the start time, a zero-length check, so the retry succeeds.
-Legacy and older-client headers can have upload-time starts after an offline
-finish, so that ordering does not apply to them. A replay of an already
+than the start means the two times came from different clocks; the finish is
+stored as the start time, a zero-length check, so the retry succeeds. This
+includes legacy and older-client headers, whose upload-time start can be after
+an offline finish: reports and capture guidance then credit the same day. A replay of an already
 completed check succeeds whatever finish time it carries.
 Historical header start times are not reconstructed.
 

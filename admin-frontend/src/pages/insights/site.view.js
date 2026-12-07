@@ -258,7 +258,11 @@ class InsightsSite extends HTMLElement {
     /** @type {Record<string, any>} */
     let reply;
     try {
-      reply = await adminApi.reportingSite(this.siteId, params, signal);
+      reply = await adminApi.reportingSite(
+        this.siteId,
+        { ...params, includeActivity: "1" },
+        signal,
+      );
     } catch (err) {
       if (superseded(err, current)) return;
       // The server's last update can be a day behind the browser's clock.

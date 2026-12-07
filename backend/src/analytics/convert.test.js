@@ -353,6 +353,32 @@ async function parseText(ndjson, exportedAt = "2026-09-16T18:00:00.000Z") {
 }
 
 describe("parseExportFile", () => {
+  it("retains deletion markers and strips private fields from activity records", async () => {
+    const key = { pk: { S: "SITE#s1" }, sk: { S: "COMPLAINT#c1" } };
+    const parsed = await parseText(
+      [
+        JSON.stringify({
+          NewImage: {
+            ...key,
+            gsi1sk: { S: "2026-09-16T00:00:00.000Z#c1" },
+            status: { S: "ready" },
+            description: { S: "Synthetic private narrative" },
+            createdBy: { S: "synthetic-user" },
+          },
+        }),
+        JSON.stringify({ Keys: key }),
+      ].join("\n"),
+    );
+    expect(parsed.get("complaints")).toMatchObject([
+      {
+        submittedAt: "2026-09-16T00:00:00.000Z",
+        status: "ready",
+        raw: JSON.stringify({ pk: "SITE#s1", sk: "COMPLAINT#c1" }),
+      },
+      { status: "deleted", activityId: "c1" },
+    ]);
+  });
+
   it.each(["Item", "NewImage"])(
     "excludes operational children from a mixed %s export",
     async (imageField) => {

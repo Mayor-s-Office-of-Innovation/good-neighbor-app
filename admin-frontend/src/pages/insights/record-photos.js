@@ -50,21 +50,15 @@ export function recordPhotosView({ photos, notes, level }) {
   return `${head}${strip}${list}`;
 }
 
-/** @param {Element} from */
-const isManager = (from) =>
-  /** @type {any} */ (from.closest("admin-insights-page"))?.session?.role ===
-  "compliance-manager";
-
 /**
  * Starts the photos read, so it runs beside the record's own read. Null when
- * there's nothing to read: photos are for supervisors only.
- * @param {Element} from any element on the page, for the signed-in role
+ * the record has no Site ID.
  * @param {{ kind: "issue" | "check", id: string, siteId: string }} record
  * @param {AbortSignal} signal
  * @returns {PhotosRead | null}
  */
-export function readRecordPhotos(from, record, signal) {
-  if (!record.siteId || isManager(from)) return null;
+export function readRecordPhotos(record, signal) {
+  if (!record.siteId) return null;
   const read = () => {
     const reply = adminApi.recordPhotos(
       record.siteId,
@@ -117,9 +111,6 @@ export async function showRecordPhotos(region, photos, { level, signal }) {
   } catch (err) {
     if (signal.aborted || /** @type {any} */ (err)?.name === "AbortError")
       return;
-    // Only the supervisors-only refusal hides the region; a blocked request can be retried.
-    if (/** @type {any} */ (err)?.message === "supervisor_required")
-      return region.remove();
     region.innerHTML = failedView(
       failureText(err, t("admin.insights.record.photosFailed")),
       "insights-photos-retry",

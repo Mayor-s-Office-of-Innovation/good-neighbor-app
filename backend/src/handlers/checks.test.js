@@ -500,17 +500,12 @@ describe("completeCheck", () => {
   });
 
   it.each([undefined, "server"])(
-    "allows an offline finish before an upload-time start (%s)",
+    "records a zero-length check when an offline finish precedes an upload-time start (%s)",
     async (startedAtSource) => {
+      const startedAt = "2026-10-14T18:00:00.000Z";
       send
         .mockResolvedValueOnce({
-          Items: [
-            {
-              ...headerItem(),
-              startedAt: "2026-10-14T18:00:00.000Z",
-              startedAtSource,
-            },
-          ],
+          Items: [{ ...headerItem(), startedAt, startedAtSource }],
         })
         .mockResolvedValueOnce({});
       const res = await invokeComplete(
@@ -521,6 +516,14 @@ describe("completeCheck", () => {
         }),
       );
       expect(res.statusCode).toBe(200);
+      const writes = send.mock.calls[1][0].input.TransactItems;
+      expect(writes[0].Update.ExpressionAttributeValues[":completedAt"]).toBe(
+        startedAt,
+      );
+      expect(writes[1].Put.Item).toMatchObject({
+        startedAt,
+        completedAt: startedAt,
+      });
     },
   );
 
