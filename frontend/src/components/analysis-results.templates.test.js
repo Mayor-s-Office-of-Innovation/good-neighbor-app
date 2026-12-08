@@ -211,6 +211,70 @@ describe("analysis result summaries", () => {
     );
   });
 
+  it("gathers question cards into the waiting tray when the home list asks for it", () => {
+    const items = [
+      {
+        id: "question-item",
+        uploadedAt: "2026-09-22T08:00:00Z",
+        analysis: {
+          status: "analyzed",
+          tasks: [],
+          conditions: [
+            {
+              conditionId: "needs-answer",
+              description: "Question from the older photo.",
+              needsAnswer: {
+                key: "onsite",
+                prompt: "Is this yours?",
+                options: [{ label: "Yes", value: true }],
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "newer-photo",
+        uploadedAt: "2026-09-22T11:00:00Z",
+        analysis: {
+          status: "analyzed",
+          tasks: [
+            {
+              taskId: "live-task",
+              userFriendlyLabel: "Newer live issue",
+              guidance: "Review it.",
+              kind: "action",
+            },
+          ],
+          conditions: [],
+        },
+      },
+    ];
+    const markup = analysisResultsTray(items, "check-1", {
+      questionsTray: true,
+      waitingExtra:
+        '<article data-testid="task-question">Task question</article>',
+      waitingExtraCount: 1,
+    });
+    const waitingAt = markup.indexOf("analysis-tray--waiting");
+    expect(waitingAt).toBeGreaterThan(-1);
+    expect(markup).toContain(
+      escapeHtml(t("today.waiting.title", { count: 2 })),
+    );
+    // Both question cards sit in the waiting tray, before the check tray.
+    expect(markup.indexOf("Question from the older photo.")).toBeGreaterThan(
+      waitingAt,
+    );
+    expect(markup.indexOf("Question from the older photo.")).toBeLessThan(
+      markup.indexOf("analysis-tray--new"),
+    );
+    expect(markup.indexOf("Task question")).toBeLessThan(
+      markup.indexOf("analysis-tray--new"),
+    );
+    expect(markup.indexOf("Newer live issue")).toBeGreaterThan(
+      markup.indexOf("analysis-tray--new"),
+    );
+  });
+
   it("uses the user-friendly condition label as the card title", () => {
     const cards = analysisCards(
       {

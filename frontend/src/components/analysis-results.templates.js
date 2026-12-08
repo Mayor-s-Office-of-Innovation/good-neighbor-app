@@ -272,8 +272,29 @@ export function analysisActionPriority(task) {
 }
 
 /**
+ * Open questions, gathered out of the check trays so answering one never
+ * reshuffles a tray in place. The tray disappears when nothing waits.
+ * @param {{ cards: string, count: number }} vm
+ */
+export function waitingTray({ cards, count }) {
+  return html`
+    <section
+      class="analysis-tray analysis-tray--waiting"
+      aria-label="${escapeAttr(t("today.waiting.aria"))}"
+    >
+      <div class="analysis-tray__cards">
+        <h2 class="analysis-tray__waiting-title">
+          ${escapeHtml(t("today.waiting.title", { count }))}
+        </h2>
+        ${cards}
+      </div>
+    </section>
+  `;
+}
+
+/**
  * The capture review pins open questions first; the home list shows them in
- * their own "Waiting on you" tray instead, so it turns pinning off. A card
+ * their own "Needs clarification" tray instead, so it turns pinning off. A card
  * answered this session holds the top of its tray, so it stays under the
  * finger that just answered it instead of re-sorting away.
  * @param {AnalysisCardEntry[]} cards
@@ -326,6 +347,9 @@ export function analysisResultsTray(
     checkTime = "",
     extraCards = [],
     flowType = "perimeter",
+    questionsTray = false,
+    waitingExtra = "",
+    waitingExtraCount = 0,
   } = {},
 ) {
   const summary = problemSummary(items);
@@ -333,30 +357,48 @@ export function analysisResultsTray(
     items.length > 0 &&
     items.every((item) => item.analysis?.status === "analyzed");
   let clearCardRendered = false;
-  const cards = sortAnalysisCards([
-    ...items.flatMap((item) =>
-      analysisCardEntries(item, sessionCheckId, {
-        flowType,
-        siteName,
-        siteAddress,
-      }).filter((card) => {
-        if (!card.isClear) return true;
-        if (
-          !allEvidenceAnalyzed ||
-          summary.visible > 0 ||
-          summary.hidden > 0 ||
-          extraCards.length > 0 ||
-          clearCardRendered
-        ) {
-          return false;
-        }
-        clearCardRendered = true;
-        return true;
-      }),
-    ),
-    ...extraCards,
-  ]);
+  const sorted = sortAnalysisCards(
+    [
+      ...items.flatMap((item) =>
+        analysisCardEntries(item, sessionCheckId, {
+          flowType,
+          siteName,
+          siteAddress,
+        }).filter((card) => {
+          if (!card.isClear) return true;
+          if (
+            !allEvidenceAnalyzed ||
+            summary.visible > 0 ||
+            summary.hidden > 0 ||
+            extraCards.length > 0 ||
+            clearCardRendered
+          ) {
+            return false;
+          }
+          clearCardRendered = true;
+          return true;
+        }),
+      ),
+      ...extraCards,
+    ],
+    { pinQuestions: !questionsTray },
+  );
+  // The home list shows open questions in their own tray above the check
+  // tray, so answering one never reshuffles the tray it sits in.
+  const waiting = questionsTray
+    ? sorted.filter((card) => card.needsAnswer)
+    : [];
+  const cards = questionsTray
+    ? sorted.filter((card) => !card.needsAnswer)
+    : sorted;
+  const waitingCount = waiting.length + waitingExtraCount;
   return html`
+    ${questionsTray && waitingCount
+      ? waitingTray({
+          cards: waiting.map((card) => card.markup).join("") + waitingExtra,
+          count: waitingCount,
+        })
+      : ""}
     <section
       class="analysis-tray analysis-tray--${escapeAttr(tone)} ${checkTime
         ? "analysis-tray--recent"

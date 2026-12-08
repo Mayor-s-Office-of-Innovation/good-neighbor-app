@@ -14,6 +14,7 @@ import {
   clearCheckCard,
   historicalCheckTitle,
   recentCheckTitle,
+  waitingTray,
 } from "./analysis-results.templates.js";
 import { analysisDialogs } from "./analysis-results.templates.js";
 
@@ -647,6 +648,9 @@ export function homeResults({
   const awaitingRemaining =
     homeFilter !== "todo" && remainingStatus !== "loaded";
   const trayOptions = {
+    questionsTray: true,
+    waitingExtra: waitingCards,
+    waitingExtraCount: waitingCount,
     id: "home-analysis-results",
     flowType: pendingFlowType,
     title: "",
@@ -711,7 +715,7 @@ export function homeResults({
             >
           </div>`
         : ""}
-      ${waitingCount
+      ${waitingCount && !recentItems.length
         ? waitingTray({ cards: waitingCards, count: waitingCount })
         : ""}
       ${recentItems.length
@@ -758,27 +762,6 @@ export function homeResults({
               : emptyResults({ homeFilter })
           : ""}
     </div>
-  `;
-}
-
-/**
- * Open questions, gathered out of the check trays so answering one never
- * reshuffles a tray in place. The tray disappears when nothing waits.
- * @param {{ cards: string, count: number }} vm
- */
-export function waitingTray({ cards, count }) {
-  return html`
-    <section
-      class="analysis-tray analysis-tray--waiting"
-      aria-label="${escapeAttr(t("today.waiting.aria"))}"
-    >
-      <div class="analysis-tray__cards">
-        <h2 class="analysis-tray__waiting-title">
-          ${escapeHtml(t("today.waiting.title", { count }))}
-        </h2>
-        ${cards}
-      </div>
-    </section>
   `;
 }
 
