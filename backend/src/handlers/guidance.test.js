@@ -20,7 +20,7 @@ vi.mock("../db.js", () => ({
   ddb: {
     send: (/** @type {any} */ command) =>
       command instanceof GetCommand &&
-      command.input.ProjectionExpression === "policyBinding"
+      command.input.ProjectionExpression === "pk, policyBinding"
         ? readPolicy(command)
         : send(command),
   },
@@ -318,6 +318,39 @@ describe("guidance handlers", () => {
         },
       ],
     });
+  });
+
+  it("uses one binding read for repeated evaluations of the same check", async () => {
+    readPolicy.mockClear();
+    readPolicy.mockResolvedValueOnce({
+      Item: {
+        policyBinding: {
+          rubricId: "good-neighbor-app",
+          rubricVersion: "2.0.0",
+          policyVersion: "actions-escalations-v10",
+        },
+      },
+    });
+    send.mockResolvedValue({});
+    for (const assessmentId of ["pinned-first", "pinned-second"]) {
+      const result = await invoke(
+        evaluateAssessment,
+        event({
+          body: {
+            assessmentId,
+            checkId: "repeated-pinned-check",
+            rubricVersion: "ignored-client-version",
+            conditions: [],
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(201);
+      expect(parse(result).assessment).toMatchObject({
+        rubricVersion: "2.0.0",
+        policyVersion: "actions-escalations-v10",
+      });
+    }
+    expect(readPolicy).toHaveBeenCalledTimes(1);
   });
 
   it("does not enqueue translation when the evaluate has no check", async () => {

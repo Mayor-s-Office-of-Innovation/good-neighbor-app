@@ -15,6 +15,7 @@ import {
 } from "./policy-editor-model.js";
 import {
   POLICY_LOCALES,
+  translationFields,
   applyPolicySuggestions,
   loadPolicyCatalogs,
   prefillPolicyTranslations,
@@ -250,6 +251,22 @@ class PolicyEditor extends HTMLElement {
     this.updateDraftControls();
     this.updateInlineSuggestions();
   }
+  refreshFieldTranslations(field, source) {
+    const live = this.live.document;
+    const liveSource = translationFields(live).find(
+      ([key]) => key === field,
+    )?.[1];
+    if (liveSource !== source || liveSource === undefined) {
+      invalidatePolicyTranslations(this.document, field);
+      return;
+    }
+    for (const [locale, translations] of Object.entries(live.translations)) {
+      if (translations[field])
+        (this.document.translations[locale] ??= {})[field] ??=
+          translations[field];
+    }
+  }
+
   scheduleAutosave() {
     clearTimeout(this.saveTimer);
     if (
@@ -582,27 +599,22 @@ class PolicyEditor extends HTMLElement {
           const buttonText = t(`admin.policy.defaultButton.${value}`);
           if (buttonText !== rule.button) {
             rule.button = buttonText;
-            invalidatePolicyTranslations(
-              this.document,
-              `rule.${rule.id}.button`,
-            );
+            this.refreshFieldTranslations(`rule.${rule.id}.button`, buttonText);
           }
         }
       }
-      setPolicyField(this.document, path, value);
       const [collection, index, field] = path.split("/");
       const record = this.document[collection]?.[index];
-      if (record) {
+      const previous = record?.[field];
+      setPolicyField(this.document, path, value);
+      if (record && previous !== value) {
         const scope =
           collection === "categories"
             ? "category"
             : collection === "rules"
               ? "rule"
               : "question";
-        invalidatePolicyTranslations(
-          this.document,
-          `${scope}.${record.id}.${field}`,
-        );
+        this.refreshFieldTranslations(`${scope}.${record.id}.${field}`, value);
       }
       if (collection === "questions" && field === "prompt") {
         this.querySelector('[data-path$="/questionId"]')
@@ -649,7 +661,7 @@ class PolicyEditor extends HTMLElement {
       const [agency, phone, agencyCode] = JSON.parse(target.value);
       const rule = this.document.rules.find((r) => r.id === this.ruleId);
       if (agency !== rule.agency)
-        invalidatePolicyTranslations(this.document, `rule.${rule.id}.agency`);
+        this.refreshFieldTranslations(`rule.${rule.id}.agency`, agency);
       Object.assign(rule, { agency, agencyCode, ...(phone ? { phone } : {}) });
       this.changed();
       this.render();

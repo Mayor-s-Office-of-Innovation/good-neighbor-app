@@ -55,6 +55,7 @@ export const listPendingGuidance = async (event) => {
     }),
   );
   const guidance = [];
+  const versions = new Map();
   for (const row of page.Items ?? []) {
     // GSI projection can lag an answer or edit. Re-read authoritative records.
     const current = await getAssessmentGuidance({
@@ -112,7 +113,7 @@ export const listPendingGuidance = async (event) => {
     if (conditions.length)
       guidance.push({
         assessment: current.assessment,
-        conditions: await withPolicyText(dynamoTable, conditions),
+        conditions: await withPolicyText(dynamoTable, conditions, versions),
       });
   }
   return jsonResponse(200, {

@@ -280,20 +280,25 @@ export const savePolicyDraft = (event) =>
       return jsonResponse(409, { error: "policy_revision_conflict" });
     if (prior.document.baseVersion !== body.document.baseVersion)
       return jsonResponse(409, { error: "policy_base_changed" });
-    // IDs are stable within a draft lineage; a rename retains the old analyzer name.
+    // Anchor aliases to the immutable base, since autosave persists partial names.
     const document = structuredClone(body.document);
-    const baseline =
-      /** @type {import("../analysis/guidance/policy-document.js").PolicyDocument} */ (
-        prior.document
-      );
+    const baseline = await draftForRelease(
+      getDynamoTableName(),
+      document.baseVersion.startsWith("policy-")
+        ? document.baseVersion.slice("policy-".length)
+        : null,
+    );
+    const baseCategories = new Map(baseline.categories.map((c) => [c.id, c]));
     for (const category of document.categories) {
-      const previous = baseline.categories.find((c) => c.id === category.id);
-      if (
-        previous?.name.trim() &&
-        previous.name !== category.name &&
-        !category.aliases.includes(previous.name)
-      )
-        category.aliases.push(previous.name);
+      const oldName = baseCategories.get(category.id)?.name.trim();
+      if (!oldName) continue;
+      if (oldName === category.name.trim()) {
+        category.aliases = category.aliases.filter(
+          (alias) => alias.trim() !== oldName,
+        );
+      } else if (!category.aliases.some((alias) => alias.trim() === oldName)) {
+        category.aliases.push(oldName);
+      }
     }
     if (!isPolicyDocument(document))
       return jsonResponse(400, { error: "invalid_policy_document" });
@@ -308,6 +313,16 @@ export const savePolicyDraft = (event) =>
             values[field] === prior.document.translations[locale]?.[field]
           )
             delete values[field];
+    }
+    // If a source returns to the published text, its reviewed translation
+    // remains valid even after an intermediate autosave discarded it.
+    const baseTexts = policyTexts(baseline);
+    const nextTexts = policyTexts(document);
+    for (const [locale, values] of Object.entries(baseline.translations)) {
+      for (const [field, value] of Object.entries(values)) {
+        if (baseTexts[field] && baseTexts[field] === nextTexts[field])
+          (document.translations[locale] ??= {})[field] ??= value;
+      }
     }
     const reviewed =
       prior &&

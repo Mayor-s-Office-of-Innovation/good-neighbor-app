@@ -17,6 +17,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
+import { readCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { ddb } from "../db.js";
 import {
@@ -690,6 +691,7 @@ export const registerArtifact = async (event) => {
   // Media bytes NEVER travel through the queue. Initial/queued registration
   // and explicit exhausted restarts enqueue coordinates; worker leases suppress
   // duplicate sends of the same generation.
+  const policyBinding = await readCheckPolicy(dynamoTable, siteId, checkId);
   await sqs.send(
     new SendMessageCommand({
       QueueUrl: analysisQueueUrl || queueUrl,
@@ -698,6 +700,7 @@ export const registerArtifact = async (event) => {
         checkId,
         artifactId,
         capturedAt: queuedItem.capturedAt,
+        policyBinding: policyBinding ?? null,
         ...(queuedItem.analysisGeneration
           ? { analysisGeneration: queuedItem.analysisGeneration }
           : {}),

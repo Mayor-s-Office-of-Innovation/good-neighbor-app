@@ -40,7 +40,7 @@ vi.mock("../db.js", () => ({
   ddb: {
     send: (/** @type {any} */ command) =>
       command instanceof GetCommand &&
-      command.input.ProjectionExpression === "policyBinding"
+      command.input.ProjectionExpression === "pk, policyBinding"
         ? readPolicy(command)
         : ddbSend(command),
   },
@@ -133,30 +133,24 @@ describe("analyze-artifact worker", () => {
   it.each([true, false])(
     "requires the pinned rubric (match: %s)",
     async (matches) => {
-      const rubric = { id: "good-neighbor-app", version: "3.0.0" };
-      readPolicy.mockResolvedValueOnce({
-        Item: {
-          policyBinding: { rubricId: rubric.id, rubricVersion: rubric.version },
-        },
-      });
+      const rubric = {
+        id: "good-neighbor-app",
+        version: "release-39406552-07c4-432c-91ce-e43815936287",
+      };
+      const policyBinding = {
+        rubricId: rubric.id,
+        rubricVersion: rubric.version,
+        policyVersion: "policy-39406552-07c4-432c-91ce-e43815936287",
+      };
       analyze.mockResolvedValue({
         ...singleLowConcernResponse,
         rubric: matches ? rubric : singleLowConcernResponse.rubric,
       });
       ddbSend.mockResolvedValue({});
 
-      await invoke({ ...baseMsg, s3Key: undefined });
+      await invoke({ ...baseMsg, s3Key: undefined, policyBinding });
 
-      expect(readPolicy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          input: {
-            TableName: "gnp-test-app",
-            Key: { pk: "SITE#site-1", sk: "CHECK#chk_01" },
-            ConsistentRead: true,
-            ProjectionExpression: "policyBinding",
-          },
-        }),
-      );
+      expect(readPolicy).not.toHaveBeenCalled();
       expect(analyze).toHaveBeenCalledWith(
         expect.objectContaining({
           rubric: { rubricId: rubric.id, rubricVersion: rubric.version },

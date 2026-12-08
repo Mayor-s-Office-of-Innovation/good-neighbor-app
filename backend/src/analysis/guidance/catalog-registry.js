@@ -51,50 +51,73 @@ export function activeCatalog() {
  * @param {string | null | undefined} version
  */
 export async function loadPolicyCatalog(tableName, version) {
-  if (version?.startsWith("policy-")) {
-    const published = await readPublishedPolicyRelease(tableName, version);
-    if (published) {
-      const { catalog, document } = published.release;
-      const categories = new Map(
-        document.categories.map((category) => [
-          category.name.trim(),
-          category.id,
+  if (!version?.startsWith("policy-")) return catalogForPolicyVersion(version);
+  const key = JSON.stringify([tableName, version]);
+  const cached = publishedCatalogs.get(key);
+  if (cached) return (await cached) ?? catalogForPolicyVersion(version);
+  if (publishedCatalogs.size >= 16) {
+    const oldest = publishedCatalogs.keys().next().value;
+    if (oldest !== undefined) publishedCatalogs.delete(oldest);
+  }
+  const pending = compilePublishedCatalog(tableName, version);
+  publishedCatalogs.set(key, pending);
+  try {
+    const catalog = await pending;
+    if (!catalog && publishedCatalogs.get(key) === pending)
+      publishedCatalogs.delete(key);
+    return catalog ?? catalogForPolicyVersion(version);
+  } catch (error) {
+    if (publishedCatalogs.get(key) === pending) publishedCatalogs.delete(key);
+    throw error;
+  }
+}
+
+/** @type {Map<string, ReturnType<typeof compilePublishedCatalog>>} */
+const publishedCatalogs = new Map();
+
+/** @param {string} tableName @param {string} version */
+async function compilePublishedCatalog(tableName, version) {
+  const published = await readPublishedPolicyRelease(tableName, version);
+  if (published) {
+    const { catalog, document } = published.release;
+    const categories = new Map(
+      document.categories.map((category) => [
+        category.name.trim(),
+        category.id,
+      ]),
+    );
+    /** @param {Record<string, string>} fields */
+    const localize = (fields) =>
+      Object.fromEntries(
+        Object.entries(document.translations).map(([locale, entries]) => [
+          locale,
+          Object.fromEntries(
+            Object.entries(fields)
+              .filter(([, key]) => entries[key])
+              .map(([field, key]) => [field, entries[key]]),
+          ),
         ]),
       );
-      /** @param {Record<string, string>} fields */
-      const localize = (fields) =>
-        Object.fromEntries(
-          Object.entries(document.translations).map(([locale, entries]) => [
-            locale,
-            Object.fromEntries(
-              Object.entries(fields)
-                .filter(([, key]) => entries[key])
-                .map(([field, key]) => [field, entries[key]]),
-            ),
-          ]),
-        );
-      return {
-        ...catalog,
-        rules: catalog.rules.map((rule) => ({
-          ...rule,
+    return {
+      ...catalog,
+      rules: catalog.rules.map((rule) => ({
+        ...rule,
+        policyTranslations: localize({
+          category: `category.${categories.get(rule.category.trim())}.name`,
+          label: `rule.${rule.ruleId}.label`,
+          button: `rule.${rule.ruleId}.button`,
+          guidance: `rule.${rule.ruleId}.guidance`,
+          agency: `rule.${rule.ruleId}.agency`,
+        }),
+        requiredQuestions: rule.requiredQuestions.map((question) => ({
+          ...question,
           policyTranslations: localize({
-            category: `category.${categories.get(rule.category.trim())}.name`,
-            label: `rule.${rule.ruleId}.label`,
-            button: `rule.${rule.ruleId}.button`,
-            guidance: `rule.${rule.ruleId}.guidance`,
-            agency: `rule.${rule.ruleId}.agency`,
+            prompt: `question.${question.key}.prompt`,
           }),
-          requiredQuestions: rule.requiredQuestions.map((question) => ({
-            ...question,
-            policyTranslations: localize({
-              prompt: `question.${question.key}.prompt`,
-            }),
-          })),
         })),
-      };
-    }
+      })),
+    };
   }
-  return catalogForPolicyVersion(version);
 }
 
 /**
@@ -174,18 +197,21 @@ export function policyTextForRecord(original, catalog) {
  * @template {Record<string, any>} T
  * @param {string} tableName
  * @param {T[]} rows
+ * @param {Map<string, ReturnType<typeof loadPolicyCatalog>>} [versions]
  * @returns {Promise<T[]>}
  */
-export async function withPolicyText(tableName, rows) {
-  const versions = new Map();
+export async function withPolicyText(tableName, rows, versions = new Map()) {
   return Promise.all(
     rows.map(async (row) => {
       const version = row.policyVersion;
       if (typeof version !== "string" || !version.startsWith("policy-"))
         return row;
-      if (!versions.has(version))
-        versions.set(version, loadPolicyCatalog(tableName, version));
-      return policyTextForRecord(row, await versions.get(version));
+      let pending = versions.get(version);
+      if (!pending) {
+        pending = loadPolicyCatalog(tableName, version);
+        versions.set(version, pending);
+      }
+      return policyTextForRecord(row, await pending);
     }),
   );
 }

@@ -82,6 +82,7 @@ function metricIds(msg) {
 
 /**
  * @typedef {object} AnalyzeMessage
+ * @property {import("../analysis/guidance/check-policy.js").CheckPolicy | null} [policyBinding]
  * @property {string} siteId
  * @property {string} checkId
  * @property {string} artifactId
@@ -418,7 +419,10 @@ async function analyzeArtifact(
     return;
   }
 
-  const policy = await readCheckPolicy(dynamoTable, msg.siteId, msg.checkId);
+  const policy =
+    msg.policyBinding === undefined
+      ? await readCheckPolicy(dynamoTable, msg.siteId, msg.checkId)
+      : msg.policyBinding;
 
   // Start optional address lookup alongside the analyzer so it does not add
   // another network round trip to the skeleton-card wait. The catch is attached

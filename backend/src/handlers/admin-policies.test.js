@@ -347,6 +347,74 @@ describe("supervisor policy authoring", () => {
     expect(send.mock.calls[1][0]).toBeInstanceOf(PutCommand);
   });
 
+  it("keeps only the base alias across intermediate autosaves and restores published translations on undo", async () => {
+    const base = initialPolicyDocument();
+    const releaseId = "7ccfe611-f196-4dfc-83ff-33c462306b68";
+    const version = "policy-" + releaseId;
+    const category = base.categories[0];
+    const alias = category.name;
+    const originalAliases = [...category.aliases];
+    const field = "category." + category.id + ".name";
+    const translation = "Synthetic reviewed translation";
+    base.translations = { es: { [field]: translation } };
+    const digest = "a".repeat(64);
+    const analyzerBase = { id: "good-neighbor-app", version: "3.0.0" };
+    const rows = new Map([
+      ["DRAFT", { document: { ...base, baseVersion: version }, revision: 1 }],
+      [
+        "RELEASE#" + releaseId,
+        {
+          releaseId,
+          digest,
+          analyzerBase,
+          document: base,
+          catalog: { policyVersion: version },
+        },
+      ],
+      [
+        "PUBLICATION#" + releaseId,
+        {
+          releaseId,
+          policyVersion: version,
+          sourceDigest: digest,
+          analyzerBase,
+          artifactDigest: digest,
+          rubric: { id: analyzerBase.id, version: "release-" + releaseId },
+        },
+      ],
+    ]);
+    send.mockImplementation(async (command) => {
+      if (command instanceof GetCommand)
+        return { Item: rows.get(command.input.Key?.sk) };
+      expect(command).toBeInstanceOf(PutCommand);
+      rows.set(command.input.Item.sk, command.input.Item);
+      return {};
+    });
+
+    /** @type {[string, string[], string | undefined][]} */
+    const edits = [
+      ["Half typed", [...originalAliases, alias], undefined],
+      ["Completed name", [...originalAliases, alias], undefined],
+      [alias, originalAliases, translation],
+    ];
+    for (const [name, aliases, expectedTranslation] of edits) {
+      const draft = rows.get("DRAFT");
+      if (!draft?.document || draft.revision === undefined)
+        throw new Error("Expected a saved draft");
+      const document = structuredClone(draft.document);
+      document.categories[0].name = name;
+      const result = await call(
+        handlers.savePolicyDraft,
+        event({ document, revision: draft.revision }),
+      );
+      expect(result.status).toBe(200);
+      expect(result.body.draft.document.categories[0].aliases).toEqual(aliases);
+      expect(result.body.draft.document.translations.es[field]).toBe(
+        expectedTranslation,
+      );
+    }
+  });
+
   it("rejects saving before the shared draft starts and rejects baseline replacement", async () => {
     const document = initialPolicyDocument();
     send.mockResolvedValueOnce({});

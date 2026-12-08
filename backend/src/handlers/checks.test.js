@@ -10,6 +10,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
 
+const { readCheckPolicy } = await import(
+  "../analysis/guidance/check-policy.js"
+);
+const { getConfig } = await import("../config.js");
+
 const {
   createCheck,
   completeCheck,
@@ -140,6 +145,20 @@ describe("createCheck", () => {
     expect((await start("before")).statusCode).toBe(200);
     active = null;
     expect((await start("restored")).statusCode).toBe(201);
+    // Subsequent registration/evaluation sees the header binding after rollback.
+    const { dynamoTable } = getConfig();
+    expect(await readCheckPolicy(dynamoTable, "site-1", "before")).toEqual(
+      headers.get("before").policyBinding,
+    );
+    expect(await readCheckPolicy(dynamoTable, "site-1", "after")).toEqual(
+      headers.get("after").policyBinding,
+    );
+    expect(
+      send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof GetCommand)
+        .map((command) => command.input.Key?.sk),
+    ).toEqual(["ACTIVE", "ACTIVE", "ACTIVE", "ACTIVE"]);
     expect(headers.get("before").policyBinding.policyVersion).toBe(
       "actions-escalations-v11",
     );

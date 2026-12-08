@@ -22,7 +22,7 @@ vi.mock("../../db.js", () => ({
   ddb: {
     send: (/** @type {any} */ command) =>
       command instanceof GetCommand &&
-      command.input.ProjectionExpression === "policyBinding"
+      command.input.ProjectionExpression === "pk, policyBinding"
         ? readPolicy(command)
         : send(command),
   },
