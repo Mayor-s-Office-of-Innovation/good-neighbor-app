@@ -31,6 +31,7 @@ import {
   AnalyzerError,
   createAnalyzerClient,
 } from "../analysis/analyzer-client.js";
+import { readCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { adaptAssessment } from "../analysis/adapt-scorecard.js";
 import { getAnalyzerApiKey } from "../analysis/api-key.js";
 import { analysisKey, artifactKey, checkHeaderKey } from "../handlers/keys.js";
@@ -81,6 +82,7 @@ function metricIds(msg) {
 
 /**
  * @typedef {object} AnalyzeMessage
+ * @property {import("../analysis/guidance/check-policy.js").CheckPolicy | null} [policyBinding]
  * @property {string} siteId
  * @property {string} checkId
  * @property {string} artifactId
@@ -417,6 +419,11 @@ async function analyzeArtifact(
     return;
   }
 
+  const policy =
+    msg.policyBinding === undefined
+      ? await readCheckPolicy(dynamoTable, msg.siteId, msg.checkId)
+      : msg.policyBinding;
+
   // Start optional address lookup alongside the analyzer so it does not add
   // another network round trip to the skeleton-card wait. The catch is attached
   // immediately, including when the analyzer subsequently fails.
@@ -459,7 +466,24 @@ async function analyzeArtifact(
       requestId: `${msg.checkId}#${msg.artifactId}${msg.analysisGeneration ? `#${msg.analysisGeneration}` : ""}`,
       appId: "good-neighbor-app",
       ...(msg.language ? { language: msg.language } : {}),
+      ...(policy
+        ? {
+            rubric: {
+              rubricId: policy.rubricId,
+              rubricVersion: policy.rubricVersion,
+            },
+          }
+        : {}),
     });
+    if (
+      policy &&
+      (response.rubric.id !== policy.rubricId ||
+        response.rubric.version !== policy.rubricVersion)
+    )
+      throw new AnalyzerError(
+        "Analyzer returned a different rubric than the check requires.",
+        { code: "rubric_version_mismatch" },
+      );
   } catch (err) {
     await thumbnailPromise;
     const permanent = err instanceof AnalyzerError && !err.retryable;

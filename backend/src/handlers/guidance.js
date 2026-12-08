@@ -1,8 +1,9 @@
+import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { randomUUID } from "node:crypto";
 import { eventTimestamp, parseInstant } from "../lib/instants.js";
 import { getConfig } from "../config.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import {
   answerCondition,
@@ -499,7 +500,17 @@ export const submitConditionAnswers = async (event) => {
         conditionId,
         answers: /** @type {Record<string, unknown>} */ (answers),
       });
-      if (recovered) return jsonResponse(200, recovered);
+      if (recovered) {
+        const [conditionItem, taskItem] = await withPolicyText(dynamoTable, [
+          recovered.conditionItem,
+          ...(recovered.taskItem ? [recovered.taskItem] : []),
+        ]);
+        return jsonResponse(200, {
+          ...recovered,
+          conditionItem,
+          taskItem: taskItem ?? null,
+        });
+      }
       return jsonResponse(409, { error: "Condition is not awaiting answers" });
     }
     if (err instanceof Error && err.name === "CatalogUnavailable") {
@@ -556,7 +567,7 @@ export const completeTask = async (event) => {
       ]);
       return jsonResponse(200, {
         task: {
-          ...task,
+          ...(await withPolicyText(dynamoTable, [task]))[0],
           canUploadPhotos: ["in_progress", "completed"].includes(check?.status),
         },
         resultsPending:
@@ -564,7 +575,9 @@ export const completeTask = async (event) => {
           update.actorId === deriveActorId(event),
       });
     }
-    return jsonResponse(200, { task });
+    return jsonResponse(200, {
+      task: (await withPolicyText(dynamoTable, [task]))[0],
+    });
   } catch (err) {
     if (err instanceof Error && err.name === "NotFound") {
       return jsonResponse(404, { error: "Task not found" });

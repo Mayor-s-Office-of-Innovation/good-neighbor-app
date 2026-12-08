@@ -1,3 +1,4 @@
+import { analyzerCategoryId } from "./category-resolver.js";
 import { evaluateCondition } from "./evaluator.js";
 import { timeRangeContains } from "./rule-catalog.js";
 
@@ -141,8 +142,8 @@ export function compilePolicy(d, version = "draft") {
     },
     aliases: d.categories.flatMap((c) =>
       c.aliases.map((alias) => ({
-        analyzerCategory: alias,
-        canonicalCategory: c.name,
+        analyzerCategory: alias.trim(),
+        canonicalCategory: c.name.trim(),
       })),
     ),
     rules: d.rules.map((r) => {
@@ -151,7 +152,7 @@ export function compilePolicy(d, version = "draft") {
       return {
         policyVersion: version,
         ruleId: r.id,
-        category: c?.name ?? r.categoryId,
+        category: c?.name.trim() ?? r.categoryId,
         weighting: /** @type {import("./rule-catalog.js").RuleWeighting} */ (
           c?.weighting
         ),
@@ -254,7 +255,19 @@ export function validatePolicy(d, { translations = false } = {}) {
   ids(d.rules, "rules");
   if (!d.categories.length) add("required", "categories");
   const names = new Map();
+  const analyzerIdCounts = new Map();
+  for (const { id } of d.categories) {
+    const normalized = analyzerCategoryId(id);
+    analyzerIdCounts.set(
+      normalized,
+      (analyzerIdCounts.get(normalized) ?? 0) + 1,
+    );
+  }
   for (const c of d.categories) {
+    if (analyzerIdCounts.get(analyzerCategoryId(c.id)) > 1)
+      add("analyzerCategoryCollision", `categories.${c.id}.id`, {
+        categoryId: c.id,
+      });
     for (const field of ["name", ...textFields])
       if (!String(c[/** @type {keyof PolicyCategory} */ (field)]).trim())
         add("required", `categories.${c.id}.${field}`);
@@ -357,7 +370,7 @@ export function validatePolicy(d, { translations = false } = {}) {
       }
     };
     for (const c of d.categories) {
-      const rules = catalog.rules.filter((r) => r.category === c.name);
+      const rules = catalog.rules.filter((r) => r.category === c.name.trim());
       const keys = [
         ...new Set(rules.flatMap((r) => r.requiredQuestions.map((q) => q.key))),
       ];

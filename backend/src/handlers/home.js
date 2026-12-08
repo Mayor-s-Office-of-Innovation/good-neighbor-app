@@ -1,5 +1,5 @@
 import { getConfig } from "../config.js";
-import { jsonResponse, parseLimit } from "../http.js";
+import { policyJsonResponse as jsonResponse, parseLimit } from "../http.js";
 import { deriveSiteId } from "../lib/principal.js";
 import { logServerError } from "../lib/log-server-error.js";
 import { loadChecks } from "./checks.js";

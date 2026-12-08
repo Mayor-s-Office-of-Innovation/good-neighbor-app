@@ -1,6 +1,10 @@
 import {
   getPolicyDraft,
   savePolicyDraft,
+  resetPolicyDraft,
+  startPolicyDraft,
+  deletePolicyDraft,
+  reviewPolicyTranslations,
   validatePolicyDraft,
   suggestPolicyTranslations,
   previewPolicyScenario,
@@ -8,6 +12,8 @@ import {
   createPolicyRelease,
   listPolicyReleases,
   getPolicyRelease,
+  publishPolicyRelease,
+  rollbackPolicyRelease,
 } from "../src/handlers/admin-policies.js";
 import {
   getSystemControls,
@@ -486,6 +492,14 @@ const routes = [
   route("PUT", "/admin/v1/profile", updateMyProfile),
   route("GET", "/admin/v1/policy/draft", getPolicyDraft),
   route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
+  route("POST", "/admin/v1/policy/draft/reset", resetPolicyDraft),
+  route("POST", "/admin/v1/policy/draft/start", startPolicyDraft),
+  route("DELETE", "/admin/v1/policy/draft", deletePolicyDraft),
+  route(
+    "POST",
+    "/admin/v1/policy/draft/review-translations",
+    reviewPolicyTranslations,
+  ),
   route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
   route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
   route("POST", "/admin/v1/policy/preview", previewPolicyScenario),
@@ -493,6 +507,8 @@ const routes = [
   route("POST", "/admin/v1/policy/releases", createPolicyRelease),
   route("GET", "/admin/v1/policy/releases", listPolicyReleases),
   route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
+  route("POST", "/admin/v1/policy/publish", publishPolicyRelease),
+  route("POST", "/admin/v1/policy/rollback", rollbackPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
   route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),

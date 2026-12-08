@@ -13,8 +13,9 @@ names as aliases. Severity zero continues to mean no actionable concern.
 
 Drafts are shared and revisioned using conditional DynamoDB writes. Incomplete
 policy content can be saved. A release is an immutable snapshot with its author,
-reason, source revision, and SHA-256 document digest. Preparing a release advances
-the draft revision in the same transaction that writes the release.
+reason, source revision, and SHA-256 document digest. Preparing a release links
+the saved, validated draft revision to its immutable release in the same
+transaction. A retry can reuse that link until the draft is saved again.
 
 Release validation uses the production evaluator across severity levels,
 boolean answers, weekdays, and every schedule boundary. Schedules retain the
@@ -26,23 +27,25 @@ may overlap lower-priority rules only if every rule remains reachable.
 
 ## Activation boundary
 
-Prepared releases are **inactive**. This authoring implementation has no activation
-endpoint, active-policy pointer, analyzer mutation, or change to the compiled
-catalog registry. Existing assessments and tasks continue to use their original
-catalogs. The running analyzer rubric pin is unchanged.
+Preparing a release freezes its content. Publishing verifies the immutable
+analyzer artifact against the prepared recognition content and guidance category
+contract. After verification the app stores the pairing and atomically updates
+the active pointer and activation history. Rollback selects a previously live
+pair or the bundled policy. Publishing and rollback require the policy editor
+flag and supervisor authorization.
 
-The companion analyzer currently packages rubric JSON in its Lambda artifacts;
-its rubric API only reads those assets. Dynamic activation therefore requires a
-separate coordinated publication mechanism. Activation must verify the published
-analyzer rubric's category contract and recognition content, integrate release
-translations with the field app, bind immutable analyzer and guidance versions,
-and retain prior versions for existing work and rollback. A supervisor-entered
-version string alone is not proof of compatibility.
+New checks pin the selected analyzer rubric and guidance catalog together at
+creation. Workers request that rubric and reject responses reporting a different
+version. Guidance and reviewed policy translations resolve against the pinned
+release. Existing assessments and tasks retain their versions, including
+when revised after rollback. Checks created before this binding was introduced
+use bundled defaults when no version is already stored.
 
 ## Consequences
 
-Policy creation and validation are usable without changing live behavior. JSON
-packages preserve editor metadata; CSV exports support migration through the
-existing deployment process but are not a complete policy backup. An activation
-control must not be added until its compatibility and translation gates can be
-enforced server-side. See [the operations reference](../runbooks/policy-editor.md).
+The analyzer retains exact published versions, so routine policy changes can
+take effect without deploying either application. The app and analyzer still
+deploy their runtime code independently. JSON packages preserve editor metadata
+and translations. CSV remains a compatibility export. See
+[the operations reference](../runbooks/policy-editor.md) for credential
+provisioning, release review, and recovery.

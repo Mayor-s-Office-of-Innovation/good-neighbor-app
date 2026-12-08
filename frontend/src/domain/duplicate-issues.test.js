@@ -1,3 +1,5 @@
+import { taskActionLabel } from "./task-action-labels.js";
+import { setLocale } from "../i18n/i18n.js";
 import { setDuplicateUiSite } from "../services/feature-flags.js";
 import { beforeEach, expect, it } from "vitest";
 import { projectDuplicateTasks, duplicateCounts } from "./duplicate-issues.js";
@@ -292,3 +294,47 @@ it("uses integration timestamps when both equal-timestamp snapshots contain resu
     expect(result[0].appActionStatus).toBe("submitted");
   }
 });
+
+it.each([true, false])(
+  "uses only the current shared action translations (translated: %s)",
+  async (translated) => {
+    const oldText = {
+      es: { button: "Llame a la agencia", guidance: "Llame ahora." },
+    };
+    const newText = {
+      es: { button: "Enviar solicitud", guidance: "Envíe una solicitud." },
+    };
+    const old = {
+      ...original,
+      updatedAt: "2026-10-15T10:00:00Z",
+      policyTranslations: oldText,
+    };
+    const latest = {
+      ...original,
+      policyVersion: "policy-current",
+      updatedAt: "2026-10-15T11:00:00Z",
+      buttons: ["Send request"],
+      guidance: "Send a request.",
+      ...(translated ? { policyTranslations: newText } : {}),
+    };
+    const duplicate = {
+      ...repeat,
+      ruleId: "LITTER-1",
+      policyTranslations: oldText,
+    };
+    const cards = projectDuplicateTasks([old, duplicate], links(latest), now);
+    await setLocale("es");
+    try {
+      for (const card of cards) {
+        expect(card.policyTranslations).toEqual(
+          translated ? newText : undefined,
+        );
+        expect(taskActionLabel(card)).toBe(
+          translated ? "Enviar solicitud" : "Send request",
+        );
+      }
+    } finally {
+      await setLocale("en");
+    }
+  },
+);

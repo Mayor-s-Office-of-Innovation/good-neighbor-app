@@ -26,7 +26,6 @@ let pendingShotType = null;
 
 const multi = {
   analysis_id: "ana_e2e_multi01",
-  rubric: { id: "good-neighbor-app", version: "1.0.0" },
   created_at: new Date().toISOString(),
   model: { provider: "stub", model_id: "e2e-stub" },
   caller: { app_id: "good-neighbor-app" },
@@ -81,7 +80,6 @@ const multi = {
 
 const excellent = {
   analysis_id: "ana_e2e_clean01",
-  rubric: { id: "good-neighbor-app", version: "1.0.0" },
   created_at: new Date().toISOString(),
   model: { provider: "stub", model_id: "e2e-stub" },
   caller: { app_id: "good-neighbor-app" },
@@ -137,11 +135,28 @@ const server = createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        // Invalid JSON is handled by the request check below.
+      }
+      if (
+        typeof body?.rubric_id !== "string" ||
+        !body.rubric_id ||
+        typeof body?.rubric_version !== "string" ||
+        !body.rubric_version
+      ) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "invalid_rubric" } }));
+        return;
+      }
       console.log(`[analyzer-stub] /v1/analyses -> ${pendingFixture}`);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           ...(pendingFixture === "excellent" ? excellent : multi),
+          rubric: { id: body.rubric_id, version: body.rubric_version },
           ...(pendingShotType
             ? {
                 media_manifest: [

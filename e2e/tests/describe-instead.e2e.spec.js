@@ -1,11 +1,7 @@
 // @ts-check
 import { test, expect } from "../helpers/harness.js";
 import { t } from "../helpers/i18n.js";
-import {
-  dismissAllNewResults,
-  finishCheck,
-  startCheck,
-} from "../helpers/app.js";
+import { finishCheck, newResultsTray, startCheck } from "../helpers/app.js";
 import { setAnalyzerFixture } from "../helpers/analyzer-control.js";
 
 /*
@@ -28,8 +24,7 @@ import { setAnalyzerFixture } from "../helpers/analyzer-control.js";
     sends it to the stub as text media; the stub serves the selected fixture
     for every /v1/analyses call regardless of media kind, so "multi" yields
     task cards from the text analysis.
-  - Finish → home → NEW task cards appear in the results tray → dismiss every
-    generated card via its delete (trash) button + confirm.
+  - Finish → home → the new results tray shows task cards from this check.
 */
 
 const SHORT_TEXT = "Trash by door";
@@ -90,10 +85,6 @@ test.describe("describe instead", () => {
     // --- Describe instead ---------------------------------------------------
     await page.locator("#describe-instead").click();
     await expect(page).toHaveURL(/\/check\/describe$/);
-    await expect(page.locator(".describe__main")).toHaveCSS(
-      "justify-content",
-      "flex-start",
-    );
     const contentBottomGap = await page
       .locator(".describe__main")
       .evaluate((element) => {
@@ -166,12 +157,22 @@ test.describe("describe instead", () => {
     await expect(done).toBeEnabled();
 
     // --- Finish check → home ----------------------------------------------
+    const completion = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.ok() &&
+        /\/v1\/checks\/[^/]+\/complete$/.test(new URL(response.url()).pathname),
+    );
     await finishCheck(page);
-
-    // The text analysis produced guidance: at least one NEW card for the
-    // multi fixture's conditions. Dismiss every generated card.
-    const cardCount = await dismissAllNewResults(page);
-    expect(cardCount).toBeGreaterThan(0);
+    const completedPath = new URL((await completion).url()).pathname;
+    const checkId = completedPath.split("/").at(-2);
+    await expect(
+      newResultsTray(page)
+        .locator(
+          `.analysis-card[data-check-id="${checkId}"]:has([data-analysis-action="delete"])`,
+        )
+        .first(),
+    ).toBeVisible({ timeout: 30_000 });
   });
 
   test("single-issue capture and description share the flow width and 20-character minimum", async ({

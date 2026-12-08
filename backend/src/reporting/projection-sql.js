@@ -197,6 +197,7 @@ SELECT t.taskId AS issueId, t.siteId, t.checkId,
   -- million hours or more is bad data, and would overflow the deadline.
   CASE WHEN t.maxAcceptableResponseHours >= 0
       AND t.maxAcceptableResponseHours < 1e6 THEN t.maxAcceptableResponseHours
+    WHEN starts_with(t.policyVersion, 'policy-') AND t.maxAcceptableResponseHours IS NULL THEN NULL
     WHEN h.hours >= 0 AND h.hours < 1e6 THEN h.hours
     ELSE 72 END AS hours,
   CASE WHEN m.notYet THEN NULL ELSE m.earliestTs END AS firstResponseTs,
@@ -233,7 +234,7 @@ SELECT issueId, deadlines.siteId, checkId, source, createdAt, createdTs, created
   CASE WHEN firstResponseTs IS NULL THEN NULL
     WHEN firstEventTs = firstResponseTs THEN 'timeline'
     ELSE 'task_record' END AS responseBasis,
-  CASE WHEN hours = 0 THEN 'notTimed'
+  CASE WHEN hours IS NULL OR hours = 0 THEN 'notTimed'
     WHEN firstResponseTs IS NOT NULL THEN
       CASE WHEN firstResponseTs <= deadlineTs THEN 'onTime' ELSE 'late' END
     -- A response with no time can't be judged on time or late.

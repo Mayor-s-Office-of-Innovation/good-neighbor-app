@@ -246,6 +246,16 @@ data "aws_iam_policy_document" "api" {
     resources = [aws_secretsmanager_secret.analyzer_api_key.arn]
   }
 
+  dynamic "statement" {
+    for_each = var.enable_policy_editor ? [aws_secretsmanager_secret.analyzer_publisher_api_key.arn] : []
+    content {
+      sid       = "ReadAnalyzerPublisherSecret"
+      effect    = "Allow"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [statement.value]
+    }
+  }
+
   statement {
     sid       = "ReadSf311Secret"
     effect    = "Allow"

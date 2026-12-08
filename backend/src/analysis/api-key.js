@@ -23,9 +23,28 @@ const cache = new Map();
  * @returns {Promise<string>}
  */
 export async function getAnalyzerApiKey(config = getConfig()) {
-  if (config.analyzerApiKey) return config.analyzerApiKey;
+  return resolveKey(
+    config.analyzerApiKey,
+    config.analyzerApiKeySecretArn,
+    "ANALYZER_API_KEY",
+  );
+}
 
-  const secretArn = config.analyzerApiKeySecretArn;
+/** @param {import("../config.js").AppConfig} [config] */
+export function getAnalyzerPublisherApiKey(config = getConfig()) {
+  return resolveKey(
+    config.analyzerPublisherApiKey,
+    config.analyzerPublisherApiKeySecretArn,
+    "ANALYZER_PUBLISHER_API_KEY",
+  );
+}
+
+/** @param {string | undefined} localKey
+ * @param {string | undefined} secretArn
+ * @param {string} setting
+ */
+async function resolveKey(localKey, secretArn, setting) {
+  if (localKey) return localKey;
   if (secretArn) {
     const cached = cache.get(secretArn);
     if (cached) return cached;
@@ -47,7 +66,7 @@ export async function getAnalyzerApiKey(config = getConfig()) {
   }
 
   throw new Error(
-    "No analyzer API key configured: set ANALYZER_API_KEY (local) or ANALYZER_API_KEY_SECRET_ARN (prod)",
+    `No analyzer API key configured: set ${setting} (local) or ${setting}_SECRET_ARN (deployed)`,
   );
 }
 

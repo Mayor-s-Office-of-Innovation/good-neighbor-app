@@ -74,6 +74,23 @@ export function examplePolicy() {
 }
 
 describe("policy editor validation", () => {
+  it("flags both categories when their IDs collide in the analyzer", () => {
+    const document = initialPolicyDocument();
+    for (const [index, id] of ["test-id", "test_id"].entries()) {
+      const category = document.categories[index];
+      for (const rule of document.rules)
+        if (rule.categoryId === category.id) rule.categoryId = id;
+      category.id = id;
+    }
+    expect(validatePolicy(document)).toMatchObject({
+      valid: false,
+      issues: [
+        { code: "analyzerCategoryCollision", categoryId: "test-id" },
+        { code: "analyzerCategoryCollision", categoryId: "test_id" },
+      ],
+    });
+  });
+
   it("produces a working example for a complete policy and treats zero as no concern", () => {
     const d = examplePolicy(),
       report = validatePolicy(d);

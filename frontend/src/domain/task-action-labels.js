@@ -1,4 +1,4 @@
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText, rulebookText } from "../i18n/rulebook.js";
 
 // Display labels from GNP rubrics.csv (actions-escalations-v5).
 const LABELS = {
@@ -41,10 +41,14 @@ const LABELS = {
 };
 
 export function taskActionLabel(task) {
+  const original = task.duplicate?.original;
+  const action = original?.status === "open" ? original : task;
   // v6 reuses some rule IDs for different actions. Its persisted button label
   // must win over the cosmetic v5 overrides used for older tasks.
   if (
-    task.actionOverride ||
+    action.actionOverride ||
+    task.policyTranslations ||
+    action.policyVersion?.startsWith("policy-") ||
     [
       "actions-escalations-v6",
       "actions-escalations-v7",
@@ -52,9 +56,9 @@ export function taskActionLabel(task) {
       "actions-escalations-v9",
       "actions-escalations-v10",
       "actions-escalations-v11",
-    ].includes(task.policyVersion)
+    ].includes(action.policyVersion)
   ) {
-    return rulebookText(task.buttons?.[0] || "");
+    return policyText(task, "button", task.buttons?.[0] || "");
   }
-  return rulebookText(LABELS[task.ruleId] || task.buttons?.[0] || "");
+  return rulebookText(LABELS[action.ruleId] || action.buttons?.[0] || "");
 }

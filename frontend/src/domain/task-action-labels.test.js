@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { setLocale } from "../i18n/i18n.js";
 import { taskActionLabel } from "./task-action-labels.js";
 import { ACTIONS_ESCALATIONS_V5_ROWS } from "../../../backend/src/analysis/guidance/actions-escalations-v5.rows.js";
 import { ACTIONS_ESCALATIONS_V6_ROWS } from "../../../backend/src/analysis/guidance/actions-escalations-v6.rows.js";
@@ -64,4 +65,20 @@ it("uses an edited action label even on an older policy task", () => {
       buttons: ["File 311 ticket"],
     }),
   ).toBe("File 311 ticket");
+});
+
+it("uses release text when a published rule reuses a legacy rule ID", async () => {
+  const task = {
+    policyVersion: "policy-bf37625e-a5e0-45f3-a342-0bedc321f86a",
+    ruleId: "LITTER-1",
+    buttons: ["Request help"],
+    policyTranslations: { es: { button: "Solicitar ayuda" } },
+  };
+  expect(taskActionLabel(task)).toBe("Request help");
+  await setLocale("es");
+  try {
+    expect(taskActionLabel(task)).toBe("Solicitar ayuda");
+  } finally {
+    await setLocale("en");
+  }
 });

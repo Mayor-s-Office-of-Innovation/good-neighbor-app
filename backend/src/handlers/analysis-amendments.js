@@ -1,5 +1,9 @@
 import { categoryOptions, actionOptions } from "./task-details.js";
-import { catalogForPolicyVersion } from "../analysis/guidance/catalog-registry.js";
+import {
+  loadPolicyCatalog,
+  policyTextForRecord,
+  withPolicyText,
+} from "../analysis/guidance/catalog-registry.js";
 import { answerCondition } from "../analysis/guidance/guidance-store.js";
 import { assessmentKey, conditionKey } from "./keys.js";
 import { deleteTaskGroup } from "../analysis/duplicates/deletion.js";
@@ -20,7 +24,7 @@ import {
   AnalyzerError,
   createAnalyzerClient,
 } from "../analysis/analyzer-client.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveSiteId } from "../lib/principal.js";
 import { supersedeOpenTasksForCondition } from "../analysis/guidance/guidance-store.js";
 import { analysisKey } from "./keys.js";
@@ -210,15 +214,22 @@ export async function getAnalysisConditionDetails(event) {
     category: condition.canonicalCategory || condition.category,
     ruleId: condition.selectedRuleId,
   };
+  const { dynamoTable } = getConfig();
+  const catalog = await loadPolicyCatalog(dynamoTable, selection.policyVersion);
   return jsonResponse(200, {
-    clicked: condition,
-    members: [{ ...condition, checkId: assessment.checkId }],
+    clicked: policyTextForRecord(condition, catalog),
+    members: [
+      {
+        ...policyTextForRecord(condition, catalog),
+        checkId: assessment.checkId,
+      },
+    ],
     category: selection.category,
     editable:
       condition.status === "needs_answer" ||
       condition.status === "manual_review",
-    categories: categoryOptions(selection),
-    actions: actionOptions(selection).options,
+    categories: categoryOptions(selection, catalog),
+    actions: actionOptions(selection, catalog).options,
     selectedRuleId: "",
     revision: Number(assessment.assessmentRevision || 0),
   });
@@ -302,11 +313,14 @@ export async function editAnalysisCondition(event) {
       )
         return jsonResponse(200, {
           description: context.condition.description,
-          condition: context.condition,
+          condition: (
+            await withPolicyText(dynamoTable, [context.condition])
+          )[0],
           assessment: context.assessment,
         });
       if (bodyObject.ruleId) {
-        const catalog = catalogForPolicyVersion(
+        const catalog = await loadPolicyCatalog(
+          dynamoTable,
           context.condition.policyVersion || context.assessment.policyVersion,
         );
         const category =
@@ -383,7 +397,9 @@ export async function editAnalysisCondition(event) {
     );
     return jsonResponse(200, {
       description: description.trim(),
-      condition: edit.condition,
+      condition: edit.condition
+        ? (await withPolicyText(dynamoTable, [edit.condition]))[0]
+        : edit.condition,
     });
   } catch (error) {
     if (error instanceof Error && "status" in error)
