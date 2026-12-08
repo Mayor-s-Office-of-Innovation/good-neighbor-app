@@ -122,6 +122,36 @@ describe("analysis result summaries", () => {
     expect(cards[0].markup).toBe("older action");
   });
 
+  it("leaves questions unpinned for the home list, and holds a just-answered card on top of its tray", () => {
+    const cards = [
+      { markup: "older action", createdAt: "2026-09-22T09:00:00Z" },
+      { markup: "newer action", createdAt: "2026-09-22T11:00:00Z" },
+      {
+        markup: "question",
+        createdAt: "2026-09-22T10:00:00Z",
+        needsAnswer: true,
+      },
+    ];
+    expect(
+      sortAnalysisCards(cards, { pinQuestions: false }).map(
+        (card) => card.markup,
+      ),
+    ).toEqual(["newer action", "question", "older action"]);
+    expect(
+      sortAnalysisCards(
+        [
+          ...cards.filter((card) => !card.needsAnswer),
+          {
+            markup: "just answered",
+            createdAt: "2026-09-22T08:00:00Z",
+            justAnswered: true,
+          },
+        ],
+        { pinQuestions: false },
+      ).map((card) => card.markup),
+    ).toEqual(["just answered", "newer action", "older action"]);
+  });
+
   it("orders live result cards and persisted cards together within one check", () => {
     const markup = analysisResultsTray(
       [

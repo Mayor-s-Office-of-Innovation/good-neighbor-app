@@ -272,13 +272,21 @@ export function analysisActionPriority(task) {
 }
 
 /**
+ * The capture review pins open questions first; the home list shows them in
+ * their own "Waiting on you" tray instead, so it turns pinning off. A card
+ * answered this session holds the top of its tray, so it stays under the
+ * finger that just answered it instead of re-sorting away.
  * @param {AnalysisCardEntry[]} cards
+ * @param {{ pinQuestions?: boolean }} [options]
  * @returns {AnalysisCardEntry[]}
  */
-export function sortAnalysisCards(cards) {
+export function sortAnalysisCards(cards, { pinQuestions = true } = {}) {
   return [...cards].sort(
     (a, b) =>
-      Number(Boolean(b.needsAnswer)) - Number(Boolean(a.needsAnswer)) ||
+      (pinQuestions
+        ? Number(Boolean(b.needsAnswer)) - Number(Boolean(a.needsAnswer))
+        : 0) ||
+      Number(Boolean(b.justAnswered)) - Number(Boolean(a.justAnswered)) ||
       (a.actionPriority ?? 4) - (b.actionPriority ?? 4) ||
       String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
   );
@@ -1171,7 +1179,17 @@ function completedEvidenceCard(
                   </button>`
               : ""}
             ${cardDescription(description)}
-            ${question ? clarifyingQuestion(question, conditionId) : ""}
+            ${question
+              ? clarifyingQuestion(question, conditionId)
+              : tickerTask?.answeredReceipt
+                ? html`<p class="analysis-card__answered">
+                    ${escapeHtml(
+                      t("card.answeredReceipt", {
+                        answer: tickerTask.answeredReceipt,
+                      }),
+                    )}
+                  </p>`
+                : ""}
             ${includeEditDelete && (!tickerTask || tickerTask.status === "open")
               ? html`<button
                   class="btn-card analysis-card__edit"

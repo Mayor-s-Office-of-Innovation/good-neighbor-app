@@ -199,6 +199,22 @@ describe("homeResults", () => {
     expect(homeResults(base)).toContain("home-results__complete");
   });
 
+  it("shows the Waiting on you tray above the check trays only while questions wait", () => {
+    const markup = homeResults({
+      ...base,
+      waitingCards: '<article class="analysis-card">q</article>',
+      waitingCount: 2,
+    });
+    expect(markup).toContain("analysis-tray--waiting");
+    expect(markup).toContain(
+      escapeHtml(t("today.waiting.title", { count: 2 })),
+    );
+    expect(markup).toContain(escapeHtml(t("today.waiting.aria")));
+    // The tray alone keeps the empty state away.
+    expect(markup).not.toContain("home-results__complete");
+    expect(homeResults(base)).not.toContain("analysis-tray--waiting");
+  });
+
   it("shows the plain empty message while a session is pending or on other tabs", () => {
     expect(homeResults({ ...base, hasPendingSession: true })).toContain(
       escapeHtml(t("today.empty.todo")),

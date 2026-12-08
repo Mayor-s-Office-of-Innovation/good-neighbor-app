@@ -591,6 +591,8 @@ export function summaryBlock({ outsideRadius, label }) {
  *   newTaskCards: Array<{ markup: string }>,
  *   newTaskCardsMarkup: string,
  *   newTaskCount: number,
+ *   waitingCards?: string,
+ *   waitingCount?: number,
  *   counts?: {newCount:number,duplicateCount:number},
  *   tabCounts?: Record<string, number>,
  *   activeClearCheck: { submittedAt?: string, startedAt?: string, flowType?: string } | null,
@@ -617,6 +619,8 @@ export function homeResults({
   newTaskCards,
   newTaskCardsMarkup,
   newTaskCount,
+  waitingCards = "",
+  waitingCount = 0,
   counts = { newCount: newTaskCount, duplicateCount: 0 },
   tabCounts = {},
   activeClearCheck,
@@ -632,6 +636,7 @@ export function homeResults({
   const hasVisibleCards =
     recentItems.length ||
     newTaskCount ||
+    waitingCount ||
     Boolean(pendingClearCheck) ||
     Boolean(showActiveClearTray && activeClearCheck) ||
     historyGroups.length;
@@ -706,6 +711,9 @@ export function homeResults({
             >
           </div>`
         : ""}
+      ${waitingCount
+        ? waitingTray({ cards: waitingCards, count: waitingCount })
+        : ""}
       ${recentItems.length
         ? analysisResultsTray(recentItems, pendingSessionId, trayOptions)
         : ""}
@@ -750,6 +758,27 @@ export function homeResults({
               : emptyResults({ homeFilter })
           : ""}
     </div>
+  `;
+}
+
+/**
+ * Open questions, gathered out of the check trays so answering one never
+ * reshuffles a tray in place. The tray disappears when nothing waits.
+ * @param {{ cards: string, count: number }} vm
+ */
+export function waitingTray({ cards, count }) {
+  return html`
+    <section
+      class="analysis-tray analysis-tray--waiting"
+      aria-label="${escapeAttr(t("today.waiting.aria"))}"
+    >
+      <div class="analysis-tray__cards">
+        <h2 class="analysis-tray__waiting-title">
+          ${escapeHtml(t("today.waiting.title", { count }))}
+        </h2>
+        ${cards}
+      </div>
+    </section>
   `;
 }
 
