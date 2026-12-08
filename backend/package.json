@@ -87,6 +87,6 @@
     "vitest": "^5.0.4"
   },
   "optionalDependencies": {
-    "@duckdb/node-bindings-linux-x64": "^1.5.5-r.5"
+    "@duckdb/node-bindings-linux-x64": "^2.0.0-r.1"
   }
 }
