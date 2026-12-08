@@ -2595,7 +2595,7 @@
   "today.summary.outsideRadius": "Parece que no está cerca de este sitio.",
   "today.tabs.aria": "Filtrar tareas",
   "today.waiting.aria": "Preguntas que esperan tu respuesta",
-  "today.waiting.title": "Esperando tu respuesta · {count}",
+  "today.waiting.title": "Necesita aclaración · {count}",
   "webview.banner.dismiss.aria": "Descartar",
   "webview.banner.message": "Está dentro del navegador de otra aplicación. Ábrala en su navegador para que funcione la cámara.",
   "webview.banner.open": "Abrir en el navegador",
