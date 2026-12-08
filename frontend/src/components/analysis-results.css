@@ -1405,17 +1405,6 @@ html.wa-dark .analysis-error__illustration {
   background: var(--c-flag-bg);
 }
 
-.analysis-tray--waiting .analysis-tray__waiting-title {
-  margin: 0;
-  width: 100%;
-  color: var(--ticker-warning);
-  font-size: var(--wa-font-size-s, 0.875rem);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1.6;
-  text-align: center;
-}
-
 /* "You answered X" — the session's receipt on a card that just left Waiting. */
 .analysis-card__answered {
   margin: 0.75rem 0 0;

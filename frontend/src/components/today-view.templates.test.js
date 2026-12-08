@@ -206,9 +206,6 @@ describe("homeResults", () => {
       waitingCount: 2,
     });
     expect(markup).toContain("analysis-tray--waiting");
-    expect(markup).toContain(
-      escapeHtml(t("today.waiting.title", { count: 2 })),
-    );
     expect(markup).toContain(escapeHtml(t("today.waiting.aria")));
     // The tray alone keeps the empty state away.
     expect(markup).not.toContain("home-results__complete");

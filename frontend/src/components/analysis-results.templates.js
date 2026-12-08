@@ -276,18 +276,13 @@ export function analysisActionPriority(task) {
  * reshuffles a tray in place. The tray disappears when nothing waits.
  * @param {{ cards: string, count: number }} vm
  */
-export function waitingTray({ cards, count }) {
+export function waitingTray({ cards }) {
   return html`
     <section
       class="analysis-tray analysis-tray--waiting"
       aria-label="${escapeAttr(t("today.waiting.aria"))}"
     >
-      <div class="analysis-tray__cards">
-        <h2 class="analysis-tray__waiting-title">
-          ${escapeHtml(t("today.waiting.title", { count }))}
-        </h2>
-        ${cards}
-      </div>
+      <div class="analysis-tray__cards">${cards}</div>
     </section>
   `;
 }
@@ -396,7 +391,6 @@ export function analysisResultsTray(
     ${questionsTray && waitingCount
       ? waitingTray({
           cards: waiting.map((card) => card.markup).join("") + waitingExtra,
-          count: waitingCount,
         })
       : ""}
     <section
@@ -1220,7 +1214,7 @@ function completedEvidenceCard(
                     ${escapeHtml(t("duplicate.view"))}
                   </button>`
               : ""}
-            ${cardDescription(description)}
+            ${question ? "" : cardDescription(description)}
             ${question
               ? clarifyingQuestion(question, conditionId)
               : tickerTask?.answeredReceipt

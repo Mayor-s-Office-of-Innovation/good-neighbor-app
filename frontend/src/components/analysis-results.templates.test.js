@@ -257,16 +257,14 @@ describe("analysis result summaries", () => {
     });
     const waitingAt = markup.indexOf("analysis-tray--waiting");
     expect(waitingAt).toBeGreaterThan(-1);
-    expect(markup).toContain(
-      escapeHtml(t("today.waiting.title", { count: 2 })),
-    );
-    // Both question cards sit in the waiting tray, before the check tray.
-    expect(markup.indexOf("Question from the older photo.")).toBeGreaterThan(
-      waitingAt,
-    );
-    expect(markup.indexOf("Question from the older photo.")).toBeLessThan(
+    expect(markup).toContain(escapeHtml(t("today.waiting.aria")));
+    // Both question cards sit in the waiting tray, before the check tray,
+    // showing their question but not their description.
+    expect(markup.indexOf("Is this yours?")).toBeGreaterThan(waitingAt);
+    expect(markup.indexOf("Is this yours?")).toBeLessThan(
       markup.indexOf("analysis-tray--new"),
     );
+    expect(markup).not.toContain("<p>Question from the older photo.</p>");
     expect(markup.indexOf("Task question")).toBeLessThan(
       markup.indexOf("analysis-tray--new"),
     );

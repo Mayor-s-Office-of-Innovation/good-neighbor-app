@@ -716,7 +716,7 @@ export function homeResults({
           </div>`
         : ""}
       ${waitingCount && !recentItems.length
-        ? waitingTray({ cards: waitingCards, count: waitingCount })
+        ? waitingTray({ cards: waitingCards })
         : ""}
       ${recentItems.length
         ? analysisResultsTray(recentItems, pendingSessionId, trayOptions)
