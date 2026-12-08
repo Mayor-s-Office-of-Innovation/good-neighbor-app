@@ -1110,7 +1110,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Basura que bloquea la acera</h3>");
+      expect(card).toContain("Basura que bloquea la acera</h3>");
       expect(card).toContain("<p>Descripción en español</p>");
       // The visible description is localized; the canonical English stays on
       // the edit-target attribute the edit dialog seeds from.
@@ -1152,7 +1152,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Basura na naghaharang ng bangketa</h3>");
+      expect(card).toContain("Basura na naghaharang ng bangketa</h3>");
       expect(card).toContain("<p>Paglalarawan sa Filipino</p>");
       expect(card).not.toContain("Basura que bloquea la acera");
     } finally {
@@ -1183,7 +1183,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Trash blocking the sidewalk</h3>");
+      expect(card).toContain("Trash blocking the sidewalk</h3>");
       expect(card).toContain("English description");
       expect(card).not.toContain("Basura na naghaharang ng bangketa");
     } finally {

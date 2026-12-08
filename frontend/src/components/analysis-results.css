@@ -327,6 +327,42 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
+/* The category icon on the heading's first line. Everything in em: the
+   heading sizes off --wa-font-size-xl, and the icon tracks it. The drop and
+   trim put the icon's optical centre in the middle of the cap band. */
+.analysis-card h3 .analysis-card__category {
+  position: relative;
+  display: inline-block;
+  width: 1.28em;
+  height: 1.28em;
+  overflow: hidden;
+  vertical-align: -0.32em;
+  margin: -0.16em 0.4em 0 0;
+}
+
+.analysis-card h3 .analysis-card__category img {
+  /* Absolute positioning already makes these block boxes; a display here
+     would outrank the single-class theme toggles below. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.analysis-card__category--dark {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--light {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--dark {
+  display: block;
+}
+
 .analysis-card--standard h3 {
   color: var(--text);
 }

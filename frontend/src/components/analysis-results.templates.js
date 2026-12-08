@@ -10,6 +10,7 @@ import { capturePhoto } from "./capture-photo.templates.js";
 import { needsResolutionProof } from "../domain/home-tasks.js";
 import { artifactPhoto } from "./artifact-photo.templates.js";
 import { cardDescription } from "./card-description.js";
+import { categoryIconMarkup } from "./category-icon.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import { statusTickerMarkup } from "./status-ticker.js";
 import { duplicateUiEnabled } from "../services/feature-flags.js";
@@ -676,6 +677,7 @@ function conditionEvidenceCard(item, sessionCheckId, condition) {
     conditionId: condition.conditionId || "",
     editableDescription: condition.description || "",
     question: condition.needsAnswer,
+    categorySource: condition,
   });
 }
 
@@ -1079,6 +1081,7 @@ function completedEvidenceCard(
     includeDelete = includeEditDelete,
     isNew = true,
     tickerTask = null,
+    categorySource = null,
     createdAt = item.uploadedAt || item.createdAt || "",
     shortId = "",
     footerTimeLabel = "",
@@ -1097,6 +1100,7 @@ function completedEvidenceCard(
       : actionKind === "escalation"
         ? " analysis-card__primary--escalation"
         : "";
+  const headingIcon = categoryIconMarkup(categorySource || tickerTask || item);
   const analysisId = item.analysis?.sourceAnalysis?.analysisId || "";
   const artifactId = item.analysis?.artifactId || "";
   const checkId =
@@ -1146,7 +1150,7 @@ function completedEvidenceCard(
         <div class="analysis-card__layout">
           <div class="analysis-card__content">
             <p class="analysis-card__place">${escapeHtml(cardPlace(item))}</p>
-            <h3>${escapeHtml(sentenceCaseTitle(title))}</h3>
+            <h3>${headingIcon}${escapeHtml(sentenceCaseTitle(title))}</h3>
             ${duplicateNote
               ? html`<p class="analysis-card__duplicate-note">
                     ${t("duplicate.note", { issue: "\uFFFC" })
