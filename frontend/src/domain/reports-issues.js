@@ -14,7 +14,7 @@
 */
 import { submitted311Ticket } from "./home-tasks.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookText, rulebookKey } from "../i18n/rulebook.js";
+import { policyText, rulebookText, rulebookKey } from "../i18n/rulebook.js";
 import {
   formatDateTime,
   formatMonthDay,
@@ -74,7 +74,7 @@ export function responseFor(task) {
   }
   const detail =
     rulebookText(task.latestUpdateLabel || "") ||
-    rulebookText(Array.isArray(task.buttons) ? task.buttons[0] : "");
+    policyText(task, "button", task.buttons?.[0]);
   return {
     kind: "onSite",
     label: detail || t("reports.issues.response.onSite"),
@@ -89,7 +89,7 @@ export function isIssue(task) {
 /** @param {any} task */
 export function issueTitle(task) {
   return (
-    rulebookText(task.category || "") ||
+    policyText(task, "category", task.category) ||
     task.userFriendlyLabel ||
     t("card.title.fallback")
   );

@@ -197,3 +197,56 @@ it("does not resurrect an app-dismissed question when its analyzer has expired",
   );
   expect(JSON.parse((await invoke(undefined)).body).guidance).toEqual([]);
 });
+
+it("loads one immutable release for multiple assessments and reuses it on the next response", async () => {
+  const releaseId = "e99ef965-4631-4a13-bbb5-15a64467519b";
+  const policyVersion = "policy-" + releaseId;
+  const artifactDigest = "a".repeat(64);
+  const analyzerBase = { id: "good-neighbor-app", version: "3.0.0" };
+  read.mockImplementation(async ({ assessmentId }) => ({
+    assessment: { assessmentId },
+    conditions: [
+      {
+        category: "Litter",
+        policyVersion,
+        status: "needs_answer",
+        needsAnswer: {},
+      },
+    ],
+  }));
+  send.mockImplementation(async (command) => {
+    if (command instanceof QueryCommand)
+      return { Items: [{ assessmentId: "one" }, { assessmentId: "two" }] };
+    if (command.input.Key.sk === "PUBLICATION#" + releaseId)
+      return {
+        Item: {
+          releaseId,
+          policyVersion,
+          sourceDigest: artifactDigest,
+          artifactDigest,
+          analyzerBase,
+          rubric: { id: analyzerBase.id, version: "release-" + releaseId },
+        },
+      };
+    if (command.input.Key.sk === "RELEASE#" + releaseId)
+      return {
+        Item: {
+          releaseId,
+          digest: artifactDigest,
+          analyzerBase,
+          document: { categories: [], translations: {} },
+          catalog: { policyVersion, rules: [] },
+        },
+      };
+    throw new Error("Unexpected DynamoDB read");
+  });
+
+  expect(JSON.parse((await invoke(undefined)).body).guidance).toHaveLength(2);
+  expect(JSON.parse((await invoke(undefined)).body).guidance).toHaveLength(2);
+  expect(
+    send.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command instanceof GetCommand)
+      .map((command) => command.input.Key?.sk),
+  ).toEqual(["PUBLICATION#" + releaseId, "RELEASE#" + releaseId]);
+});

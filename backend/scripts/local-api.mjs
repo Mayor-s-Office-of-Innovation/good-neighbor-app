@@ -1,4 +1,21 @@
 import {
+  getPolicyDraft,
+  savePolicyDraft,
+  resetPolicyDraft,
+  startPolicyDraft,
+  deletePolicyDraft,
+  reviewPolicyTranslations,
+  validatePolicyDraft,
+  suggestPolicyTranslations,
+  previewPolicyScenario,
+  importPolicyDraft,
+  createPolicyRelease,
+  listPolicyReleases,
+  getPolicyRelease,
+  publishPolicyRelease,
+  rollbackPolicyRelease,
+} from "../src/handlers/admin-policies.js";
+import {
   getSystemControls,
   putSystemControls,
 } from "../src/handlers/system-controls.js";
@@ -8,7 +25,15 @@ import {
   createPerson,
   updatePerson,
 } from "../src/handlers/admin-people.js";
-import { seedLocalSiteAdmin } from "./lib/site-admin-seed.mjs";
+import {
+  assertLocalSeedTarget,
+  seedLocalSiteAdmin,
+} from "./lib/site-admin-seed.mjs";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { PutCommand } from "@aws-sdk/lib-dynamodb";
+import { ddb } from "../src/db.js";
 import {
   getDuplicateLinks,
   separateDuplicate,
@@ -33,7 +58,11 @@ import {
 
 import { handler as supportHandler } from "../src/support/handler.js";
 import { createServer } from "node:http";
-import { ensureLocalInfra } from "./lib/ensure-infra.mjs";
+import {
+  applyLocalInsightsEnv,
+  ensureLocalInfra,
+  insightsSeedDir,
+} from "./lib/ensure-infra.mjs";
 import { resolveDeviceClaims } from "./lib/local-device-auth.mjs";
 import { buildProxyEvent } from "./lib/proxy-event.mjs";
 import {
@@ -237,14 +266,16 @@ import {
   getStatusDuplicate,
 } from "../src/handlers/system-status.js";
 import {
-  listAnalyticsQueries,
-  runAnalyticsCatalogQuery,
-  runAnalyticsQuery,
-} from "../src/handlers/admin-analytics.js";
+  getAdminComplaint,
+  getRecordPhotos,
+} from "../src/handlers/record-photos.js";
+import { seedInsightsRecords } from "./lib/insights-records-seed.mjs";
+import { reportingRoutes } from "../src/handlers/admin-reporting.js";
 
 import { get311Media } from "../src/integrations/sf311-media.js";
 
 const PORT = Number(process.env.LOCAL_API_PORT ?? 3001);
+applyLocalInsightsEnv();
 const DEFAULT_SUB = process.env.DEBUG_SUB ?? "local-dev-user";
 // Stub-only requests (no Bearer token) always carry a site claim: the
 // principal fails closed when an authorizer is present without one.
@@ -448,11 +479,36 @@ const routes = [
   ),
   route(
     "GET",
+    "/admin/v1/sites/{siteId}/complaints/{complaintId}",
+    getAdminComplaint,
+  ),
+  route("GET", "/admin/v1/sites/{siteId}/record-photos", getRecordPhotos),
+  route(
+    "GET",
     "/admin/v1/system-status/{siteId}/duplicates/{taskId}",
     getStatusDuplicate,
   ),
   route("GET", "/admin/v1/profile", getMyProfile),
   route("PUT", "/admin/v1/profile", updateMyProfile),
+  route("GET", "/admin/v1/policy/draft", getPolicyDraft),
+  route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
+  route("POST", "/admin/v1/policy/draft/reset", resetPolicyDraft),
+  route("POST", "/admin/v1/policy/draft/start", startPolicyDraft),
+  route("DELETE", "/admin/v1/policy/draft", deletePolicyDraft),
+  route(
+    "POST",
+    "/admin/v1/policy/draft/review-translations",
+    reviewPolicyTranslations,
+  ),
+  route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
+  route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
+  route("POST", "/admin/v1/policy/preview", previewPolicyScenario),
+  route("POST", "/admin/v1/policy/import", importPolicyDraft),
+  route("POST", "/admin/v1/policy/releases", createPolicyRelease),
+  route("GET", "/admin/v1/policy/releases", listPolicyReleases),
+  route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
+  route("POST", "/admin/v1/policy/publish", publishPolicyRelease),
+  route("POST", "/admin/v1/policy/rollback", rollbackPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
   route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),
@@ -671,13 +727,10 @@ const routes = [
     "/admin/v1/emergency-site-revocations",
     startEmergencySiteRevocation,
   ),
-  route("GET", "/admin/v1/analytics/queries", listAnalyticsQueries),
-  route(
-    "POST",
-    "/admin/v1/analytics/queries/{queryId}",
-    runAnalyticsCatalogQuery,
-  ),
-  route("POST", "/admin/v1/analytics/query", runAnalyticsQuery),
+  ...Object.entries(reportingRoutes).map(([key, handler]) => {
+    const [method, pattern] = key.split(" ");
+    return route(method, pattern, handler);
+  }),
 ];
 
 /**
@@ -833,9 +886,29 @@ const server = createServer(async (req, res) => {
   }
 });
 
+// Insights takes names from Manage's lists, so the synthetic ones must be there.
+/** @param {string} seedDir */
+async function seedInsightsNames(seedDir) {
+  const file = join(seedDir, "names.json");
+  if (!existsSync(file)) return;
+  assertLocalSeedTarget();
+  const items = JSON.parse(await readFile(file, "utf8"));
+  for (const Item of items)
+    await ddb.send(
+      new PutCommand({ TableName: process.env.DYNAMO_TABLE, Item }),
+    );
+  console.log(`[api] loaded ${items.length} Insights names from ${file}`);
+}
+
 async function main() {
   await ensureLocalInfra();
   if (process.env.LOCAL_SITE_ADMIN_SEED === "true") await seedLocalSiteAdmin();
+  const seedDir = insightsSeedDir(process.env);
+  if (seedDir) {
+    await seedInsightsNames(seedDir);
+    // The record panels read photos and notes from the table, not the snapshot.
+    await seedInsightsRecords(join(seedDir, "records.jsonl"));
+  }
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`[api] listening on http://localhost:${PORT}`);
     console.log(

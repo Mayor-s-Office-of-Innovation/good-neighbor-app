@@ -1,3 +1,4 @@
+import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
   publishAnalysis,
@@ -30,6 +31,7 @@ import {
   AnalyzerError,
   createAnalyzerClient,
 } from "../analysis/analyzer-client.js";
+import { readCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { adaptAssessment } from "../analysis/adapt-scorecard.js";
 import { getAnalyzerApiKey } from "../analysis/api-key.js";
 import { analysisKey, artifactKey, checkHeaderKey } from "../handlers/keys.js";
@@ -80,11 +82,13 @@ function metricIds(msg) {
 
 /**
  * @typedef {object} AnalyzeMessage
+ * @property {import("../analysis/guidance/check-policy.js").CheckPolicy | null} [policyBinding]
  * @property {string} siteId
  * @property {string} checkId
  * @property {string} artifactId
  * @property {string} [analysisGeneration]
  * @property {string} [s3Key]
+ * @property {string} [displayS3Key] JPEG display copy of a HEIC original
  * @property {string} [text] supplemental note captured with the photo
  * @property {string} [capturedAt] ISO-8601, this photo's capture time
  * @property {number} [latitude] device latitude at capture
@@ -307,9 +311,11 @@ async function analyzeArtifact(
   let normalizedBytes = null;
   if (typeof msg.s3Key === "string" && msg.s3Key.length > 0) {
     // 1. Fetch the uploaded media (bytes only travel via the S3 key) + downscale.
+    // A HEIC original's JPEG display copy (made at registration) is read in
+    // its place, so the photo is decoded from HEIC once, not again here.
     const object = await getObjectBytes({
       bucket: uploadBucket,
-      key: msg.s3Key,
+      key: imageSourceFor(msg).key,
     });
     if (
       object.bytes.length > MAX_OBJECT_BYTES ||
@@ -413,6 +419,11 @@ async function analyzeArtifact(
     return;
   }
 
+  const policy =
+    msg.policyBinding === undefined
+      ? await readCheckPolicy(dynamoTable, msg.siteId, msg.checkId)
+      : msg.policyBinding;
+
   // Start optional address lookup alongside the analyzer so it does not add
   // another network round trip to the skeleton-card wait. The catch is attached
   // immediately, including when the analyzer subsequently fails.
@@ -455,7 +466,24 @@ async function analyzeArtifact(
       requestId: `${msg.checkId}#${msg.artifactId}${msg.analysisGeneration ? `#${msg.analysisGeneration}` : ""}`,
       appId: "good-neighbor-app",
       ...(msg.language ? { language: msg.language } : {}),
+      ...(policy
+        ? {
+            rubric: {
+              rubricId: policy.rubricId,
+              rubricVersion: policy.rubricVersion,
+            },
+          }
+        : {}),
     });
+    if (
+      policy &&
+      (response.rubric.id !== policy.rubricId ||
+        response.rubric.version !== policy.rubricVersion)
+    )
+      throw new AnalyzerError(
+        "Analyzer returned a different rubric than the check requires.",
+        { code: "rubric_version_mismatch" },
+      );
   } catch (err) {
     await thumbnailPromise;
     const permanent = err instanceof AnalyzerError && !err.retryable;

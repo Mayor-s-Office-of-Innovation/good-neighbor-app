@@ -95,13 +95,14 @@ async function setup(page, supervisor = true) {
     await route.fulfill({ json });
   });
 }
-test("supervisor menu, status drilldowns, filters and previews", async ({
+test("supervisor navigation, status drilldowns, filters and previews", async ({
   page,
 }) => {
   await setup(page);
   await page.goto("/sites");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("menuitem", { name: t("admin.status.menu") }).click();
+  await page
+    .getByRole("link", { name: t("admin.status.menu"), exact: true })
+    .click();
   await expect(page.locator("#status-title")).toHaveText(
     t("admin.status.title"),
   );
@@ -120,17 +121,13 @@ test("supervisor menu, status drilldowns, filters and previews", async ({
     "true",
   );
   await expect(page.locator(".status-site-heading")).toContainText("1");
-  await page
-    .getByRole("link", { name: t("admin.status.title"), exact: false })
-    .click();
+  await page.locator('a[data-status-route][href="/system-status"]').click();
   await page.locator('a[href="/system-status/submissions"]').click();
   await page.getByRole("button", { name: /Litter near entrance/ }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).not.toBeVisible();
-  await page
-    .getByRole("link", { name: t("admin.status.title"), exact: false })
-    .click();
+  await page.locator('a[data-status-route][href="/system-status"]').click();
   await page.locator('a[href="/system-status/duplicates"]').click();
   await page.locator("[data-preview]").click();
   await expect(page.getByRole("dialog")).toContainText(
@@ -138,15 +135,14 @@ test("supervisor menu, status drilldowns, filters and previews", async ({
   );
   await expect(page.getByRole("dialog")).toContainText("Earlier observation");
 });
-test("manager cannot open status or see its menu item", async ({ page }) => {
+test("manager cannot open status or see its navigation link", async ({
+  page,
+}) => {
   await setup(page, false);
   await page.goto("/system-status");
   await expect(page).toHaveURL(/\/sites$/);
   await expect(page.locator("system-status-view")).toHaveCount(0);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(
-    page.getByRole("menuitem", { name: t("admin.status.menu") }),
-  ).toHaveCount(0);
+  await expect(page.locator('a[href="/system-status"]')).toHaveCount(0);
 });
 test("health view is accessible and fits mobile", async ({ page }) => {
   await setup(page);

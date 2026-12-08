@@ -89,6 +89,12 @@ data "archive_file" "analytics_query" {
   output_path = "${path.module}/dist/analytics-query.zip"
 }
 
+data "archive_file" "analytics_projection" {
+  type        = "zip"
+  source_dir  = "${path.module}/../../../backend/dist/analytics-projection"
+  output_path = "${path.module}/dist/analytics-projection.zip"
+}
+
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/aws/lambda/${local.name_prefix}-api"
   retention_in_days = 365
@@ -172,9 +178,11 @@ resource "aws_lambda_function" "api" {
   handler          = "index.handler"
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
-  memory_size      = 512
-  timeout          = 29
-  kms_key_arn      = aws_kms_key.app.arn
+  # 1769 MB is where Lambda grants one full vCPU; the HEIC decode done at photo
+  # registration is single-threaded and peaks near 500 MB, so 2048 covers both.
+  memory_size = 2048
+  timeout     = 29
+  kms_key_arn = aws_kms_key.app.arn
 
   tracing_config {
     mode = "Active"
@@ -182,25 +190,31 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = merge({
-      SHORT_CODE_ORIGIN_TOKEN     = aws_secretsmanager_secret_version.support_origin.secret_string
-      DUPLICATE_DETECTION_ENABLED = tostring(var.enable_duplicate_detection)
-      DYNAMO_TABLE                = aws_dynamodb_table.app.name
-      COGNITO_USER_POOL_ID        = aws_cognito_user_pool.users.id
-      SQS_QUEUE_URL               = aws_sqs_queue.submissions.url
-      ANALYSIS_QUEUE_URL          = aws_sqs_queue.analysis.url
-      S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket
-      S3_COMPLAINT_BUCKET         = aws_s3_bucket.complaints.bucket
-      S3_COMPLIANCE_LETTER_BUCKET = aws_s3_bucket.compliance_letters.bucket
-      DEMO_SITE_ID                = "demo-site"
-      BEDROCK_MODEL_ID            = var.bedrock_model_id
-      ANALYZER_BASE_URL           = var.analyzer_base_url
-      ANALYZER_API_KEY_SECRET_ARN = aws_secretsmanager_secret.analyzer_api_key.arn
+      SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN    = aws_secretsmanager_secret.support_origin.arn
+      DUPLICATE_DETECTION_ENABLED           = tostring(var.enable_duplicate_detection)
+      ANALYZER_PUBLISHER_API_KEY_SECRET_ARN = var.enable_policy_editor ? aws_secretsmanager_secret.analyzer_publisher_api_key.arn : ""
+      POLICY_EDITOR_ENABLED                 = tostring(var.enable_policy_editor)
+      DYNAMO_TABLE                          = aws_dynamodb_table.app.name
+      COGNITO_USER_POOL_ID                  = aws_cognito_user_pool.users.id
+      SQS_QUEUE_URL                         = aws_sqs_queue.submissions.url
+      ANALYSIS_QUEUE_URL                    = aws_sqs_queue.analysis.url
+      S3_UPLOAD_BUCKET                      = aws_s3_bucket.uploads.bucket
+      S3_COMPLAINT_BUCKET                   = aws_s3_bucket.complaints.bucket
+      S3_COMPLIANCE_LETTER_BUCKET           = aws_s3_bucket.compliance_letters.bucket
+      DEMO_SITE_ID                          = "demo-site"
+      BEDROCK_MODEL_ID                      = var.bedrock_model_id
+      ANALYZER_BASE_URL                     = var.analyzer_base_url
+      ANALYZER_API_KEY_SECRET_ARN           = aws_secretsmanager_secret.analyzer_api_key.arn
+      # Not secret. A rotated origin token gets a new version id, which changes
+      # this function's configuration so fresh instances read the new token.
+      SHORT_CODE_ORIGIN_TOKEN_VERSION = aws_secretsmanager_secret_version.support_origin.version_id
       # Device token minting (Option 4 device auth — docs/adr/0010): the api
       # Lambda mints session tokens for the registration/refresh routes.
       DEVICE_TOKEN_SECRET_SECRET_ARN  = aws_secretsmanager_secret.device_token_key.arn
       SETUP_CODE_EMAIL_REPLY_TO       = var.setup_code_email_reply_to
       SETUP_CODE_EMAIL_SUBJECT_PREFIX = var.environment == "prod" ? "" : "[${var.environment}] "
       PROVIDER_APP_URL                = var.provider_app_url
+      PROVISIONING_ROLE_ID            = try(aws_iam_role.provisioning_client[0].unique_id, "")
       # Business metrics (lib/metrics.js, EMF): CheckStarted / CheckCompleted.
       METRICS_NAMESPACE = local.metrics_namespace
     }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment)
@@ -423,6 +437,33 @@ resource "aws_lambda_event_source_mapping" "revocation_outbox" {
   starting_position       = "TRIM_HORIZON"
   batch_size              = 10
   function_response_types = ["ReportBatchItemFailures"]
+
+  # A whole-batch failure (crash, timeout) is split so one bad record cannot
+  # hold back the records around it.
+  bisect_batch_on_function_error = true
+
+  # No retry cap (-1 = keep retrying). A worker or queue outage then heals on
+  # its own: the waiting records are dispatched once the fault is fixed. A cap
+  # would skip every record written during the outage, and nothing re-sends a
+  # skipped outbox row, so its revocation, compliance letter or 311 job would
+  # stay "pending". The cost: one record that can never succeed holds back the
+  # records behind it on its shard until a person acts. The stream-age alarm
+  # announces that. See docs/runbooks/recovery.md.
+  maximum_retry_attempts = -1
+
+  # The only automatic give-up. DynamoDB Streams keeps records for 24 hours;
+  # giving up at 23 leaves a trace in the dead-letter queue instead of the
+  # record silently ageing out of the stream.
+  maximum_record_age_in_seconds = 82800
+
+  # The message holds the shard and sequence numbers of the failed records,
+  # not the records. It is evidence, not something to redrive: see
+  # docs/runbooks/recovery.md.
+  destination_config {
+    on_failure {
+      destination_arn = aws_sqs_queue.submissions_dlq.arn
+    }
+  }
 
   filter_criteria {
     filter {

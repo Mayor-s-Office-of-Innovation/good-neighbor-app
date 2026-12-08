@@ -442,6 +442,37 @@ describe("simulated 311 status endpoints", () => {
       vi.unstubAllEnvs();
     }
   });
+  it.each([
+    [undefined, "2026-11-01T12:00:00.000Z"],
+    ["policy-synthetic", undefined],
+  ])(
+    "only applies the bundled deadline to legacy tasks (%s)",
+    async (policyVersion, expectedResponseAt) => {
+      send.mockResolvedValueOnce({
+        Item: { ...task, ruleId: "LITTER-1", policyVersion },
+      });
+      try {
+        const response = await /** @type {any} */ (
+          get311RequestDetail(
+            /** @type {any} */ ({
+              ...readEvent({ siteClaim: "site-1" }),
+              pathParameters: { taskId: "task-1", srNum },
+            }),
+            /** @type {any} */ ({}),
+            () => {},
+          )
+        );
+        expect(response.statusCode).toBe(200);
+        expect(JSON.parse(response.body).request.expectedResponseAt).toBe(
+          expectedResponseAt,
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each([false, true])(
     "preserves simulated batch results during a City failure (mixed=%s)",
     async (mixed) => {

@@ -1,4 +1,4 @@
-import { PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { singleLowConcernResponse } from "../analysis/fixtures/single-low-concern.js";
 
@@ -31,7 +31,20 @@ vi.mock("../analysis/translate-enqueue.js", async (importOriginal) => ({
   .../** @type {any} */ (await importOriginal()),
   enqueueTranslateArtifact,
 }));
-vi.mock("../db.js", () => ({ ddb: { send: ddbSend } }));
+const readPolicy = vi.fn(
+  /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
+    async () => ({})
+  ),
+);
+vi.mock("../db.js", () => ({
+  ddb: {
+    send: (/** @type {any} */ command) =>
+      command instanceof GetCommand &&
+      command.input.ProjectionExpression === "pk, policyBinding"
+        ? readPolicy(command)
+        : ddbSend(command),
+  },
+}));
 vi.mock("../s3.js", () => ({ getObjectBytes, setObjectTags }));
 vi.mock("../integrations/reverse-geocoder.js", () => ({ reverseGeocodePhoto }));
 vi.mock("../media/downscale.js", () => ({
@@ -96,6 +109,7 @@ function metricLines(log, marker) {
 beforeEach(() => {
   vi.restoreAllMocks();
   ddbSend.mockReset();
+  readPolicy.mockReset().mockResolvedValue({});
   getObjectBytes.mockReset();
   setObjectTags.mockReset().mockResolvedValue({});
   analyze.mockReset();
@@ -116,6 +130,44 @@ beforeEach(() => {
 });
 
 describe("analyze-artifact worker", () => {
+  it.each([true, false])(
+    "requires the pinned rubric (match: %s)",
+    async (matches) => {
+      const rubric = {
+        id: "good-neighbor-app",
+        version: "release-39406552-07c4-432c-91ce-e43815936287",
+      };
+      const policyBinding = {
+        rubricId: rubric.id,
+        rubricVersion: rubric.version,
+        policyVersion: "policy-39406552-07c4-432c-91ce-e43815936287",
+      };
+      analyze.mockResolvedValue({
+        ...singleLowConcernResponse,
+        rubric: matches ? rubric : singleLowConcernResponse.rubric,
+      });
+      ddbSend.mockResolvedValue({});
+
+      await invoke({ ...baseMsg, s3Key: undefined, policyBinding });
+
+      expect(readPolicy).not.toHaveBeenCalled();
+      expect(analyze).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rubric: { rubricId: rubric.id, rubricVersion: rubric.version },
+        }),
+      );
+      const record = ddbSend.mock.calls[0][0].input.Item;
+      if (matches) {
+        expect(record.rubricVersion).toBe(rubric.version);
+      } else {
+        expect(record).toMatchObject({
+          status: "failed",
+          error: { code: "rubric_version_mismatch" },
+        });
+      }
+    },
+  );
+
   it("enqueues a background translate job for the stored concerns", async () => {
     getObjectBytes.mockResolvedValue({
       bytes: Buffer.from("img-bytes"),
@@ -904,4 +956,46 @@ it("discards late results after the active generation changes", async () => {
   });
   await invoke({ ...baseMsg, analysisGeneration: "generation-1" });
   expect(enqueueTranslateArtifact).not.toHaveBeenCalled();
+});
+
+it("reads a HEIC photo's display copy instead of decoding the original again", async () => {
+  const { downscaleImage } = await import("../media/downscale.js");
+  vi.mocked(downscaleImage).mockResolvedValueOnce({
+    bytes: Buffer.from("normalized"),
+    contentType: "image/jpeg",
+  });
+  getObjectBytes.mockResolvedValueOnce({
+    bytes: Buffer.from("display-jpeg"),
+    contentType: "image/jpeg",
+  });
+  analyze.mockResolvedValueOnce(singleLowConcernResponse);
+  ddbSend.mockResolvedValue({});
+  const displayS3Key = `${baseMsg.s3Key}.display.jpg`;
+  await invoke({ ...baseMsg, displayS3Key });
+  expect(getObjectBytes).toHaveBeenCalledOnce();
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: displayS3Key,
+  });
+  // Derivatives stay named after the original.
+  expect(storeThumbnail).toHaveBeenCalledWith(
+    expect.objectContaining({ s3Key: baseMsg.s3Key }),
+  );
+});
+
+it("never reads a display key that is not the original's own sibling", async () => {
+  getObjectBytes.mockResolvedValueOnce({
+    bytes: Buffer.from("original"),
+    contentType: "image/jpeg",
+  });
+  analyze.mockResolvedValueOnce(singleLowConcernResponse);
+  ddbSend.mockResolvedValue({});
+  await invoke({
+    ...baseMsg,
+    displayS3Key: "checks/other-site/chk/photo.display.jpg",
+  });
+  expect(getObjectBytes).toHaveBeenCalledWith({
+    bucket: "bucket",
+    key: baseMsg.s3Key,
+  });
 });

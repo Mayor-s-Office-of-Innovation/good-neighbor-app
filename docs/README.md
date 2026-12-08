@@ -7,6 +7,9 @@
 
 ## Core reference
 
+- **[date-handling.md](./date-handling.md)** — UTC instants, Pacific calendar and
+  display rules, HUB date formats, client clock validation, and offline event times.
+
 - **[capture-media.md](./capture-media.md)** — perimeter photo storage lifetime, server thumbnails, stable rendering, recovery, and performance checks.
 
 - **[today-load-requests.md](./today-load-requests.md)** — initial Today page request
@@ -14,6 +17,8 @@
 - **[architecture.md](./architecture.md)** — the built system: container view, async analyze
   flow, the guidance workflow (rule-driven tasks), single-table pointer, security boundaries,
   idempotency/offline posture.
+- **[Good Neighbor provisioning API](./architecture.md#good-neighbor-provisioning-api)** — integration authentication, record lookup and creation, and invitation recovery.
+
 - **[dynamodb-data-model.md](./dynamodb-data-model.md)** — the authoritative item shapes,
   keys, GSIs, access patterns, identity model, and metric definitions for the single-table
   store.
@@ -36,7 +41,8 @@
 - **[ADR 0013](./adr/0013-analytics-read-plane.md)** — the analytics read plane: scheduled
   DynamoDB PITR exports → entity-split Parquet in S3 → DuckDB (supersedes the Glue/Athena
   sketch in the data-model doc; Athena remains a future add-on over the same Parquet), plus
-  the dedicated analytics-query Lambda + canned query catalog behind the admin Analytics page.
+  the dedicated analytics-query Lambda, which now serves Insights in place of the admin
+  Analytics page.
 - **[ADR 0014](./adr/0014-remove-places-photo-roll.md)** — the perimeter check as a flat
   photo roll: no per-site places setup, completion at one live photo or one description (three photos recommended)
   (client-side rule), text as a full alternative to photos.
@@ -54,8 +60,22 @@
 - **[ADR 0019](./adr/0019-home-screen-session-continuity.md)** — Home Screen cookie bootstrap, grouped Browser and Home Screen sessions, bookmark restoration, and cross-tab refresh coordination.
 - **[ADR 0020](./adr/0020-retryable-refresh-recovery.md)** — durable refresh attempts and bounded encrypted recovery after interrupted rotation.
 
+## Incident runbooks
+
+Start with incident response. Each page has the same sections: when to use it,
+how you would know, the first five minutes, steps, how to confirm it worked,
+what it does not fix, who to tell, and the last drill.
+
+- **[Incident response](./runbooks/incident-response.md)** — severity levels, where to look, and which runbook to use next.
+- **[Rollback](./runbooks/rollback.md)** — put the pages back in minutes, or redeploy an older release in full.
+- **[Terraform failure](./runbooks/terraform-failure.md)** — a deploy that stopped partway, a stuck state lock, a damaged state.
+- **[Database restore](./runbooks/database-restore.md)** — make an earlier copy of the table, then repair from it or replace the live table.
+- **[Bad build recovery](./runbooks/bad-build-recovery.md)** — phones stuck on a broken app, and the self-removing service worker.
+- **[Runbook template](./runbooks/_template.md)** — the sections and rules for a new incident runbook.
+
 ## Operations
 
+- **[Policy authoring](./runbooks/policy-editor.md)** — supervisor drafts, reachability validation, inactive release packages, and the coordinated activation boundary ([ADR 0023](./adr/0023-policy-authoring-and-prepared-releases.md)).
 - **[Omni deployment permissions](./runbooks/deploy-cloudwatch-omni.md)** — external
   deployment-role permissions for SSO role discovery, the Omni stack and Dataset integration.
 

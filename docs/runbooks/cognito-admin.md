@@ -33,6 +33,8 @@ the same app. The provider app keeps its separate security policy.
 Both environment roots export the pool, client, login domain, bucket, and
 CloudFront identifiers. The deploy workflow rejects missing outputs before
 publishing and generates runtime `config.js` with `localDebugAdmin: false`.
+It sets `insightsEnabled` from the `ADMIN_INSIGHTS_ENABLED` environment
+variable, so Insights stays hidden until that variable is `true`.
 The prod resources are provisioned through the standard production CI deploy;
 there is no production Cognito pool until that deployment.
 
@@ -65,7 +67,7 @@ Assign exactly one of `compliance-manager` or
 Terraform state. `central-admin` is a temporary migration alias for
 `compliance-manager`; do not add new users to it.
 
-The admin app's Settings menu exposes User management only to Compliance
+The admin sidebar exposes **System → User management** only to Compliance
 supervisors. The directory distinguishes active, invited, and suspended users.
 Supervisors can resend a still-pending invitation, send password-reset
 instructions to an active user, suspend either administrator role, and

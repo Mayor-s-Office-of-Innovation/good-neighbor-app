@@ -40,20 +40,24 @@
     "duplicates:images": "node --env-file=.env.duplicates scripts/evaluate-image-duplicates.mjs",
     "local:duplicates": "node --env-file=../.env.local scripts/local-duplicates.mjs",
     "support:check": "node scripts/check-support-knowledge.mjs",
+    "policy:categories": "node scripts/policy-category-source.mjs",
     "support:evaluate": "node scripts/evaluate-support.mjs",
     "test:site-details": "node scripts/test-site-admin-propagation.mjs",
+    "insights:data": "node scripts/insights-data.mjs",
+    "insights:load": "node scripts/insights-load.mjs",
+    "insights:bench": "node scripts/insights-bench.mjs",
     "local:reconcile-compliance": "node --env-file=../.env.local scripts/reconcile-local-compliance.mjs",
     "test:site-imports": "node --test scripts/test-site-import-managers.mjs"
   },
   "dependencies": {
-    "@aws-crypto/client-node": "^4.2.1",
-    "@aws-sdk/client-cloudwatch": "3.1165.0",
-    "@aws-sdk/client-cognito-identity-provider": "3.1106.0",
-    "@aws-sdk/client-dynamodb": "3.1106.0",
+    "@aws-crypto/client-node": "^5.0.2",
+    "@aws-sdk/client-cloudwatch": "3.1181.0",
+    "@aws-sdk/client-cognito-identity-provider": "3.1181.0",
+    "@aws-sdk/client-dynamodb": "3.1181.0",
     "@aws-sdk/client-geo-places": "3.1160.0",
     "@aws-sdk/client-s3": "3.1165.0",
-    "@aws-sdk/client-secrets-manager": "3.1106.0",
-    "@aws-sdk/client-sesv2": "3.1165.0",
+    "@aws-sdk/client-secrets-manager": "3.1181.0",
+    "@aws-sdk/client-sesv2": "3.1176.0",
     "@aws-sdk/client-sns": "3.1106.0",
     "@aws-sdk/client-sqs": "3.1106.0",
     "@aws-sdk/credential-provider-node": "^3.972.79",
@@ -73,16 +77,16 @@
     "@eslint/js": "9.9.1",
     "@types/aws-lambda": "8.10.145",
     "@types/node": "26.6.5",
-    "concurrently": "10.0.4",
+    "concurrently": "10.0.7",
     "dynamodb-admin": "5.3.3",
     "dynamodb-local": "0.0.38",
-    "esbuild": "0.27.2",
+    "esbuild": "0.28.2",
     "eslint": "9.9.1",
     "eslint-plugin-jsdoc": "^65.3.11",
     "typescript": "^5.6.3",
     "vitest": "^5.0.4"
   },
   "optionalDependencies": {
-    "@duckdb/node-bindings-linux-x64": "^1.5.5-r.5"
+    "@duckdb/node-bindings-linux-x64": "^2.0.0-r.1"
   }
 }

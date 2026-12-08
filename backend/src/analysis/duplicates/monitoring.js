@@ -12,6 +12,7 @@ export function duplicateEvent(event, values, metrics = []) {
       "separated",
       "worker_complete",
       "worker_failed",
+      "match_guard_failed",
     ].includes(event)
   )
     return;
@@ -47,6 +48,18 @@ export function duplicateEvent(event, values, metrics = []) {
       "pending",
       "complete",
       "retrying",
+      "refreshing",
+    ],
+    reason: [
+      "match_write_condition_changed",
+      "source_artifact_removed",
+      "source_revision_changed",
+      "source_changed_before_result",
+      "source_resolved_before_result",
+      "candidate_missing",
+      "candidate_artifact_removed",
+      "candidate_revision_changed",
+      "candidate_changed_before_result",
     ],
     jobKind: ["prepare", "reconcile", "compare"],
     confidence: ["high", "medium", "low"],

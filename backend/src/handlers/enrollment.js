@@ -1,3 +1,4 @@
+import { provisioningSiteCondition } from "../lib/provisioning-operation.js";
 import { retireEnrollmentLookup } from "./enrollment-retention.js";
 import { withMediaCookies } from "../lib/media-cookie.js";
 import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
@@ -17,7 +18,15 @@ import {
   sendManagerSecurityNotification,
   sendProviderManagerSecurityNotification,
 } from "../integrations/email.js";
-import { mintAccessToken, mintRefreshToken } from "../lib/device-token.js";
+import {
+  canonicalAccessLevel,
+  mintAccessToken,
+  mintRefreshToken,
+  verifyDeviceToken,
+} from "../lib/device-token.js";
+import { bindingLifecycleValid } from "./devices.js";
+import { deviceSessionMatches } from "../lib/device-context-sessions.js";
+import { deviceLivenessProblem } from "../lib/device-liveness.js";
 import { MAX_PROVIDER_ENROLLMENT_SITES } from "./admin-provider-managers.js";
 
 const ACCESS_TTL_SECONDS = 15 * 60;
@@ -118,6 +127,8 @@ export const redeemEnrollmentGrant = async (event) => {
 
   const siteId = String(grant.siteId);
   const accessLevel = /** @type {"general"|"manager"} */ (grant.accessLevel);
+  const serviceIssued = grant.issuerAuthorityScope === "provisioning";
+  const serviceTeam = serviceIssued && accessLevel === "general";
   const membershipId =
     accessLevel === "manager" ? String(grant.membershipId) : "";
   const issuerBindingId =
@@ -126,7 +137,7 @@ export const redeemEnrollmentGrant = async (event) => {
     clean(input.label).slice(0, 100) ||
     clean(grant.label).slice(0, 100) ||
     (accessLevel === "manager" ? "Site Manager device" : "Team device");
-  const physicalDeviceId = requestedPhysicalDeviceId || randomUUID();
+  let physicalDeviceId = requestedPhysicalDeviceId || randomUUID();
   const [siteResult, authorityResult, physicalResult] = await Promise.all([
     ddb.send(
       new GetCommand({
@@ -134,18 +145,20 @@ export const redeemEnrollmentGrant = async (event) => {
         Key: { pk: `SITE#${siteId}`, sk: "#META" },
       }),
     ),
-    ddb.send(
-      new GetCommand({
-        TableName: tableName,
-        Key: {
-          pk: `SITE#${siteId}`,
-          sk:
-            accessLevel === "manager"
-              ? `MANAGER_MEMBERSHIP#${membershipId}`
-              : `DEVICE_BINDING#${issuerBindingId}`,
-        },
-      }),
-    ),
+    serviceTeam
+      ? Promise.resolve({ Item: undefined })
+      : ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: {
+              pk: `SITE#${siteId}`,
+              sk:
+                accessLevel === "manager"
+                  ? `MANAGER_MEMBERSHIP#${membershipId}`
+                  : `DEVICE_BINDING#${issuerBindingId}`,
+            },
+          }),
+        ),
     ddb.send(
       new GetCommand({
         TableName: tableName,
@@ -155,7 +168,7 @@ export const redeemEnrollmentGrant = async (event) => {
   ]);
   const site = siteResult.Item;
   const authority = authorityResult.Item;
-  const physical = physicalResult.Item;
+  let physical = physicalResult.Item;
   const providerIssued = grant.issuerAuthorityScope === "provider";
   const issuerBinding =
     providerIssued && accessLevel === "manager"
@@ -183,7 +196,10 @@ export const redeemEnrollmentGrant = async (event) => {
   if (providerIssued && !providerAuthority)
     return rejectEnrollment(event, "access_unavailable", 403, grant);
   const issuerMembership =
-    accessLevel === "general" && !providerIssued && grant.issuerMembershipId
+    accessLevel === "general" &&
+    !providerIssued &&
+    !serviceTeam &&
+    grant.issuerMembershipId
       ? (
           await ddb.send(
             new GetCommand({
@@ -199,15 +215,25 @@ export const redeemEnrollmentGrant = async (event) => {
   if (
     !site ||
     site.status === "inactive" ||
-    !authority ||
-    authority.status !== "active" ||
+    (grant.siteCredentialGeneration !== undefined &&
+      Number(grant.siteCredentialGeneration) !==
+        Number(site.siteCredentialGeneration ?? 0)) ||
+    (!serviceTeam && (!authority || authority.status !== "active")) ||
     (accessLevel === "manager" &&
       grant.membershipGeneration !== undefined &&
-      Number(authority.generation ?? 0) !==
+      Number(authority?.generation ?? 0) !==
         Number(grant.membershipGeneration)) ||
-    (accessLevel === "general" && authority.accessLevel !== "manager") ||
+    (accessLevel === "general" &&
+      !serviceTeam &&
+      authority?.accessLevel !== "manager") ||
     (accessLevel === "general" &&
       !providerIssued &&
+      !serviceTeam &&
+      Number(authority?.siteCredentialGeneration ?? 0) !==
+        Number(site.siteCredentialGeneration ?? 0)) ||
+    (accessLevel === "general" &&
+      !providerIssued &&
+      !serviceTeam &&
       (!issuerMembership ||
         issuerMembership.status !== "active" ||
         Number(issuerMembership.generation ?? 0) !==
@@ -215,6 +241,23 @@ export const redeemEnrollmentGrant = async (event) => {
     physical?.status === "revoked"
   ) {
     return rejectEnrollment(event, "access_unavailable", 403, grant);
+  }
+  if (
+    physical &&
+    !(await hasPhysicalDeviceProof({
+      event,
+      input,
+      tableName,
+      physicalDeviceId,
+      nowIso,
+    }))
+  ) {
+    // Unproven reuse of an existing device id: enroll as a new device instead
+    // of refusing, so a phone whose old session died can still use a fresh
+    // invitation. The new id has no links to the old one's other Sites.
+    physicalDeviceId = randomUUID();
+    physical = undefined;
+    recordPhysicalDeviceReplaced(event);
   }
 
   const bindingId = randomUUID();
@@ -244,7 +287,7 @@ export const redeemEnrollmentGrant = async (event) => {
   ).toISOString();
   const siteGeneration = Number(site.siteCredentialGeneration ?? 0);
   const membershipGeneration =
-    accessLevel === "manager" ? Number(authority.generation ?? 1) : undefined;
+    accessLevel === "manager" ? Number(authority?.generation ?? 1) : undefined;
   const binding = {
     pk: `SITE#${siteId}`,
     sk: `DEVICE_BINDING#${bindingId}`,
@@ -374,13 +417,13 @@ export const redeemEnrollmentGrant = async (event) => {
                 },
               ]
             : []),
-          ...(providerIssued && accessLevel === "general"
+          ...((providerIssued && accessLevel === "general") || serviceTeam
             ? []
             : [
                 {
                   ConditionCheck: {
                     TableName: tableName,
-                    Key: { pk: authority.pk, sk: authority.sk },
+                    Key: { pk: authority?.pk, sk: authority?.sk },
                     ConditionExpression:
                       accessLevel === "manager"
                         ? "#status = :active AND generation = :generation"
@@ -404,7 +447,7 @@ export const redeemEnrollmentGrant = async (event) => {
                 { ConditionCheck: providerAuthority.siteCheck },
               ]
             : []),
-          ...(accessLevel === "general" && !providerIssued
+          ...(accessLevel === "general" && !providerIssued && !serviceTeam
             ? [
                 {
                   ConditionCheck: {
@@ -423,6 +466,17 @@ export const redeemEnrollmentGrant = async (event) => {
                       ),
                     },
                   },
+                },
+              ]
+            : []),
+          ...(serviceIssued
+            ? [
+                {
+                  ConditionCheck: provisioningSiteCondition(
+                    tableName,
+                    siteId,
+                    siteGeneration,
+                  ),
                 },
               ]
             : []),
@@ -476,8 +530,8 @@ export const redeemEnrollmentGrant = async (event) => {
     }
     throw error;
   }
-  recordEnrollment(event, grant, physicalDeviceId);
-  if (accessLevel === "manager") {
+  recordEnrollment(event, grant);
+  if (accessLevel === "manager" && authority) {
     await notifyManagerEnrollment({
       event,
       tableName,
@@ -562,7 +616,7 @@ async function redeemProviderEnrollment(context) {
     ]);
   const provider = providerResult.Item;
   const membership = membershipResult;
-  const physical = /** @type {any} */ (physicalResult).Item;
+  let physical = /** @type {any} */ (physicalResult).Item;
   const sites = (sitesResult.Items ?? [])
     .filter((site) => site.status !== "inactive")
     .sort((a, b) => String(a.siteId).localeCompare(String(b.siteId)));
@@ -579,11 +633,30 @@ async function redeemProviderEnrollment(context) {
   ) {
     return rejectEnrollment(event, "access_unavailable", 403, grant);
   }
+  // Unproven reuse of an existing device id enrolls a new device instead (see
+  // redeemEnrollmentGrant).
+  let replacePhysicalDevice = false;
+  if (
+    physical &&
+    !(await hasPhysicalDeviceProof({
+      event,
+      input,
+      tableName,
+      physicalDeviceId: requestedPhysicalDeviceId,
+      nowIso,
+    }))
+  ) {
+    replacePhysicalDevice = true;
+    physical = undefined;
+    recordPhysicalDeviceReplaced(event);
+  }
 
   const label =
     clean(input.label).slice(0, 100) ||
     `${String(provider.name).slice(0, 75)} Manager device`;
-  const physicalDeviceId = requestedPhysicalDeviceId || randomUUID();
+  const physicalDeviceId = replacePhysicalDevice
+    ? randomUUID()
+    : requestedPhysicalDeviceId || randomUUID();
   const absoluteExpiresAt = new Date(
     now.getTime() + ABSOLUTE_LIFETIME_MS,
   ).toISOString();
@@ -842,7 +915,7 @@ async function redeemProviderEnrollment(context) {
     throw error;
   }
 
-  recordEnrollment(event, grant, physicalDeviceId);
+  recordEnrollment(event, grant);
   await notifyProviderManagerEnrollment({
     event,
     tableName,
@@ -1134,8 +1207,119 @@ function rejectEnrollment(event, reason, status = 401, grant, error) {
   });
 }
 
-/** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {Record<string,any>} grant @param {string} physicalDeviceId */
-function recordEnrollment(event, grant, physicalDeviceId) {
+/**
+ * Whether the caller proves it is the physical device it names: it holds a
+ * live access or refresh token for a binding on that device. Checked against
+ * the binding's DEVICE# row, which carries the live session (refresh rotates
+ * only that row), with the authorizer's and refresh's own checks: liveness,
+ * session generation, the current refresh-token id, and the binding lifecycle
+ * (Site generation, provider status, manager membership). A stale, rotated or
+ * deactivated manager's token proves nothing.
+ * @param {{
+ *   event: import("aws-lambda").APIGatewayProxyEventV2,
+ *   input: Record<string, unknown>,
+ *   tableName: string,
+ *   physicalDeviceId: string,
+ *   nowIso: string,
+ * }} params
+ * @returns {Promise<boolean>}
+ */
+async function hasPhysicalDeviceProof({
+  event,
+  input,
+  tableName,
+  physicalDeviceId,
+  nowIso,
+}) {
+  const authHeader =
+    event.headers?.authorization ?? event.headers?.Authorization ?? "";
+  const bearer = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() || "";
+  const proofRefreshToken = clean(input.proofRefreshToken);
+
+  /** @type {Array<{ token: string, expectedType: "access" | "refresh" }>} */
+  const candidates = [];
+  if (bearer) candidates.push({ token: bearer, expectedType: "access" });
+  if (proofRefreshToken) {
+    candidates.push({ token: proofRefreshToken, expectedType: "refresh" });
+  }
+
+  for (const candidate of candidates) {
+    let claims;
+    try {
+      claims = await verifyDeviceToken(candidate.token);
+    } catch {
+      continue;
+    }
+    if (claims.typ !== candidate.expectedType) continue;
+    const [deviceResult, siteResult] = await Promise.all([
+      ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { pk: `SITE#${claims.siteId}`, sk: `DEVICE#${claims.sub}` },
+          ConsistentRead: true,
+        }),
+      ),
+      ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { pk: `SITE#${claims.siteId}`, sk: "#META" },
+          ConsistentRead: true,
+        }),
+      ),
+    ]);
+    const device = deviceResult.Item;
+    const site = siteResult.Item;
+    if (
+      !device ||
+      device.physicalDeviceId !== physicalDeviceId ||
+      deviceLivenessProblem(device, new Date(nowIso)) ||
+      !deviceSessionMatches(device, claims) ||
+      !site
+    ) {
+      continue;
+    }
+    // The same lifecycle answer refresh and binding selection use: Site status
+    // and generation, and for managers the provider's status and the provider
+    // or site membership. Deactivating a manager doesn't touch DEVICE#, so
+    // without this their old token would still prove the device.
+    if (
+      !(await bindingLifecycleValid(
+        /** @type {any} */ (device),
+        canonicalAccessLevel(device.accessLevel) === "manager"
+          ? "manager"
+          : "general",
+        site,
+        true,
+      ))
+    ) {
+      continue;
+    }
+    if (candidate.expectedType === "refresh") {
+      // The session the token belongs to: a named context session or the primary.
+      const state = claims.sid ? device.sessions?.[claims.sid] : device;
+      if (!claims.jti || state?.refreshJti !== claims.jti) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * One line when a caller named an existing device id without proving it owns
+ * it, so the enrollment got a new id. No ids in the log.
+ * @param {import("aws-lambda").APIGatewayProxyEventV2} event
+ */
+function recordPhysicalDeviceReplaced(event) {
+  console.info(
+    JSON.stringify({
+      marker: "EnrollmentPhysicalDeviceReplaced",
+      client: describeClient(event.headers),
+    }),
+  );
+}
+
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {Record<string,any>} grant */
+function recordEnrollment(event, grant) {
   console.info(
     JSON.stringify({
       marker: "EnrollmentRedeemed",
@@ -1143,7 +1327,6 @@ function recordEnrollment(event, grant, physicalDeviceId) {
       grantId: grant.grantId,
       scope: grant.scope ?? "site",
       deliveryMode: grant.deliveryMode ?? "link",
-      physicalDeviceId,
       client: describeClient(event.headers),
     }),
   );

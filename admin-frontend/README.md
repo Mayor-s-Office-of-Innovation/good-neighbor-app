@@ -1,27 +1,12 @@
 # Good Neighbor Admin Frontend
 
 Static central-admin console for managing providers, full site information,
-compliance-letter PDFs, contacts, setup codes, and devices (`index.html`), plus an Analytics page (`analytics.html`)
-that runs canned queries over the reporting lake (ADR 0013).
-
-## Analytics page
-
-`analytics.html` lists the query catalog served by
-`GET /admin/v1/analytics/queries` as buttons grouped by topic. Clicking one
-runs it (with its default parameters) through
-`POST /admin/v1/analytics/queries/{queryId}`; queries with parameters (days
-back, site) show a small form first. Results render as a table with a CSV
-download, and an "Advanced" section shows the SQL behind the last query and
-lets you edit and run it via `POST /admin/v1/analytics/query`.
-
-Everything on the page reads the Parquet lake (six-hourly exports), never the
-live app database; the "as of" line shows the newest export stamp. Add or
-change canned queries in `backend/src/analytics/catalog.js` — no frontend
-change needed.
-
-Locally, the analytics routes need `LAKE_BUCKET` and `LAKE_AWS_PROFILE` in
-`.env.local` (see `.env.example`); without them the page loads but queries
-fail with a lake error.
+compliance-letter PDFs, contacts, setup codes, and devices, plus Insights
+reporting (`index.html`). Insights replaced the Analytics page: the old
+`analytics.html` bookmark is a static redirect in `public/` to `/analytics/`,
+which opens Insights, or says Insights is off while `insightsEnabled` is false.
+An Analytics tab left open across the deploy gets a not-found error on its next
+query; reloading it opens Insights.
 
 ## Local Debug Mode
 
@@ -65,8 +50,42 @@ window.GOOD_NEIGHBOR_ADMIN_CONFIG = {
   logoutUri: "https://admin.goodneighborsf.org/",
   apiBase: "",
   localDebugAdmin: false,
+  insightsEnabled: false,
 };
 ```
+
+### Insights switch
+
+`insightsEnabled: true` shows the Analyze group in the sidebar to admins whose
+session grants `viewInsights`. It is off by default while Insights is built,
+and turning it off again leaves Manage and System Status as they were. Deployed
+environments switch it on with the `ADMIN_INSIGHTS_ENABLED` GitHub
+environment variable set to `true`; `.github/workflows/deploy.yml` writes it
+into their `config.js`.
+
+### Trend analysis
+
+Trend analysis uses the Raw data period selector and reports by Pacific calendar
+day. Scope combines values within each group, narrows across groups, and adds
+individually selected sites. The neighborhood comes from the site's current
+saved location and the [DataSF Analysis Neighborhood boundaries](https://data.sfgov.org/d/p5b7-5n3h).
+Sites whose locations do not match a boundary remain available for individual
+selection.
+
+Checks and issues use the same reporting records as Raw data. First-tier
+actions come from dated timeline events that record staff taking an action.
+Bulk-generated and routine follow-up events are excluded. Resolution time
+uses elapsed hours for issues resolved that day. The action filter limits
+that average to issues with a matching first-tier action by resolution.
+Issue type shows every category tied for the most reported that day. Severity
+averages the recorded 1–5 scores. Days with no resolutions or scored issues
+have no average.
+
+Local review uses the synthetic Insights projection described in
+[Developer commands](../docs/dev-commands.md#insights-test-data-a-synthetic-year).
+Older projections can still serve existing Insights views. The neighborhood
+group and first-tier action metrics use columns available in refreshed
+projections.
 
 ### Local role switch
 

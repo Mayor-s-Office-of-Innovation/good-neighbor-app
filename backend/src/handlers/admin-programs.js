@@ -1,3 +1,9 @@
+import { provisioningOrSupervisor } from "../lib/admin-auth.js";
+import {
+  provisioningActiveParent,
+  provisioningCheckpoint,
+} from "../lib/provisioning-operation.js";
+import { assignmentPointerDelete } from "../lib/assignment-pointers.js";
 import {
   getPerson,
   updatePersonRecord,
@@ -44,9 +50,9 @@ export const listPrograms = (event) =>
     return jsonResponse(200, { programs });
   });
 
-/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProgram = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const name = clean(body.name);
     const providerId = clean(body.providerId);
     if (!name) return jsonResponse(400, { error: "name_required" });
@@ -213,6 +219,11 @@ export const createProgram = (event) =>
           TransactItems: [
             ...sourceChecks,
             put(program),
+            ...provisioningActiveParent(event, `PROVIDER#${providerId}`),
+            ...provisioningCheckpoint(event, "complete", {
+              programId,
+              providerId,
+            }),
             ...(user ? [put(user)] : []),
             ...personChanges,
             put({
@@ -843,13 +854,20 @@ async function removeSiteManager(event, programId, userId, user) {
     /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
     const items = [];
     if (assignment) {
-      items.push({
-        Delete: {
-          TableName: tableName,
-          Key: { pk: `SITE#${siteId}`, sk: `ASSIGNED_USER#${userId}` },
-          ConditionExpression: "attribute_exists(pk)",
+      items.push(
+        {
+          Delete: {
+            TableName: tableName,
+            Key: { pk: `SITE#${siteId}`, sk: `ASSIGNED_USER#${userId}` },
+            ConditionExpression: "attribute_exists(pk)",
+          },
         },
-      });
+        assignmentPointerDelete(tableName, {
+          programId: String(assignment.programId || programId),
+          userId,
+          siteId,
+        }),
+      );
     }
     items.push(
       await sitePrimaryContactChange(tableName, siteId, now, {
@@ -911,7 +929,7 @@ async function removeSiteManager(event, programId, userId, user) {
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const updateProgram = (event) =>
-  adminOnly(event, async (body) => {
+  supervisorOnly(event, async (body) => {
     const programId = event.pathParameters?.programId ?? "";
     const name = clean(body.name);
     if (!name) return jsonResponse(400, { error: "name_required" });

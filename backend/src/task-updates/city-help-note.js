@@ -18,6 +18,7 @@ import {
   Sf311Error,
 } from "../integrations/sf311-client.js";
 import { findServiceRequest } from "../integrations/sf311-status.js";
+import { matchesHubDate } from "../integrations/sf311-dates.js";
 
 /** Log stage and identifiers without serializing HUB payloads or error messages.
  * @param {string} stage
@@ -120,8 +121,7 @@ export function cityHelpNoteExists(body, payload) {
         String(update.UpdateType) === payload.UpdateType &&
         String(update.SendingAgency) === payload.SendingAgency &&
         String(update.Notes) === payload.Notes &&
-        String(update.EffectiveDate).replace("T", " ").slice(0, 19) ===
-          payload.EffectiveDate,
+        matchesHubDate(update.EffectiveDate, payload.EffectiveDate),
     )
   );
 }

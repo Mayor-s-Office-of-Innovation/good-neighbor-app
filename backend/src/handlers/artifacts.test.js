@@ -17,6 +17,7 @@ const {
   headObject,
   setObjectTags,
   deleteObject,
+  storeDisplayImage,
 } = vi.hoisted(() => ({
   ddbSend: vi.fn(),
   sqsSend: vi.fn(),
@@ -25,6 +26,11 @@ const {
   headObject: vi.fn(),
   setObjectTags: vi.fn(),
   deleteObject: vi.fn(async () => ({})),
+  storeDisplayImage: vi.fn(),
+}));
+vi.mock("../media/display.js", async (importOriginal) => ({
+  .../** @type {any} */ (await importOriginal()),
+  storeDisplayImage,
 }));
 vi.mock("../db.js", () => ({ ddb: { send: ddbSend } }));
 vi.mock("../s3.js", () => ({
@@ -96,6 +102,8 @@ beforeEach(() => {
     metadata: { "declared-bytes": "1024" },
   });
   setObjectTags.mockReset().mockResolvedValue({});
+  deleteObject.mockClear();
+  storeDisplayImage.mockReset().mockResolvedValue(undefined);
   process.env.S3_UPLOAD_BUCKET = "bucket";
   process.env.SQS_QUEUE_URL = "queue";
   delete process.env.ANALYSIS_QUEUE_URL;
@@ -104,7 +112,7 @@ beforeEach(() => {
 
 describe("presignUpload", () => {
   it.each(["image/heic", "image/heif"])(
-    "presigns %s for documentation while analysis registration rejects it",
+    "presigns and registers %s originals with a display copy made before the row",
     async (contentType) => {
       presignPut.mockResolvedValue("https://example.test/upload");
       const event = artifactEvent({
@@ -113,22 +121,71 @@ describe("presignUpload", () => {
         body: { contentType, contentLength: 1024 },
       });
       expect((await callPresign(event)).statusCode).toBe(200);
+      headObject.mockResolvedValue({
+        contentType,
+        contentLength: 1024,
+        metadata: { "declared-bytes": "1024" },
+      });
+      ddbSend.mockResolvedValue({});
+      sqsSend.mockResolvedValue({});
+      const displayS3Key = "checks/site/check/photo.display.jpg";
+      storeDisplayImage.mockResolvedValue(displayS3Key);
       const result = await callRegister(
         artifactEvent({
           checkId: "check",
           siteClaim: "site",
           body: {
             artifactId: "photo",
-            s3Key: "photo",
+            s3Key: "checks/site/check/photo",
             contentType,
             contentLength: 1024,
           },
         }),
       );
-      expect(result.statusCode).toBe(400);
-      expect(sqsSend).not.toHaveBeenCalled();
+      expect(result.statusCode).toBe(202);
+      expect(storeDisplayImage).toHaveBeenCalledWith({
+        bucket: "bucket",
+        key: "checks/site/check/photo",
+        contentType,
+        contentLength: 1024,
+      });
+      const put = ddbSend.mock.calls
+        .flatMap((call) => call[0].input.TransactItems ?? [])
+        .find((entry) => entry.Put?.Item.artifactId === "photo");
+      expect(put.Put.Item).toMatchObject({ displayS3Key });
+      expect(sqsSend).toHaveBeenCalledOnce();
+      expect(
+        JSON.parse(sqsSend.mock.calls[0][0].input.MessageBody),
+      ).toMatchObject({ s3Key: "checks/site/check/photo", displayS3Key });
     },
   );
+  it("still registers a HEIC it cannot decode, leaving rejection to the worker", async () => {
+    const { InvalidPhoto } = await import("../media/display.js");
+    headObject.mockResolvedValue({
+      contentType: "image/heic",
+      contentLength: 1024,
+      metadata: { "declared-bytes": "1024" },
+    });
+    ddbSend.mockResolvedValue({});
+    sqsSend.mockResolvedValue({});
+    storeDisplayImage.mockRejectedValue(new InvalidPhoto("bad image"));
+    const result = await callRegister(
+      artifactEvent({
+        checkId: "check",
+        siteClaim: "site",
+        body: {
+          artifactId: "photo",
+          s3Key: "checks/site/check/photo",
+          contentType: "image/heic",
+          contentLength: 1024,
+        },
+      }),
+    );
+    expect(result.statusCode).toBe(202);
+    expect(
+      JSON.parse(sqsSend.mock.calls[0][0].input.MessageBody),
+    ).not.toHaveProperty("displayS3Key");
+  });
   it.each([
     [10 * 1024 * 1024 + 1, "photo_too_large"],
     [0, "non_positive_content_length"],
@@ -478,6 +535,63 @@ describe("registerArtifact", () => {
     text: "north gate clear",
   };
 
+  it.each(["", null, "2026-02-30T12:00:00Z", "2026-12-03 16:55:10"])(
+    "rejects invalid capturedAt %j without writing or enqueuing",
+    async (capturedAt) => {
+      const result = await callRegister(
+        artifactEvent({
+          checkId: "chk_01",
+          siteClaim: "site-1",
+          body: {
+            artifactId: "art_1",
+            text: "A synthetic description",
+            capturedAt,
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(400);
+      expect(JSON.parse(result.body).error).toBe("invalid_captured_at");
+      expect(ddbSend).not.toHaveBeenCalled();
+      expect(sqsSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it("removes the display copy of a HEIC photo deleted while it registered", async () => {
+    const displayS3Key = `${validBody.s3Key}.display.jpg`;
+    headObject.mockResolvedValue({
+      contentType: "image/heic",
+      contentLength: 1024,
+      metadata: { "declared-bytes": "1024" },
+    });
+    storeDisplayImage.mockResolvedValue(displayS3Key);
+    ddbSend.mockRejectedValueOnce(
+      Object.assign(new Error("deleted"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [
+          { Code: "ConditionalCheckFailed" },
+          { Code: "None" },
+        ],
+      }),
+    );
+    ddbSend.mockResolvedValueOnce({
+      Item: { deletedAt: "2026-11-01T12:00:00Z" },
+    });
+    const res = await callRegister(
+      artifactEvent({
+        checkId: "chk_01",
+        siteClaim: "site-1",
+        body: { ...validBody, contentType: "image/heic" },
+      }),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toBe("evidence_deleted");
+    expect(deleteObject).toHaveBeenCalledWith({
+      bucket: "bucket",
+      key: displayS3Key,
+    });
+    expect(sqsSend).not.toHaveBeenCalled();
+  });
+
   it("rejects registration after evidence deletion without queueing analysis", async () => {
     ddbSend.mockRejectedValueOnce(
       Object.assign(new Error("deleted"), {
@@ -501,12 +615,49 @@ describe("registerArtifact", () => {
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body).error).toBe("evidence_deleted");
     expect(sqsSend).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalled();
     expect(
       ddbSend.mock.calls[0][0].input.TransactItems[0].ConditionCheck,
     ).toMatchObject({
       Key: { pk: "SITE#site-1", sk: 'EVIDENCE_DELETION#["chk_01","art_1"]' },
       ConditionExpression: "attribute_not_exists(pk)",
     });
+  });
+
+  it("reuses the check binding for concurrent photos and sends it to the worker", async () => {
+    const checkId = "pinned-photos";
+    const policyBinding = {
+      rubricId: "good-neighbor-app",
+      rubricVersion: "release-pinned",
+      policyVersion: "policy-pinned",
+    };
+    ddbSend.mockImplementation(async (command) =>
+      command instanceof GetCommand ? { Item: { policyBinding } } : {},
+    );
+    await Promise.all(
+      ["photo-one", "photo-two"].map(async (artifactId) => {
+        const result = await callRegister(
+          artifactEvent({
+            checkId,
+            siteClaim: "site-1",
+            body: {
+              ...validBody,
+              artifactId,
+              s3Key: "checks/site-1/" + checkId + "/" + artifactId,
+            },
+          }),
+        );
+        expect(result.statusCode).toBe(202);
+      }),
+    );
+    expect(
+      ddbSend.mock.calls.filter(([command]) => command instanceof GetCommand),
+    ).toHaveLength(1);
+    expect(sqsSend).toHaveBeenCalledTimes(2);
+    for (const [command] of sqsSend.mock.calls)
+      expect(JSON.parse(command.input.MessageBody).policyBinding).toEqual(
+        policyBinding,
+      );
   });
 
   it("routes foreground evidence to the dedicated analysis queue", async () => {
@@ -566,6 +717,7 @@ describe("registerArtifact", () => {
       s3Key: "checks/site-1/chk_01/art_1",
       capturedAt: "2026-08-14T12:00:00.000Z",
       text: "north gate clear",
+      policyBinding: null,
     });
     // The queue must never carry media bytes.
     expect(msg.input.MessageBody).not.toMatch(/base64/i);
@@ -623,7 +775,9 @@ describe("registerArtifact", () => {
       accuracyMeters: 18,
     });
     expect(
-      ddbSend.mock.calls[1][0].input.TransactItems[1].Put.Item,
+      ddbSend.mock.calls.filter(
+        ([command]) => command instanceof TransactWriteCommand,
+      )[1][0].input.TransactItems[1].Put.Item,
     ).not.toHaveProperty("accuracyMeters");
   });
 
@@ -872,6 +1026,7 @@ describe("registerArtifact", () => {
       artifactId: "art_text_1",
       capturedAt: "2026-08-21T15:00:00.000Z",
       text: "Graffiti is on the west wall by the entrance.",
+      policyBinding: null,
     });
   });
 
@@ -969,6 +1124,37 @@ const callDelete = (event) =>
 
 describe("deleteArtifact", () => {
   beforeEach(() => ddbSend.mockResolvedValue({ Items: [] }));
+  it("removes HEIC originals and their compatible copies without following an unrelated display key", async () => {
+    const key = "checks/site-1/chk_01/art_1";
+    ddbSend.mockResolvedValueOnce({
+      Items: [{ sk: "CHECK#chk_01", status: "in_progress" }],
+    });
+    ddbSend.mockResolvedValueOnce({
+      Items: [
+        {
+          sk: "CHECK#chk_01#ART#art_1",
+          artifactId: "art_1",
+          s3Key: key,
+          contentType: "image/heic",
+          displayS3Key: "checks/other/check/photo.display.jpg",
+        },
+      ],
+    });
+    ddbSend.mockResolvedValueOnce({});
+    const res = await callDelete(
+      deleteEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(
+      deleteObject.mock.calls
+        .map((call) => /** @type {any} */ (call)[0].key)
+        .sort(),
+    ).toEqual([key, `${key}.display.jpg`, `${key}.thumb.webp`]);
+  });
   /** A header + one artifact, as deleteArtifact's two queries read them. */
   function mockCheckWithArtifact() {
     ddbSend.mockResolvedValueOnce({
@@ -1212,6 +1398,35 @@ describe("deleteArtifact", () => {
 });
 
 describe("presignMedia", () => {
+  it("signs a HEIC photo's display copy, not the original", async () => {
+    const s3Key = "checks/site-1/chk_01/art_1";
+    ddbSend.mockResolvedValueOnce({
+      Items: [
+        {
+          sk: "CHECK#chk_01#ART#art_1",
+          artifactId: "art_1",
+          s3Key,
+          contentType: "image/heic",
+          displayS3Key: `${s3Key}.display.jpg`,
+        },
+      ],
+    });
+    presignGet.mockImplementation(
+      async ({ key }) => `https://example.test/${key}`,
+    );
+    const res = await callMedia(
+      mediaEvent({
+        checkId: "chk_01",
+        artifactId: "art_1",
+        siteClaim: "site-1",
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.downloadUrl).toBe(`https://example.test/${s3Key}.display.jpg`);
+    expect(body).not.toHaveProperty("originalUrl");
+    expect(presignGet).toHaveBeenCalledOnce();
+  });
   it("caps the read URL at the photo's remaining 30-day retention", async () => {
     const twentyNineDaysAgo = new Date(
       Date.now() - (29 * 24 * 60 * 60 + 23 * 60 * 60) * 1000,

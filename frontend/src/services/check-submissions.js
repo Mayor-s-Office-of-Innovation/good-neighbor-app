@@ -146,13 +146,12 @@ export async function resumeCheckSubmissions({ uploads = true } = {}) {
         !["manual", "blocked"].includes(check.finalizationRecovery?.state)
       ) {
         waiting = true;
-        if (!offline)
+        if (!offline && check.finalizationRecovery?.nextAttemptAt)
           delay = Math.min(
             delay,
             Math.max(
               1000,
-              (check.finalizationRecovery?.nextAttemptAt ||
-                Date.now() + WAITING_RETRY_MS) - Date.now(),
+              check.finalizationRecovery.nextAttemptAt - Date.now(),
             ),
           );
       }

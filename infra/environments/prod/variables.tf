@@ -120,9 +120,9 @@ variable "setup_code_dev_dkim_tokens" {
 variable "alarm_emails" {
   description = "Email addresses subscribed to the CloudWatch alarm SNS topics (home region + us-east-1). Each address receives one confirmation email per topic. Empty = topics exist, nobody is notified."
   type        = list(string)
-  # SNS delivers to both simultaneously; primary/secondary response ownership
-  # and acknowledgment are documented in the observability runbook.
-  default = ["aaron.hans@sf.gov", "beaudry.kock@sfgov.org"]
+  # SNS delivers to every address simultaneously; response ownership and
+  # acknowledgment are documented in the observability runbook.
+  default = ["aaron.hans@sf.gov", "beaudry.mikhail@sfdph.org"]
 }
 
 variable "duplicate_alarm_route_confirmed" {
@@ -141,4 +141,42 @@ variable "posthog_digest_route_confirmed" {
   description = "Cut PostHog warnings over to the digest only after both forwarding paths and actual digest receipt are verified in this environment."
   type        = bool
   default     = false
+}
+
+# The production state bucket, key and lock table are named in the GitHub
+# Environment, not in this repository. The deploy and plan workflows pass them
+# in. With the bucket or key left empty (a local validate, a test), no plan role
+# is created.
+variable "terraform_state_bucket" {
+  description = "Name of the bucket holding this environment's Terraform state. Set with terraform_state_kms_key_alias to create the read-only plan role for plan-prod.yml."
+  type        = string
+  default     = ""
+}
+
+variable "terraform_lock_table" {
+  description = "Name of the DynamoDB table that locks this environment's Terraform state. The plan role reads the state's checksum from it, so a plan checks the same checksum a deploy does."
+  type        = string
+  default     = ""
+}
+
+variable "terraform_state_kms_key_alias" {
+  description = "Alias (alias/...) of the KMS key that encrypts this environment's Terraform state."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.terraform_state_kms_key_alias == "" || can(regex("^alias/[a-zA-Z0-9/_-]+$", var.terraform_state_kms_key_alias))
+    error_message = "terraform_state_kms_key_alias must be empty or a KMS alias name beginning with alias/."
+  }
+}
+
+variable "provisioning_vercel_oidc" {
+  description = "Vercel OIDC identity for the Good Neighbor provisioning integration. Null disables access."
+  type = object({
+    team        = string
+    project     = string
+    environment = string
+    issuer_mode = optional(string, "team")
+  })
+  default = null
 }

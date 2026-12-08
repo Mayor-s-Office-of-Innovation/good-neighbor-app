@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { parseHubDate, parseSentHubDate } from "./sf311-dates.js";
+import { parseInstant } from "../lib/instants.js";
 /** @type {Record<string, string>} */
 // Display text in this module is also exported for the frontend's translation
 // catalog generator (frontend/scripts/i18n-rulebook.mjs); the API keeps sending
@@ -190,9 +192,8 @@ export function findServiceRequest(body, srNum) {
 /** @param {...unknown} values */
 function validDate(...values) {
   for (const value of values) {
-    const text = clean(value);
-    if (text && Number.isFinite(Date.parse(text)))
-      return new Date(text).toISOString();
+    const instant = parseHubDate(value);
+    if (instant) return instant;
   }
   return "";
 }
@@ -392,11 +393,17 @@ export function normalizeSf311Detail({
     (closedReasonCode ? "4" : "") ||
     (STATUS_NAMES[recordStatusCode] ? recordStatusCode : "9");
   const status = STATUS_NAMES[statusCode] || "Open";
-  const submittedAt = validDate(
-    record.SourceAgencyReceiveDate,
-    record.ToHubDate,
-    task.createdAt,
-  );
+  const submittedAt =
+    parseSentHubDate(record.SourceAgencyReceiveDate, [
+      task.createdAt,
+      task.deliberate311AcceptedAt,
+      ...(Array.isArray(task.appActionResults)
+        ? task.appActionResults
+        : []
+      ).map((result) => result?.recordedAt),
+    ]) ||
+    validDate(record.ToHubDate) ||
+    parseInstant(task.createdAt);
   const maxHours = Number(task.maxAcceptableResponseHours);
   const expectedResponseAt =
     maxHours > 0 && submittedAt

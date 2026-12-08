@@ -14,10 +14,10 @@
 // relevant deployment artifact so its zip is self-contained. On the deploy runner,
 // `npm ci` resolves the linux-x64 binaries via sharp's optionalDependencies.
 //
-// `@duckdb/node-api` (analytics convert + report + query lambdas) gets the
+// `@duckdb/node-api` (analytics convert + report + query + projection lambdas) gets the
 // same treatment: native `.node` binding + platform-specific `libduckdb.dylib`
 // in `@duckdb/node-bindings-<platform>`, kept external and copied into
-// dist/analytics-convert/, dist/analytics-report/ and dist/analytics-query/. On the deploy runner
+// dist/analytics-convert/, dist/analytics-report/, dist/analytics-query/ and dist/analytics-projection/. On the deploy runner
 // `npm ci` resolves the linux binaries via the platform packages'
 // optionalDependencies (same mechanism as @img/*).
 
@@ -57,7 +57,7 @@ const entries = [
   {
     name: "sf311-worker",
     entry: resolve(backendRoot, "src/lambda/sf311-worker.js"),
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "warning-digest",
@@ -71,7 +71,7 @@ const entries = [
   {
     name: "duplicate-worker",
     entry: resolve(backendRoot, "src/lambda/duplicate-worker.js"),
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "api",
@@ -105,7 +105,7 @@ const entries = [
     entry: resolve(backendRoot, "src/lambda/worker.js"),
     // Native addons can't be bundled — keep the import as a runtime require
     // resolved against the copied node_modules (see copy step below).
-    external: ["sharp"],
+    external: ["sharp", "libheif-js"],
   },
   {
     name: "analytics-export",
@@ -123,10 +123,15 @@ const entries = [
     external: ["@duckdb/node-api", "@duckdb/node-bindings"],
   },
   {
-    // Admin analytics API (catalog + raw SQL) — its own function so DuckDB
-    // never rides in the app api bundle.
+    // Insights API and report jobs — its own function so DuckDB never rides
+    // in the app api bundle.
     name: "analytics-query",
     entry: resolve(backendRoot, "src/lambda/analytics-query.js"),
+    external: ["@duckdb/node-api", "@duckdb/node-bindings"],
+  },
+  {
+    name: "analytics-projection",
+    entry: resolve(backendRoot, "src/lambda/analytics-projection.js"),
     external: ["@duckdb/node-api", "@duckdb/node-bindings"],
   },
 ];
@@ -167,35 +172,34 @@ if (!fontSrc) {
     "[build-lambdas] @fontsource/noto-sans not found — compliance letters would fail to render",
   );
 }
-const fontDist = join(
-  distDir,
-  "worker",
-  "node_modules",
-  "@fontsource",
-  "noto-sans",
-);
-await mkdir(join(fontDist, "files"), { recursive: true });
-await Promise.all([
-  cp(join(fontSrc, "package.json"), join(fontDist, "package.json")),
-  cp(join(fontSrc, "LICENSE"), join(fontDist, "LICENSE")),
-  ...[
-    "latin",
-    "latin-ext",
-    "vietnamese",
-    "greek",
-    "greek-ext",
-    "cyrillic",
-    "cyrillic-ext",
-  ].flatMap((subset) =>
-    [400, 700].map((weight) => {
-      const file = `noto-sans-${subset}-${weight}-normal.woff`;
-      return cp(join(fontSrc, "files", file), join(fontDist, "files", file));
-    }),
-  ),
-]);
-console.log(
-  "[build-lambdas] copied @fontsource/noto-sans into dist/worker/node_modules/",
-);
+for (const target of ["worker", "analytics-query"]) {
+  const fontDist = join(
+    distDir,
+    target,
+    "node_modules",
+    "@fontsource",
+    "noto-sans",
+  );
+  await mkdir(join(fontDist, "files"), { recursive: true });
+  await Promise.all([
+    cp(join(fontSrc, "package.json"), join(fontDist, "package.json")),
+    cp(join(fontSrc, "LICENSE"), join(fontDist, "LICENSE")),
+    ...[
+      "latin",
+      "latin-ext",
+      "vietnamese",
+      "greek",
+      "greek-ext",
+      "cyrillic",
+      "cyrillic-ext",
+    ].flatMap((subset) =>
+      [400, 700].map((weight) => {
+        const file = `noto-sans-${subset}-${weight}-normal.woff`;
+        return cp(join(fontSrc, "files", file), join(fontDist, "files", file));
+      }),
+    ),
+  ]);
+}
 
 const sharpSrc = findPkg("sharp");
 if (!sharpSrc) {
@@ -238,12 +242,14 @@ if (!sharpSrc) {
   }
 }
 
-// Keep the HEIC WASM decoder self-contained and lazy-loaded in the API only.
+// Every image processor can decode HEIC; keep the WASM codec external and lazy.
 const heifSrc = findPkg("libheif-js");
 if (!heifSrc) throw new Error("[build-lambdas] libheif-js not found");
-await cp(heifSrc, join(distDir, "api", "node_modules", "libheif-js"), {
-  recursive: true,
-});
+for (const target of sharpTargets) {
+  await cp(heifSrc, join(distDir, target, "node_modules", "libheif-js"), {
+    recursive: true,
+  });
+}
 
 // Copy @duckdb/node-api + its native bindings into the analytics dists.
 // Same resolution logic as sharp: workspace-root node_modules first.
@@ -260,6 +266,7 @@ const duckTargets = [
   "analytics-convert",
   "analytics-report",
   "analytics-query",
+  "analytics-projection",
 ];
 // Lambda nodejs24.x runs on x86_64 glibc (AL2023) unless explicitly configured
 // for arm64 — keep this in sync with the Terraform Lambda architectures.

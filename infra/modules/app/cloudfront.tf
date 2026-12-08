@@ -74,6 +74,7 @@ resource "aws_cloudfront_function" "frontend_spa_rewrite" {
     // it is listed so a request that misses it is never served the SPA.
     if (uri.indexOf("/v1/") === 0 ||
         uri.indexOf("/app/v1/") === 0 ||
+        uri.indexOf("/integrations/v1/") === 0 ||
         uri.indexOf("/site-code") === 0 ||
         uri.indexOf("/health") === 0 ||
         uri.indexOf("/checks/") === 0) {
@@ -223,6 +224,17 @@ resource "aws_cloudfront_distribution" "frontend" {
   }
 
   ordered_cache_behavior {
+    path_pattern               = "/integrations/v1/*"
+    target_origin_id           = "api-gateway"
+    viewer_protocol_policy     = "https-only"
+    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods             = ["GET", "HEAD", "OPTIONS"]
+    cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+  }
+
+  ordered_cache_behavior {
     path_pattern               = "/site-code"
     target_origin_id           = "api-gateway"
     viewer_protocol_policy     = "redirect-to-https"
@@ -363,21 +375,17 @@ resource "aws_cloudfront_distribution" "admin" {
   tags = var.tags
 }
 
-# Kept from when CloudFront standard logging (removed 2026-10-22, it recorded
-# viewer IPs) delivered here via an ACL grant. The remaining S3 server-access
-# logging also accepts the log-delivery ACL path, so this stays as-is rather
-# than flipping to BucketOwnerEnforced, which would also require a
-# logging.s3.amazonaws.com bucket policy (see infra/bootstrap/prod-state).
+# S3 server-access log delivery uses the logging.s3.amazonaws.com bucket policy
+# in main.tf (matching infra/bootstrap/prod-state), so ACLs stay disabled.
 resource "aws_s3_bucket_ownership_controls" "access_logs" {
-  #checkov:skip=CKV2_AWS_65:ACLs stay enabled so S3 server-access log delivery to this bucket keeps its ACL-based path; no viewer-facing objects live here.
   bucket = aws_s3_bucket.access_logs.id
 
   rule {
-    object_ownership = "BucketOwnerPreferred"
+    object_ownership = "BucketOwnerEnforced"
   }
 }
 
-# Only this CloudFront distribution may read the frontend bucket.
+# Only this CloudFront distribution may read the frontend bucket; require TLS.
 resource "aws_s3_bucket_policy" "frontend" {
   bucket = aws_s3_bucket.frontend.id
 
@@ -395,9 +403,26 @@ resource "aws_s3_bucket_policy" "frontend" {
             "AWS:SourceArn" = aws_cloudfront_distribution.frontend.arn
           }
         }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.frontend.arn,
+          "${aws_s3_bucket.frontend.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })
+
+  depends_on = [aws_s3_bucket_public_access_block.frontend]
 }
 
 resource "aws_s3_bucket_policy" "admin_frontend" {
@@ -417,7 +442,24 @@ resource "aws_s3_bucket_policy" "admin_frontend" {
             "AWS:SourceArn" = aws_cloudfront_distribution.admin.arn
           }
         }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.admin_frontend.arn,
+          "${aws_s3_bucket.admin_frontend.arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })
+
+  depends_on = [aws_s3_bucket_public_access_block.admin_frontend]
 }

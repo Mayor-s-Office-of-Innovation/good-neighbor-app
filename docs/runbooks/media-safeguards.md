@@ -3,7 +3,10 @@
 Captured photos are private, KMS-encrypted S3 objects. Clients receive five-minute,
 single-key PUT URLs; registration verifies the object's type, exact byte count, and signed
 declared-size metadata. Analyzer input is independently decoded and re-encoded as JPEG, which
-strips metadata and applies orientation while enforcing byte, pixel, edge, and single-page limits.
+strips metadata and applies orientation while enforcing byte, pixel, and edge limits.
+JPEG, PNG and WebP are decoded by sharp. HEIC/HEIF uses the shared HEVC decoder,
+selecting the primary photo (not auxiliary depth/thumbnail images) before normalization.
+The original upload remains unchanged in private S3.
 
 ## Limits
 
@@ -64,18 +67,25 @@ To find the source, check the two log markers:
 - `MediaRejected` (perimeter-check worker only) carries the safe IDs: `siteId`, `checkId`,
   `artifactId`, and `reason`. Use it when the burst is on perimeter checks.
 - `ImageRejected` (every Lambda that runs downscale) carries `reason`, `stage` (`signature`: the
-  leading bytes are not an accepted JPEG/PNG/WebP, or the file is HEIC/HEIF, so sharp never parsed
-  it; `decode`:
-  sharp rejected it), `declaredType`, `signature`, `brand` (the container brand for HEIC-family
+  leading bytes are unsupported or disagree with the declared type; `decode`: sharp or the
+  HEIC decoder rejected the file), `declaredType`, `signature`, `brand` (the container brand for HEIC-family
   files), and the byte size. It has no Site or upload IDs, so narrow it down by the Lambda log group
   and the time window. Find entries with CloudWatch Logs Insights:
   `filter marker = "ImageRejected" | stats count() by stage, reason, declaredType, brand`.
 
-HEIC/HEIF photos are always rejected by downscale at the `signature` stage. The libvips bundled
-with sharp has no HEVC decoder, so it cannot decode a real HEIC photo, and the only HEIF it can
-decode is AVIF, which an uploader can disguise as HEIC. A steady stream of `declaredType:
-"image/heic"` rejections therefore means users are uploading HEIC photos on a path that needs them
-converted first, not an attack.
+HEIC/HEIF is accepted on check-artifact and task-update uploads. Registration
+decodes it once into a JPEG display copy; analysis, duplicate matching, thumbnails
+and 311 model inputs read that copy. The original bytes are retained. The decoder rejects AVIF, including AV1 files disguised with HEIC brands.
+HEIC input is limited to 10 MiB, 40 million pixels and 12,000 pixels per edge.
+
+A rejection with `declaredType=image/jpeg` and `signature=image/heic` means
+the label and bytes disagree. The corrected browser inspects the file header and
+uses its actual type; it never fixes this by just renaming HEIC to JPEG. Pending
+local uploads with a mismatched checkpoint get a new reservation. Already registered
+objects with incorrect metadata still fail validation and need separate, deliberate
+recovery; deploying codec support does not rewrite historical objects. Retry,
+queue and alarm policies are unchanged. Regular alarm bursts can reflect repeated
+processing of the same files without any new user activity.
 
 `MediaQuotaExceeded` alarms after five rejected reservations in five minutes. Determine which
 check or device counter is near its conditional limit from the Site's
@@ -281,8 +291,8 @@ Terraform creates a warning-only AWS COST budget per UTC day: **USD 50 in PROD**
 and **USD 100 in DEV**. The shared module's `daily_cost_warning_usd` input controls
 both the budget amount and the absolute ACTUAL-cost notification threshold.
 PROD explicitly sets 50; DEV retains the default of 100. Notifications go to
-`alarm_emails`: `aaron.hans@sf.gov` (primary) and `beaudry.kock@sfgov.org` (secondary)
-in PROD, and the independently configured DEV list. Budget notifications are
+the PROD `alarm_emails` list (Mayor's Office of Innovation responders) and the
+independently configured DEV list. Budget notifications are
 configured directly as email subscribers, separately from the two SNS topic
 confirmations. It has no budget actions and cannot stop uploads, revoke
 permissions, or throttle processing.
@@ -383,10 +393,11 @@ log the assessment text. `sizeRejected: false` means only that the size check pa
 not that evaluation succeeded.
 
 In Terraform (`infra/modules/app/main.tf`), only the Common Rule Set's
-`SizeRestrictions_BODY` action is changed to Count. A subsequent label rule restores
-its block except for exact `POST /v1/assessments:evaluate` and
-`POST /admin/v1/site-imports/preview` requests. The CSV handler enforces a decoded
-1 MiB file limit and 500 rows; JSON encoding adds transport bytes. Other managed
+`SizeRestrictions_BODY` and `SizeRestrictions_QUERYSTRING` actions are changed to Count.
+A label rule restores the body block except for exact `POST /v1/assessments:evaluate`,
+`POST /admin/v1/site-imports/preview` and Insights report and trends POSTs. Another
+restores the 2 KB query-string block except for Insights `GET /admin/v1/reporting/*`
+reads. The CSV handler enforces a decoded 1 MiB file limit and 500 rows; JSON encoding adds transport bytes. Other managed
 rules and rate limits remain active. CloudFront's WAF inspection window is 64 KiB:
 it covers the evaluation body and only the first 64 KiB of larger CSV import
 requests. Inspection above the default 16 KiB incurs additional WAF charges.
@@ -420,8 +431,9 @@ fields @timestamp, httpRequest.httpMethod, httpRequest.uri,
 ```
 
 For managed-rule blocks, expand `ruleGroupList` to find the inner terminating rule.
-For size blocks outside the two exempt POST routes, the top-level rule remains
-`BodySizeRestrictionsOutsideAssessmentEvaluation`. WAF's CloudFront request ID is
+For size blocks outside the exempt routes, the top-level rule is
+`BodySizeRestrictionsOutsideAssessmentEvaluation` for bodies and
+`QueryStringSizeRestrictionsOutsideInsightsReads` for query strings. WAF's CloudFront request ID is
 not the API Gateway request ID; correlate with time, route, and available identifiers.
 
 In the API Lambda log group (app region), measure assessment sizes:

@@ -11,7 +11,20 @@ const { send, enqueueTranslateArtifact } = vi.hoisted(() => ({
   send: vi.fn(),
   enqueueTranslateArtifact: vi.fn(async () => true),
 }));
-vi.mock("../db.js", () => ({ ddb: { send } }));
+const readPolicy = vi.fn(
+  /** @type {(command: GetCommand) => Promise<{Item?: Record<string, unknown>}>} */ (
+    async () => ({})
+  ),
+);
+vi.mock("../db.js", () => ({
+  ddb: {
+    send: (/** @type {any} */ command) =>
+      command instanceof GetCommand &&
+      command.input.ProjectionExpression === "pk, policyBinding"
+        ? readPolicy(command)
+        : send(command),
+  },
+}));
 // Shared-link validation is exercised in duplicates/links.test.js; these handler
 // tests isolate request/response and existing completion behavior.
 vi.mock("../analysis/duplicates/links.js", () => ({
@@ -90,6 +103,47 @@ describe("guidance handlers", () => {
     delete process.env.GNP_311_SUBMISSION_ENABLED;
   });
 
+  it.each([
+    "",
+    null,
+    "2026-02-30T12:00:00Z",
+    "2026-12-03 16:55:10",
+    "2099-01-01T00:00:00Z",
+  ])(
+    "stores receipt time when reportedAt is %j, keeping the assessment",
+    async (reportedAt) => {
+      send.mockResolvedValue({});
+      const before = Date.now();
+      const result = await invoke(
+        evaluateAssessment,
+        event({ body: { reportedAt, conditions: [] } }),
+      );
+      expect(result.statusCode).toBe(201);
+      const stored = JSON.stringify(send.mock.calls).match(
+        /"reportedAt":"([^"]+)"/,
+      )?.[1];
+      expect(Date.parse(String(stored))).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(String(stored))).toBeLessThanOrEqual(Date.now());
+    },
+  );
+
+  it("keeps an analyzer timestamp with microseconds", async () => {
+    send.mockResolvedValue({});
+    const result = await invoke(
+      evaluateAssessment,
+      event({
+        body: {
+          reportedAt: "2026-12-03T10:00:00.123456+00:00",
+          conditions: [],
+        },
+      }),
+    );
+    expect(result.statusCode).toBe(201);
+    expect(JSON.stringify(send.mock.calls)).toContain(
+      '"reportedAt":"2026-12-03T10:00:00.123Z"',
+    );
+  });
+
   it.each([false, true])(
     "accepts 64 KiB of JSON (base64: %s)",
     async (encoded) => {
@@ -160,6 +214,14 @@ describe("guidance handlers", () => {
   });
 
   it("evaluates an analyzer-style assessment and persists guidance records", async () => {
+    readPolicy.mockResolvedValueOnce({
+      Item: {
+        policyBinding: {
+          policyVersion: "actions-escalations-v10",
+          rubricVersion: "2.0.0",
+        },
+      },
+    });
     mockTaskShortIdAllocation();
     send.mockResolvedValueOnce({});
 
@@ -207,6 +269,8 @@ describe("guidance handlers", () => {
     expect(writes[0].Put.Item).toMatchObject({
       pk: "SITE#site-1",
       sk: "ASSESSMENT#asm-1",
+      policyVersion: "actions-escalations-v10",
+      rubricVersion: "2.0.0",
       checkId: "chk-1",
       grade: "Poor",
       reportedAt: "2026-08-18T12:00:00.000Z",
@@ -254,6 +318,39 @@ describe("guidance handlers", () => {
         },
       ],
     });
+  });
+
+  it("uses one binding read for repeated evaluations of the same check", async () => {
+    readPolicy.mockClear();
+    readPolicy.mockResolvedValueOnce({
+      Item: {
+        policyBinding: {
+          rubricId: "good-neighbor-app",
+          rubricVersion: "2.0.0",
+          policyVersion: "actions-escalations-v10",
+        },
+      },
+    });
+    send.mockResolvedValue({});
+    for (const assessmentId of ["pinned-first", "pinned-second"]) {
+      const result = await invoke(
+        evaluateAssessment,
+        event({
+          body: {
+            assessmentId,
+            checkId: "repeated-pinned-check",
+            rubricVersion: "ignored-client-version",
+            conditions: [],
+          },
+        }),
+      );
+      expect(result.statusCode).toBe(201);
+      expect(parse(result).assessment).toMatchObject({
+        rubricVersion: "2.0.0",
+        policyVersion: "actions-escalations-v10",
+      });
+    }
+    expect(readPolicy).toHaveBeenCalledTimes(1);
   });
 
   it("does not enqueue translation when the evaluate has no check", async () => {

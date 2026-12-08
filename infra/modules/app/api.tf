@@ -1,14 +1,15 @@
 # API Gateway v2 HTTP API fronting the api Lambda. One integration for the app
 # routes — every key in api_routes targets it, and the Lambda dispatches on
-# event.routeKey — plus a second integration for the admin analytics routes,
+# event.routeKey — plus a second integration for the admin Insights routes,
 # which a dedicated DuckDB-carrying Lambda serves (analytics.tf), and a third
 # for the anonymous best-effort intakes (intake_routes → the intake Lambda,
 # lambda.tf), isolated so PostHog latency never consumes api concurrency, and
 # Lambda-free ones for client analytics events and error reports
-# (client-events.tf → SQS). No authorizer for
-# MVP — the site-code flow mints no Cognito JWT, so requests resolve to
-# DEMO_SITE_ID (tenant isolation lands with the deferred JWT authorizer). The
-# route set mirrors backend/scripts/local-api.mjs and backend/src/lambda/api.js.
+# (client-events.tf → SQS). Device routes attach the custom device-token
+# authorizer (ADR 0010), admin routes attach the Cognito JWT authorizer, and
+# only the explicit `route_is_open` bootstrap/health/intake routes are
+# anonymous. The route set mirrors backend/scripts/local-api.mjs and
+# backend/src/lambda/api.js.
 
 locals {
   api_routes = [
@@ -96,8 +97,25 @@ locals {
     "GET /admin/v1/system-status/{siteId}/{kind}",
     "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}",
     "GET /admin/v1/system-status/{siteId}/duplicates/{taskId}",
+    "GET /admin/v1/sites/{siteId}/complaints/{complaintId}",
+    "GET /admin/v1/sites/{siteId}/record-photos",
     "GET /admin/v1/profile",
     "PUT /admin/v1/profile",
+    "GET /admin/v1/policy/draft",
+    "PUT /admin/v1/policy/draft",
+    "DELETE /admin/v1/policy/draft",
+    "POST /admin/v1/policy/draft/reset",
+    "POST /admin/v1/policy/draft/start",
+    "POST /admin/v1/policy/draft/review-translations",
+    "POST /admin/v1/policy/validate",
+    "POST /admin/v1/policy/translations",
+    "POST /admin/v1/policy/preview",
+    "POST /admin/v1/policy/import",
+    "POST /admin/v1/policy/releases",
+    "GET /admin/v1/policy/releases",
+    "GET /admin/v1/policy/releases/{releaseId}",
+    "POST /admin/v1/policy/publish",
+    "POST /admin/v1/policy/rollback",
     "GET /admin/v1/admin-users",
     "POST /admin/v1/admin-users",
     "POST /admin/v1/admin-users/lookup",
@@ -183,13 +201,25 @@ locals {
     "GET /v1/311-media",
   ]
 
-  # Admin analytics (ADR 0013): served by aws_lambda_function.analytics_query,
+  # Admin Insights (ADR 0013): served by aws_lambda_function.analytics_query,
   # never the app api function — DuckDB + a 2 GB footprint stay out of the
-  # operational path. Mirrors backend/src/lambda/analytics-query.js.
+  # operational path. analytics-query.test.js fails if this list and
+  # reportingRoutes in backend/src/handlers/admin-reporting.js differ.
   analytics_routes = [
-    "GET /admin/v1/analytics/queries",
-    "POST /admin/v1/analytics/queries/{queryId}",
-    "POST /admin/v1/analytics/query",
+    "GET /admin/v1/reporting/overview",
+    "GET /admin/v1/reporting/sites/{siteId}",
+    "GET /admin/v1/reporting/issues",
+    "GET /admin/v1/reporting/issues/{issueId}",
+    "GET /admin/v1/reporting/activity",
+    "GET /admin/v1/reporting/checks",
+    "GET /admin/v1/reporting/checks/{checkId}",
+    "GET /admin/v1/reporting/scope-options",
+    "POST /admin/v1/reporting/trends",
+    "POST /admin/v1/reporting/exports",
+    "POST /admin/v1/reports/insights",
+    "GET /admin/v1/reports/insights",
+    "GET /admin/v1/reports/{jobId}",
+    "DELETE /admin/v1/reports/{jobId}",
   ]
 
   # Best-effort public intakes, served by the intake Lambda (lambda.tf) and
@@ -318,7 +348,7 @@ resource "aws_apigatewayv2_route" "routes" {
   }
 }
 
-# Admin analytics routes: always the admin JWT authorizer, always the
+# Admin Insights routes: always the admin JWT authorizer, always the
 # analytics-query integration. Kept as a separate resource so the app route
 # set above stays a plain list.
 resource "aws_apigatewayv2_route" "analytics" {
@@ -413,6 +443,15 @@ resource "aws_apigatewayv2_stage" "default" {
     route_key              = aws_apigatewayv2_route.client_intake["client_errors"].route_key
     throttling_burst_limit = 40
     throttling_rate_limit  = 20
+  }
+
+  dynamic "route_settings" {
+    for_each = aws_apigatewayv2_route.provisioning
+    content {
+      route_key              = route_settings.value.route_key
+      throttling_burst_limit = 10
+      throttling_rate_limit  = 5
+    }
   }
 
   default_route_settings {

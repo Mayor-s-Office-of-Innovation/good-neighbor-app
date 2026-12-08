@@ -59,6 +59,7 @@ module "app" {
   source                                 = "../../modules/app"
   setup_code_email_identity_arn          = aws_sesv2_email_identity.setup_codes.arn
   provider_app_url                       = "https://${local.frontend_domain_name}/"
+  provisioning_vercel_oidc               = var.provisioning_vercel_oidc
   # The authenticated relay was verified directly against Proofpoint before enablement.
   provision_city_smtp_relay_foundation = true
   enable_city_smtp_relay               = true
@@ -79,6 +80,7 @@ module "app" {
   # Measured saturation of the shared 3/s gate; production keeps the module default.
   duplicate_worker_maximum_concurrency = 20
   enable_duplicate_detection           = var.enable_duplicate_detection
+  enable_policy_editor                 = var.enable_policy_editor
   enable_cloudwatch_omni               = var.enable_cloudwatch_omni
   cloudwatch_omni_members              = var.cloudwatch_omni_members
   cloudwatch_omni_sso_permission_sets  = var.cloudwatch_omni_sso_permission_sets
@@ -101,4 +103,9 @@ module "app" {
   media_signing_public_key_pem    = var.media_signing_public_key_pem
   duplicate_alarm_route_confirmed = var.duplicate_alarm_route_confirmed
   posthog_digest_route_confirmed  = var.posthog_digest_route_confirmed
+
+  # Dev only: plan-dev.yml plans dev, and prod plans run in its own deploy job.
+  plan_role_github_subject = "repo:Mayor-s-Office-of-Innovation/good-neighbor-app:environment:dev-plan"
+  plan_role_state_object   = "good-neighbor-app-terraform-state/dev/terraform.tfstate"
+  plan_role_lock_table     = "good-neighbor-app-terraform-locks"
 }

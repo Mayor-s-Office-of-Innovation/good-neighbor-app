@@ -66,7 +66,7 @@ const warned = new Set();
  * @param {string} id
  * @returns {Promise<Catalog>}
  */
-async function loadCatalog(id) {
+export async function loadCatalog(id) {
   const cached = catalogs.get(id);
   if (cached) return cached;
   const loader = loaders[id];

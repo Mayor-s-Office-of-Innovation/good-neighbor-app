@@ -97,14 +97,14 @@ export async function sendSetupCodeEmail(email) {
 /**
  * Send a single-Site Manager enrollment link. The token may appear in the
  * outbound message but never in logs.
- * @param {{ to: string, managerName: string, siteName: string, enrollmentUrl: string, enrollmentCode?: string, expiresAt: string }} email
+ * @param {{ to: string, managerName: string, siteName: string, enrollmentUrl: string, enrollmentCode?: string, expiresAt: string, team?: boolean, provisioning?: boolean }} email
  * @returns {Promise<{ provider: "log" | "ses" | "smtp", messageId: string }>}
  */
 export async function sendManagerEnrollmentEmail(email) {
   const isLambda = Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
   const localPreview = !isLambda && Boolean(process.env.LOCAL_API_PORT);
   const metadata = {
-    marker: "manager_enrollment_email",
+    marker: email.team ? "team_enrollment_email" : "manager_enrollment_email",
     deliveryMode: email.enrollmentCode ? "code" : "link",
     contactHash: createHash("sha256")
       .update(email.to.trim().toLowerCase())
@@ -120,11 +120,12 @@ export async function sendManagerEnrollmentEmail(email) {
         provider: "log",
         status: "preview",
         messageId,
-        localOpenUrl: email.enrollmentUrl,
+        ...(!email.provisioning ? { localOpenUrl: email.enrollmentUrl } : {}),
       }),
     );
     return { provider: "log", messageId };
   }
+  let transportStarted = false;
   try {
     const from = process.env.SETUP_CODE_EMAIL_FROM;
     if (!from) throw new Error("Missing email sender");
@@ -153,9 +154,20 @@ export async function sendManagerEnrollmentEmail(email) {
       expires,
       scope: email.siteName,
     });
-    const text = `Hello ${email.managerName},\n\nYou've been assigned as a site manager for ${email.siteName} under the Good Neighbor policy.\n\nThe Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.\n\n${instructions}\n\n${email.enrollmentUrl}\n\n${expiry}\n\nThank you,\n\n- The Good Neighbor app team -`;
-    const html = `<p>Hello ${escapeHtml(email.managerName)},</p><p>You've been assigned as a site manager for ${escapeHtml(email.siteName)} under the Good Neighbor policy.</p><p>The Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.</p><p>${escapeHtml(instructions)}</p><p><a href="${escapeHtml(email.enrollmentUrl)}">${escapeHtml(email.enrollmentUrl)}</a></p><p>${escapeHtml(expiry)}</p><p>Thank you,</p><p>- The Good Neighbor app team -</p>`;
+    const text = email.team
+      ? [
+          t("enrollment.email.team", { site: email.siteName }),
+          instructions,
+          email.enrollmentUrl,
+          expiry,
+        ].join("\n\n")
+      : `Hello ${email.managerName},\n\nYou've been assigned as a site manager for ${email.siteName} under the Good Neighbor policy.\n\nThe Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.\n\n${instructions}\n\n${email.enrollmentUrl}\n\n${expiry}\n\nThank you,\n\n- The Good Neighbor app team -`;
+    const html = email.team
+      ? `<p>${escapeHtml(t("enrollment.email.team", { site: email.siteName }))}</p><p>${escapeHtml(instructions)}</p><p><a href="${escapeHtml(email.enrollmentUrl)}">${escapeHtml(email.enrollmentUrl)}</a></p><p>${escapeHtml(expiry)}</p>`
+      : `<p>Hello ${escapeHtml(email.managerName)},</p><p>You've been assigned as a site manager for ${escapeHtml(email.siteName)} under the Good Neighbor policy.</p><p>The Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.</p><p>${escapeHtml(instructions)}</p><p><a href="${escapeHtml(email.enrollmentUrl)}">${escapeHtml(email.enrollmentUrl)}</a></p><p>${escapeHtml(expiry)}</p><p>Thank you,</p><p>- The Good Neighbor app team -</p>`;
+    transportStarted = true;
     const response = await sendEmail({
+      ...(email.provisioning ? { singleAttempt: true } : {}),
       from,
       to: email.to,
       replyTo,
@@ -172,7 +184,7 @@ export async function sendManagerEnrollmentEmail(email) {
       }),
     );
     return response;
-  } catch {
+  } catch (cause) {
     console.error(
       JSON.stringify({
         ...metadata,
@@ -181,15 +193,40 @@ export async function sendManagerEnrollmentEmail(email) {
         status: "failed",
       }),
     );
-    throw new Error("Manager enrollment email delivery failed");
+    throw enrollmentDeliveryError(
+      "Manager enrollment email delivery failed",
+      transportStarted,
+      cause,
+      email.provisioning === true,
+    );
   }
+}
+
+/** @param {string} message @param {boolean} transportStarted @param {unknown} cause @param {boolean} singleAttempt */
+function enrollmentDeliveryError(
+  message,
+  transportStarted,
+  cause,
+  singleAttempt,
+) {
+  const failure =
+    /** @type {{ emailNotSubmitted?: boolean, $metadata?: { httpStatusCode?: number } }} */ (
+      cause
+    );
+  const status = failure?.$metadata?.httpStatusCode ?? 0;
+  const rejectedBySes =
+    singleAttempt && status >= 400 && status < 500 && status !== 408;
+  return Object.assign(new Error(message), {
+    emailNotSubmitted:
+      !transportStarted || failure?.emailNotSubmitted === true || rejectedBySes,
+  });
 }
 
 /**
  * Send one provider-wide Manager enrollment link. The active Site set is
  * resolved again at redemption, so the message states the current count but
  * does not enumerate Sites or promise that a stale count will be used.
- * @param {{ to:string, managerName:string, providerName:string, siteCount:number, enrollmentUrl:string, enrollmentCode?:string, expiresAt:string }} email
+ * @param {{ to:string, managerName:string, providerName:string, siteCount:number, enrollmentUrl:string, enrollmentCode?:string, expiresAt:string, provisioning?:boolean }} email
  * @returns {Promise<{ provider: "log" | "ses" | "smtp", messageId: string }>}
  */
 export async function sendProviderManagerEnrollmentEmail(email) {
@@ -213,11 +250,12 @@ export async function sendProviderManagerEnrollmentEmail(email) {
         provider: "log",
         status: "preview",
         messageId,
-        localOpenUrl: email.enrollmentUrl,
+        ...(!email.provisioning ? { localOpenUrl: email.enrollmentUrl } : {}),
       }),
     );
     return { provider: "log", messageId };
   }
+  let transportStarted = false;
   try {
     const from = process.env.SETUP_CODE_EMAIL_FROM;
     if (!from) throw new Error("Missing email sender");
@@ -244,7 +282,9 @@ export async function sendProviderManagerEnrollmentEmail(email) {
     });
     const text = `Hello ${email.managerName},\n\nYou've been assigned as a manager for ${email.providerName} under the Good Neighbor policy. At the time this invitation was issued, the Provider had ${sites}.${siteVerification}\n\nThe Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.\n\n${instructions}\n\n${email.enrollmentUrl}\n\n${expiry}\n\nThank you,\n\n- The Good Neighbor app team -`;
     const html = `<p>Hello ${escapeHtml(email.managerName)},</p><p>You've been assigned as a manager for ${escapeHtml(email.providerName)} under the Good Neighbor policy. At the time this invitation was issued, the Provider had ${escapeHtml(sites)}.${escapeHtml(siteVerification)}</p><p>The Good Neighbor app is a website that runs in any smartphone, tablet, or desktop PC/Mac browser. We recommend using it with a mobile device with a cellular connection, like a smartphone.</p><p>${escapeHtml(instructions)}</p><p><a href="${escapeHtml(email.enrollmentUrl)}">${escapeHtml(email.enrollmentUrl)}</a></p><p>${escapeHtml(expiry)}</p><p>Thank you,</p><p>- The Good Neighbor app team -</p>`;
+    transportStarted = true;
     const response = await sendEmail({
+      ...(email.provisioning ? { singleAttempt: true } : {}),
       from,
       to: email.to,
       replyTo,
@@ -261,7 +301,7 @@ export async function sendProviderManagerEnrollmentEmail(email) {
       }),
     );
     return response;
-  } catch {
+  } catch (cause) {
     console.error(
       JSON.stringify({
         ...metadata,
@@ -270,7 +310,12 @@ export async function sendProviderManagerEnrollmentEmail(email) {
         status: "failed",
       }),
     );
-    throw new Error("Provider Manager enrollment email delivery failed");
+    throw enrollmentDeliveryError(
+      "Provider Manager enrollment email delivery failed",
+      transportStarted,
+      cause,
+      email.provisioning === true,
+    );
   }
 }
 

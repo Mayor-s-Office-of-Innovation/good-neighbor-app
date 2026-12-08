@@ -53,9 +53,13 @@ locals {
       aws_cloudwatch_metric_alarm.manager_security_notification_failed.arn,
       aws_cloudwatch_metric_alarm.revocation_operation_partial.arn,
       aws_cloudwatch_metric_alarm.analytics_export_stalled.arn,
+      aws_cloudwatch_metric_alarm.insights_projection_stalled.arn,
+      aws_cloudwatch_metric_alarm.insights_jobs_dlq_not_empty.arn,
+      aws_cloudwatch_metric_alarm.insights_jobs_queue_backlog.arn,
     ],
     [for a in aws_cloudwatch_metric_alarm.lambda_errors : a.arn],
     [for a in aws_cloudwatch_metric_alarm.lambda_throttles : a.arn],
+    [for a in aws_cloudwatch_metric_alarm.stream_age : a.arn],
     aws_cloudwatch_metric_alarm.mail_manager_relay_failure[*].arn,
   )
 
@@ -272,14 +276,15 @@ locals {
     {
       type = "metric", x = 0, y = 30, width = 8, height = 6
       properties = {
-        title   = "Uptime: /health from Route53 (%)"
+        title   = "Uptime from Route53 (%)"
         region  = "us-east-1"
         view    = "timeSeries"
         stacked = false
         period  = 300
         stat    = "Average"
         metrics = [
-          ["AWS/Route53", "HealthCheckPercentageHealthy", "HealthCheckId", aws_route53_health_check.app.id, { label = "healthy checkers (%)" }],
+          ["AWS/Route53", "HealthCheckPercentageHealthy", "HealthCheckId", aws_route53_health_check.app.id, { label = "app /health: healthy checkers (%)" }],
+          ["AWS/Route53", "HealthCheckPercentageHealthy", "HealthCheckId", aws_route53_health_check.admin.id, { label = "admin page: healthy checkers (%)" }],
         ]
         yAxis = { left = { min = 0, max = 100, showUnits = false } }
       }

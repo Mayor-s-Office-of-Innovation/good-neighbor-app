@@ -23,11 +23,13 @@ resource "aws_route53_record" "frontend_caa" {
     }
   }
 
-  zone_id = each.value.zone_id
-  name    = each.value.name
-  type    = "CAA"
-  ttl     = 300
-  records = ["0 issue \"amazon.com\"", "0 issuewild \";\""]
+  # Take over identical records already created outside this Terraform.
+  allow_overwrite = true
+  zone_id         = each.value.zone_id
+  name            = each.value.name
+  type            = "CAA"
+  ttl             = 300
+  records         = ["0 issue \"amazon.com\"", "0 issuewild \";\""]
 }
 
 resource "aws_route53_record" "frontend_subdomain_delegation" {

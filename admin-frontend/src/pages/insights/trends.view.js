@@ -1,0 +1,627 @@
+import { t } from "../../../../frontend/src/i18n/i18n.js";
+import { escapeHtml as h } from "../../dom.js";
+import { adminApi } from "../../services/admin-api.js";
+import { periodApiParams, periodSearch, readPeriod } from "./insights-query.js";
+import { reportSignInError, sessionOf } from "./insights-session.js";
+import {
+  drawPeriodControl,
+  failedView,
+  failureText,
+  focusSoon,
+  formatCount,
+  freshnessView,
+  periodAlertRow,
+  periodClicked,
+  showLoaded,
+  showLoading,
+} from "./insights.templates.js";
+import {
+  CARE_KINDS,
+  careOptions,
+  activityWord,
+} from "./logged-activity.templates.js";
+import {
+  chartData,
+  loggedActivityCharts,
+  trendCharts,
+} from "./trends-charts.js";
+
+const GROUPS = [
+  "neighborhood",
+  "managerId",
+  "programId",
+  "providerId",
+  "department",
+];
+const ACTIONS = [
+  "onsite",
+  "call911",
+  "callSfacc",
+  "callSfpd",
+  "otherCall",
+  "file311",
+  "otherAction",
+];
+// The Trends API allows up to 50 individually chosen Sites and 50 values per group.
+const LIMIT = 50;
+const SCOPE_DEBOUNCE_MS = 300;
+
+/** @typedef {{ siteId: string, name: string | null, neighborhood: string | null } & Record<string, string | null>} Site */
+/** @typedef {{value: string, sites: number}} GroupOption */
+/** @typedef {{ sites: Site[], groups: Record<string, GroupOption[]> }} ScopeOptions */
+/** @typedef {{ checked: boolean, value: string, disabled: boolean } & HTMLElement} Control */
+/** @typedef {import("./insights-query.js").Period} Period */
+
+/** @param {string} key @param {Record<string, string>} [params] */
+const word = (key, params) => h(t(`admin.insights.trend.${key}`, params));
+/** @param {string} key */
+const groupLabel = (key) =>
+  key === "neighborhood" ? word(key) : h(t(`admin.insights.field.${key}`));
+
+class InsightsTrends extends HTMLElement {
+  /** @type {Record<string, any> | null} */
+  reply = null;
+  /** @type {ScopeOptions | null} */
+  options = null;
+  /** @type {Record<string, Map<string, string>>} */
+  names = {};
+  /** @type {Record<string, string[]>} */
+  groups = {};
+  /** @type {Set<string>} */
+  siteIds = new Set();
+  /** @type {AbortController | undefined} */
+  request;
+  /** @type {number | undefined} */
+  scopeTimer;
+  group = GROUPS[0];
+  scopeMode = "group";
+  optionsLoading = false;
+  search = "";
+  action = "";
+  resolutionAction = "";
+  careType = "";
+
+  connectedCallback() {
+    this.period = readPeriod(location.search);
+    this.periodKind = this.period?.kind ?? "month";
+    this.periodError = "";
+    this.innerHTML = `
+      <div data-region="freshness">${freshnessView(null)}</div>
+      ${periodAlertRow()}
+      <section class="trends__scope" aria-label="${word("scope")}">
+        <div class="trends__scope-bar">
+          <span>${word("scope")}</span>
+          <strong data-region="count" aria-live="polite"></strong>
+          <div class="trends__pills" data-region="pills"></div>
+          <button type="button" id="trend-edit" class="btn-secondary" aria-expanded="false"
+            aria-controls="trend-editor">${word("edit")}</button>
+        </div>
+        <div id="trend-editor" class="trends__editor" hidden>
+          <div class="insights__ptabs" role="group" aria-label="${word("scope")}">
+            <button type="button" class="btn-plain" data-scope-mode="group" aria-controls="trend-by-group" aria-pressed="${this.scopeMode === "group"}">${word("byGroup")}</button>
+            <button type="button" class="btn-plain" data-scope-mode="site" aria-controls="trend-by-site" aria-pressed="${this.scopeMode === "site"}">${word("bySite")}</button>
+          </div>
+          <div data-region="scope-status"></div>
+          <div id="trend-by-group" class="trends__scope-panel" hidden>
+              <div class="insights__ptabs" role="group" aria-label="${word("byGroup")}">
+                ${GROUPS.map(
+                  (group) => `<button type="button" data-trend-group="${group}"
+                  class="btn-plain" aria-pressed="${group === this.group}">${groupLabel(group)}</button>`,
+                ).join("")}
+              </div>
+              <p class="trends__muted">${word("groupHelp")}</p>
+              <div class="trends__options" data-region="group-list"></div>
+          </div>
+          <div id="trend-by-site" class="trends__scope-panel" hidden>
+              <p class="trends__muted" data-region="picked"></p>
+              <wa-input type="search" id="trend-site-search" maxlength="100" label="${word("search")}" ></wa-input>
+              <div class="trends__list-head">
+                <span data-region="showing"></span>
+                <button type="button" class="btn-secondary" id="trend-add-shown"></button>
+              </div>
+              <div class="trends__options" data-region="site-list"></div>
+          </div>
+          <div class="trends__editor-actions">
+            <button type="button" class="btn-primary" id="trend-done">${word("done")}</button>
+            <button type="button" class="btn-secondary" id="trend-clear">${word("clear")}</button>
+          </div>
+        </div>
+      </section>
+      <div data-region="results"></div>`;
+    this.addEventListener("click", this.clicked);
+    this.addEventListener("change", this.changed);
+    this.addEventListener("input", this.typed);
+    this.addEventListener("keydown", this.chartKeydown);
+    drawPeriodControl(this, this.region("period"));
+    this.drawScope();
+    void this.loadOptions();
+    void this.load();
+  }
+
+  disconnectedCallback() {
+    window.clearTimeout(this.scopeTimer);
+    this.request?.abort();
+    this.removeEventListener("click", this.clicked);
+    this.removeEventListener("change", this.changed);
+    this.removeEventListener("input", this.typed);
+    this.removeEventListener("keydown", this.chartKeydown);
+  }
+
+  /** @param {string} name @returns {HTMLElement} */
+  region(name) {
+    return /** @type {HTMLElement} */ (
+      this.querySelector(`[data-region="${name}"]`)
+    );
+  }
+
+  async loadOptions() {
+    if (this.optionsLoading) return;
+    this.optionsLoading = true;
+    const status = this.region("scope-status");
+    const restoreRetryFocus = status.contains(document.activeElement);
+    showLoading(status);
+    const session = sessionOf(this);
+    const [scope, names, programs] = await Promise.allSettled([
+      adminApi.reportingScopeOptions({ include: "trend" }),
+      session.names(),
+      session.programOptions(),
+    ]);
+    this.optionsLoading = false;
+    if (!this.isConnected) return;
+    if (scope.status === "fulfilled") {
+      const { sites = [], groups = {} } = scope.value;
+      this.options = {
+        groups,
+        sites: [...sites].sort((a, b) =>
+          (a.name || a.siteId).localeCompare(b.name || b.siteId),
+        ),
+      };
+      showLoaded(status, "");
+    } else {
+      reportSignInError(this, scope.reason);
+      showLoaded(
+        status,
+        failedView(
+          failureText(scope.reason, t("admin.insights.trend.scopeLoadError")),
+          "trend-scope-retry",
+        ),
+      );
+    }
+    if (names.status === "fulfilled") Object.assign(this.names, names.value);
+    if (programs.status === "fulfilled")
+      this.names.programId = new Map(
+        programs.value.map(({ value, label }) => [value, label]),
+      );
+    this.drawScope();
+    this.drawLists();
+    this.drawScopeMode();
+    if (restoreRetryFocus && document.activeElement === document.body)
+      focusSoon(
+        this.querySelector('button[data-scope-mode][aria-pressed="true"]'),
+      );
+  }
+
+  drawScopeMode() {
+    for (const button of this.querySelectorAll("button[data-scope-mode]")) {
+      const active = button.getAttribute("data-scope-mode") === this.scopeMode;
+      button.setAttribute("aria-pressed", String(active));
+      this.querySelector(
+        `#${button.getAttribute("aria-controls")}`,
+      )?.toggleAttribute("hidden", !active || !this.options);
+    }
+  }
+
+  scheduleScopeLoad() {
+    window.clearTimeout(this.scopeTimer);
+    this.request?.abort();
+    showLoading(this.region("results"));
+    this.scopeTimer = window.setTimeout(
+      () => void this.load(),
+      SCOPE_DEBOUNCE_MS,
+    );
+  }
+
+  async load() {
+    window.clearTimeout(this.scopeTimer);
+    this.scopeTimer = undefined;
+    this.request?.abort();
+    const request = new AbortController();
+    this.request = request;
+    const region = this.region("results");
+    showLoading(region);
+    try {
+      const reply = await adminApi.reportingTrends(
+        {
+          ...periodApiParams(this.period),
+          daily: true,
+          includeActivity: true,
+          scope: {
+            ...(this.siteIds.size ? { siteIds: [...this.siteIds] } : {}),
+            groups: this.groups,
+          },
+        },
+        request.signal,
+      );
+      if (request.signal.aborted || !this.isConnected) return;
+      this.reply = reply;
+      this.region("freshness").innerHTML = freshnessView(reply.meta, false);
+      drawPeriodControl(this, this.region("period"));
+      if (!this.options) this.drawScope();
+      this.drawCharts();
+    } catch (err) {
+      if (request.signal.aborted || !this.isConnected) return;
+      reportSignInError(this, err);
+      this.reply = null;
+      this.region("freshness").innerHTML = freshnessView(null);
+      drawPeriodControl(this, this.region("period"));
+      showLoaded(
+        region,
+        failedView(failureText(err, t("admin.insights.trend.loadError"))),
+      );
+    }
+  }
+
+  /** @param {Period} period */
+  periodPicked(period) {
+    this.period = period;
+    this.periodKind = period.kind;
+    this.periodError = "";
+    const query = periodSearch(period).toString();
+    history.replaceState(
+      history.state,
+      "",
+      `${location.pathname}${query ? `?${query}` : ""}`,
+    );
+    this.dispatchEvent(new CustomEvent("insights-url", { bubbles: true }));
+    drawPeriodControl(this, this.region("period"));
+    void this.load();
+  }
+
+  /** @param {string} group @param {string} value */
+  label(group, value) {
+    if (group === "site")
+      return (
+        this.options?.sites.find((site) => site.siteId === value)?.name || value
+      );
+    return this.names[group]?.get(value) ?? value;
+  }
+
+  drawScope() {
+    const groups = Object.entries(this.groups).filter(
+      ([, values]) => values.length,
+    );
+    const sites = this.options?.sites;
+    const count = sites?.filter(
+      (site) =>
+        this.siteIds.has(site.siteId) ||
+        (!this.siteIds.size && !groups.length) ||
+        (groups.length &&
+          groups.every(([group, values]) =>
+            values.some((value) => value === site[group]),
+          )),
+    ).length;
+    this.region("count").innerHTML =
+      sites && count !== undefined
+        ? word("count", {
+            count: formatCount(count),
+            total: formatCount(sites.length),
+          })
+        : this.reply
+          ? word("countOnly", {
+              count: formatCount(this.reply.scope.siteCount),
+            })
+          : "";
+    const pills = [
+      ...groups.flatMap(([group, values]) =>
+        values.map((value) => ({
+          group,
+          value,
+          label: `${groupLabel(group)}: ${h(this.label(group, value))}`,
+        })),
+      ),
+      ...[...this.siteIds].map((value) => ({
+        group: "site",
+        value,
+        label: h(this.label("site", value)),
+      })),
+    ];
+    this.region("pills").innerHTML = pills
+      .map(
+        ({ group, value, label }) =>
+          `<button type="button" class="btn-secondary trends__pill" data-remove-group="${group}"
+        data-remove-value="${h(value)}" aria-label="${word("remove", { name: this.label(group, value) })}">${label}
+        <span aria-hidden="true">×</span></button>`,
+      )
+      .join("");
+  }
+
+  /** @returns {Site[]} */
+  matchingSites() {
+    return (this.options?.sites ?? []).filter(
+      ({ siteId, name, neighborhood }) =>
+        (name || siteId).toLocaleLowerCase().includes(this.search) ||
+        (neighborhood ?? "").toLocaleLowerCase().includes(this.search),
+    );
+  }
+
+  drawLists() {
+    const groupList = this.region("group-list");
+    const values = this.groups[this.group] ?? [];
+    const options = [...(this.options?.groups[this.group] ?? [])].sort((a, b) =>
+      this.label(this.group, a.value).localeCompare(
+        this.label(this.group, b.value),
+      ),
+    );
+    groupList.innerHTML = options.length
+      ? options
+          .map(
+            ({ value, sites }) =>
+              `<div class="trends__option"><wa-checkbox data-scope-group="${this.group}" value="${h(value)}"
+        ${values.includes(value) ? "checked" : values.length >= LIMIT ? "disabled" : ""}>
+        ${h(this.label(this.group, value))}</wa-checkbox><span>${formatCount(sites)}</span></div>`,
+          )
+          .join("")
+      : `<p class="empty-state">${word("noOptions")}</p>`;
+    this.drawSites();
+  }
+
+  drawSites() {
+    const sites = this.matchingSites();
+    const shown = sites.slice(0, LIMIT);
+    this.region("site-list").innerHTML = shown.length
+      ? shown
+          .map(
+            ({ siteId, name, neighborhood }) =>
+              `<div class="trends__option"><wa-checkbox data-scope-site value="${h(siteId)}"
+        ${this.siteIds.has(siteId) ? "checked" : this.siteIds.size >= LIMIT ? "disabled" : ""}>
+        ${h(name || siteId)}</wa-checkbox><span>${h(neighborhood ?? "")}</span></div>`,
+          )
+          .join("")
+      : `<p class="empty-state">${word("noOptions")}</p>`;
+    this.drawSiteCounts();
+  }
+
+  drawSiteCounts() {
+    const matches = this.matchingSites();
+    const shown = matches.slice(0, LIMIT);
+    this.region("showing").innerHTML = word("showing", {
+      count: formatCount(shown.length),
+      total: formatCount(matches.length),
+    });
+    this.region("picked").innerHTML = word("picked", {
+      count: formatCount(this.siteIds.size),
+      limit: formatCount(LIMIT),
+    });
+    const add = /** @type {HTMLButtonElement} */ (
+      this.querySelector("#trend-add-shown")
+    );
+    add.innerHTML = word("addShown", { count: formatCount(shown.length) });
+    const pending = shown.filter(
+      ({ siteId }) => !this.siteIds.has(siteId),
+    ).length;
+    add.disabled = !pending || pending + this.siteIds.size > LIMIT;
+  }
+
+  drawCharts() {
+    if (!this.reply) return;
+    const { days, actionsAvailable } = this.reply;
+    const charts = trendCharts(
+      days,
+      this.action,
+      this.resolutionAction,
+      actionsAvailable,
+    ).concat(
+      loggedActivityCharts(
+        days,
+        this.careType,
+        Boolean(this.reply.activityStart),
+      ),
+    );
+    showLoaded(
+      this.region("results"),
+      `<div class="trends__charts">${charts
+        .map((chart) => {
+          const filter =
+            chart.metric === "actions" || chart.metric === "resolution";
+          return `<section class="trends__chart" aria-labelledby="trend-${chart.metric}">
+        <h2 id="trend-${chart.metric}">${word(chart.metric)}</h2>
+        <p class="trends__muted">${word(`${chart.metric}Help`)}</p>
+          ${
+            filter && actionsAvailable
+              ? `<wa-select size="small" class="trends__chart-filter" data-trend-filter="${chart.metric}"
+            label="${word("filter")}">
+            <wa-option value="all">${word("allActions")}</wa-option>
+            ${ACTIONS.map((item) => `<wa-option value="${item}">${word(item)}</wa-option>`).join("")}
+          </wa-select>`
+              : ""
+          }
+        ${
+          chart.metric === "care" && !chart.unavailable
+            ? `<wa-select size="s" class="trends__chart-filter" data-trend-filter="care" label="${activityWord("activity.workType")}">${careOptions()}</wa-select>`
+            : ""
+        }
+        <div data-trend-chart="${chart.metric}">${chartData(chart)}</div>
+        </section>`;
+        })
+        .join("")}</div>`,
+    );
+    for (const control of this.querySelectorAll("[data-trend-filter]")) {
+      const metric = control.getAttribute("data-trend-filter");
+      /** @type {Control} */ (control).value =
+        metric === "care"
+          ? this.careType || "all"
+          : (metric === "actions" ? this.action : this.resolutionAction) ||
+            "all";
+    }
+  }
+
+  /** @param {boolean} open */
+  toggleEditor(open) {
+    const editor = /** @type {HTMLElement} */ (
+      this.querySelector("#trend-editor")
+    );
+    const toggle = /** @type {HTMLElement} */ (
+      this.querySelector("#trend-edit")
+    );
+    editor.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.innerHTML = word(open ? "close" : "edit");
+    if (open) {
+      this.drawLists();
+      this.drawScopeMode();
+      /** @type {HTMLElement | null} */ (
+        editor.querySelector('[aria-pressed="true"]')
+      )?.focus();
+    } else toggle.focus();
+  }
+
+  /** @param {KeyboardEvent} event */
+  chartKeydown = (event) => {
+    const day = /** @type {SVGElement} */ (event.target);
+    if (!day.matches(".trends__day-target")) return;
+    const group = day.parentElement;
+    const plot = day.closest("svg");
+    const adjacent = {
+      ArrowLeft: group?.previousElementSibling,
+      ArrowRight: group?.nextElementSibling,
+      Home: plot?.querySelector(".trends__day-hover"),
+      End: plot?.lastElementChild,
+    }[event.key];
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = /** @type {SVGElement | null | undefined} */ (
+      adjacent?.querySelector(".trends__day-target")
+    );
+    if (!next) return;
+    day.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  };
+
+  /** @param {Event} event */
+  clicked = (event) => {
+    const button = /** @type {Element} */ (event.target).closest("button");
+    if (!button) return;
+    if (periodClicked(this, button, this.region("period"))) return;
+    if (button.id === "insights-retry") {
+      if (!this.options) void this.loadOptions();
+      return void this.load();
+    }
+    if (button.id === "trend-scope-retry") return void this.loadOptions();
+    if (button.dataset.scopeMode) {
+      this.scopeMode = button.dataset.scopeMode;
+      this.drawScopeMode();
+      return;
+    }
+    if (button.id === "trend-edit")
+      return this.toggleEditor(button.getAttribute("aria-expanded") !== "true");
+    if (button.id === "trend-done") return this.toggleEditor(false);
+    if (button.id === "trend-clear") {
+      this.groups = {};
+      this.siteIds.clear();
+    } else if (button.id === "trend-add-shown") {
+      for (const { siteId } of this.matchingSites().slice(0, LIMIT))
+        this.siteIds.add(siteId);
+      /** @type {HTMLElement | null} */ (
+        this.querySelector("#trend-site-search")
+      )?.focus();
+    } else if (button.dataset.trendGroup) {
+      this.group = button.dataset.trendGroup;
+      for (const tab of this.querySelectorAll("[data-trend-group]"))
+        tab.setAttribute("aria-pressed", String(tab === button));
+      this.drawLists();
+      return;
+    } else if (button.dataset.removeGroup && button.dataset.removeValue) {
+      this.setPick(
+        button.dataset.removeGroup,
+        button.dataset.removeValue,
+        false,
+      );
+      /** @type {HTMLElement | null} */ (
+        this.querySelector("#trend-edit")
+      )?.focus();
+    } else return;
+    this.drawScope();
+    this.drawLists();
+    this.scheduleScopeLoad();
+  };
+
+  /** @param {string} group @param {string} value @param {boolean} checked */
+  setPick(group, value, checked) {
+    if (group === "site") {
+      if (checked && this.siteIds.size < LIMIT) this.siteIds.add(value);
+      else if (!checked) this.siteIds.delete(value);
+      return;
+    }
+    const values = new Set(this.groups[group] ?? []);
+    if (checked && values.size < LIMIT) values.add(value);
+    else if (!checked) values.delete(value);
+    this.groups[group] = [...values];
+  }
+
+  /** @param {Event} event */
+  typed = (event) => {
+    const control = /** @type {Control} */ (event.target);
+    if (control.id !== "trend-site-search") return;
+    this.search = control.value.trim().toLocaleLowerCase();
+    this.drawSites();
+  };
+
+  /** @param {Event} event */
+  changed = (event) => {
+    const control = /** @type {Control} */ (event.target);
+    const metric = control.dataset.trendFilter;
+    if (metric === "care" && this.reply) {
+      if (control.value !== "all" && !CARE_KINDS.includes(control.value))
+        return;
+      this.careType = control.value === "all" ? "" : control.value;
+      const [chart] = loggedActivityCharts(
+        this.reply.days,
+        this.careType,
+        Boolean(this.reply.activityStart),
+      );
+      const region = this.querySelector('[data-trend-chart="care"]');
+      if (region) region.innerHTML = chartData(chart);
+      return;
+    }
+    if ((metric === "actions" || metric === "resolution") && this.reply) {
+      // Resolve a DOM value to a predefined action before rendering markup.
+      const action = ACTIONS.find((option) => option === control.value);
+      if (!action && control.value !== "all") return;
+      if (metric === "actions") this.action = action ?? "";
+      else this.resolutionAction = action ?? "";
+      const chart = trendCharts(
+        this.reply.days,
+        this.action,
+        this.resolutionAction,
+        this.reply.actionsAvailable,
+      ).find((item) => item.metric === metric);
+      const region = this.querySelector(
+        metric === "actions"
+          ? '[data-trend-chart="actions"]'
+          : '[data-trend-chart="resolution"]',
+      );
+      if (region && chart) region.innerHTML = chartData(chart);
+      return;
+    }
+    const group =
+      control.dataset.scopeGroup ||
+      (control.hasAttribute("data-scope-site") ? "site" : "");
+    if (!group) return;
+    this.setPick(group, control.value, control.checked);
+    const controls = /** @type {NodeListOf<Control>} */ (
+      this.querySelectorAll(
+        group === "site" ? "[data-scope-site]" : "[data-scope-group]",
+      )
+    );
+    const maxed =
+      (group === "site" ? this.siteIds.size : this.groups[group].length) >=
+      LIMIT;
+    for (const item of controls) item.disabled = maxed && !item.checked;
+    this.drawScope();
+    this.drawSiteCounts();
+    this.scheduleScopeLoad();
+  };
+}
+
+customElements.define("insights-trends", InsightsTrends);

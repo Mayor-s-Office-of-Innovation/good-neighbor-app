@@ -13,8 +13,13 @@ import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
 import { logServerError } from "../lib/log-server-error.js";
+import { eventTimestamp } from "../lib/instants.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";
 import { deriveSiteId } from "../lib/principal.js";
+import {
+  rememberCheckPolicy,
+  resolveActiveCheckPolicy,
+} from "../analysis/guidance/check-policy.js";
 import { synthesizeCheck } from "../analysis/synthesize-check.js";
 import { emitMetrics } from "../lib/metrics.js";
 import {
@@ -31,7 +36,7 @@ import {
 // analysisGeneration are needed to select current rows, including legacy data.
 const CARD_EVIDENCE_PROJECTION = {
   ProjectionExpression:
-    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key",
+    "sk, artifactId, analysisGeneration, #text, placeName, georeferencedAddress, s3Key, contentType, thumbS3Key, displayS3Key",
   ExpressionAttributeNames: { "#text": "text" },
 };
 
@@ -120,8 +125,8 @@ export function evidenceSummary(artifacts) {
  * — the same idempotency contract the offline app already uses — so the write
  * is conditional on that id and an offline replay can't create a duplicate
  * header. `siteId` is derived server-side from the JWT, never from the body.
- * The body is accepted but carries nothing the header stores (a legacy
- * `places` list is ignored).
+ * The client start instant survives offline sync; receivedAt records arrival.
+ * A legacy `places` list is ignored.
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
  */
 export const createCheck = async (event) => {
@@ -135,12 +140,20 @@ export const createCheck = async (event) => {
 
   let input;
   try {
-    input = /** @type {{ flowType?: unknown }} */ (readJsonBody(event));
+    input = /** @type {{ flowType?: unknown, startedAt?: unknown }} */ (
+      readJsonBody(event)
+    );
   } catch {
     return jsonResponse(400, { error: "Invalid JSON body" });
   }
 
-  const startedAt = new Date().toISOString();
+  const receivedAt = new Date().toISOString();
+  let startedAt;
+  try {
+    startedAt = eventTimestamp(input?.startedAt, new Date(receivedAt));
+  } catch {
+    return jsonResponse(400, { error: "invalid_started_at" });
+  }
   const flowType =
     input?.flowType === "single-problem" ? "single-problem" : "perimeter";
   const item = {
@@ -149,7 +162,10 @@ export const createCheck = async (event) => {
     checkId,
     status: "in_progress",
     flowType,
+    policyBinding: await resolveActiveCheckPolicy(dynamoTable),
     startedAt,
+    receivedAt,
+    startedAtSource: input?.startedAt === undefined ? "server" : "client",
     issueCount: 0,
     maxSeverity: 0,
   };
@@ -163,6 +179,7 @@ export const createCheck = async (event) => {
         ConditionExpression: "attribute_not_exists(sk)",
       }),
     );
+    rememberCheckPolicy(dynamoTable, siteId, checkId, item.policyBinding);
     emitMetrics({
       marker: "CheckStarted",
       dimensions: { FlowType: flowType },
@@ -210,6 +227,18 @@ export const completeCheck = async (event) => {
   const checkId = event.pathParameters?.checkId;
   if (!checkId) return jsonResponse(400, { error: "Missing checkId" });
 
+  const now = new Date().toISOString();
+  /** @type {unknown} */
+  let completedInput;
+  try {
+    completedInput = /** @type {{completedAt?: unknown} | undefined} */ (
+      readJsonBody(event)
+    )?.completedAt;
+  } catch {
+    // This route ignored its body before finish times existed. Keep an
+    // unreadable body equivalent to an omitted finish time.
+  }
+
   // One query gathers the header + every child (artifacts + analyses) so we can
   // verify coverage against the registered artifacts before folding — synthesis
   // must never run over a partially-analyzed run (see the coverage gate above).
@@ -230,6 +259,22 @@ export const completeCheck = async (event) => {
   const headerSk = checkHeaderKey(siteId, checkId).sk;
   const header = items.find((it) => it.sk === headerSk);
   if (!header) return jsonResponse(404, { error: "Check not found" });
+  let completedAt = now;
+  try {
+    completedAt = eventTimestamp(completedInput, new Date(now));
+  } catch {
+    // A replay of a completed check stays idempotent whatever its body holds.
+    if (header.status !== "completed")
+      return jsonResponse(400, { error: "invalid_completed_at" });
+  }
+  if (header.status !== "completed") {
+    // A finish before the start means the two times came from different
+    // clocks: a device clock corrected mid-check, or an upload-time start from
+    // an old client or header paired with an offline finish. The device resends
+    // the same times on retry, so record a zero-length check rather than
+    // reject. Reports and capture guidance then credit the same day.
+    if (completedAt < header.startedAt) completedAt = header.startedAt;
+  }
 
   const artifactPrefix = checkArtifactPrefix(checkId);
   const analysisPrefix = checkAnalysisPrefix(checkId);
@@ -271,15 +316,13 @@ export const completeCheck = async (event) => {
   const scorecard = synthesizeCheck(analyzed);
   const evidence = evidenceSummary(artifacts);
 
-  const now = new Date().toISOString();
-
   /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>[number]} */
   const headerUpdate = {
     Update: {
       TableName: dynamoTable,
       Key: checkHeaderKey(siteId, checkId),
       UpdateExpression:
-        "SET #status = :completed, grade = :grade, summary = :summary, categories = :categories, rubricVersion = :rubricVersion, issueCount = :issueCount, maxSeverity = :maxSeverity, photoCount = :photoCount, textCount = :textCount, evidenceKind = :evidenceKind, synthesizedAt = :now, completedAt = :now",
+        "SET #status = :completed, grade = :grade, summary = :summary, categories = :categories, rubricVersion = :rubricVersion, issueCount = :issueCount, maxSeverity = :maxSeverity, photoCount = :photoCount, textCount = :textCount, evidenceKind = :evidenceKind, synthesizedAt = :now, completedAt = :completedAt",
       // Complete exactly once: the header must exist and not already be closed.
       ConditionExpression: "attribute_exists(sk) AND #status <> :completed",
       ExpressionAttributeNames: { "#status": "status" },
@@ -298,6 +341,7 @@ export const completeCheck = async (event) => {
         ":textCount": evidence.textCount,
         ":evidenceKind": evidence.evidenceKind,
         ":now": now,
+        ":completedAt": completedAt,
       },
     },
   };
@@ -313,7 +357,12 @@ export const completeCheck = async (event) => {
                 {
                   Put: {
                     TableName: dynamoTable,
-                    Item: checkCompletionRecord(siteId, checkId, now),
+                    Item: checkCompletionRecord(
+                      siteId,
+                      checkId,
+                      completedAt,
+                      header.startedAt,
+                    ),
                     ConditionExpression: "attribute_not_exists(sk)",
                   },
                 },
@@ -398,7 +447,7 @@ const decodeCursor = (token) => {
 
 /**
  * GET /v1/checks:capture-guidance — site-wide counts at capture start, read
- * consistently by completion date. Withhold incomplete pre-migration history.
+ * consistently and credited to start date. Withhold incomplete pre-migration history.
  * @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer}
  */
 export const getCaptureGuidance = async (event) => {
@@ -406,17 +455,12 @@ export const getCaptureGuidance = async (event) => {
   const siteId = deriveSiteId(event);
   const rawStartedAt = event.queryStringParameters?.startedAt;
   const checkId = event.queryStringParameters?.checkId;
-  const date = rawStartedAt ? new Date(rawStartedAt) : null;
-  if (
-    !rawStartedAt ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
-      rawStartedAt,
-    ) ||
-    !date ||
-    !Number.isFinite(date.getTime()) ||
-    !checkId ||
-    date.getTime() > Date.now() + 300000
-  ) {
+  let startedAt;
+  try {
+    if (!rawStartedAt || !checkId)
+      throw new Error("missing_capture_parameters");
+    startedAt = eventTimestamp(rawStartedAt);
+  } catch {
     return jsonResponse(400, { error: "Valid startedAt and checkId required" });
   }
   const readiness = await ddb.send(
@@ -436,7 +480,7 @@ export const getCaptureGuidance = async (event) => {
     ddb,
     dynamoTable,
     siteId,
-    date.toISOString(),
+    startedAt,
     checkId,
   );
   return jsonResponse(200, { counts });

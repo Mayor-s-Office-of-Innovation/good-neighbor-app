@@ -25,7 +25,12 @@ export function projectDuplicateTasks(tasks, links, now = Date.now()) {
           current.updatedAt > link.original.updatedAt)
           ? current
           : link.original;
-      const merged = { ...current, ...link.original, ...latest };
+      const merged = {
+        ...current,
+        ...link.original,
+        ...latest,
+        policyTranslations: latest.policyTranslations,
+      };
       if (current?.updatedAt === link.original.updatedAt) {
         // Background integration writes do not advance the task timestamp.
         // Keep the newest integration snapshot, including its summary status.
@@ -94,6 +99,7 @@ export function projectDuplicateTasks(tasks, links, now = Date.now()) {
             "buttons",
             "appActions",
             "guidance",
+            "policyTranslations",
             "kind",
             "phoneNumber",
             "canBeInProgress",

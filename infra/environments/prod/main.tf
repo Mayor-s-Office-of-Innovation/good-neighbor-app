@@ -46,12 +46,30 @@ locals {
   }
 }
 
+locals {
+  # Both or neither: a plan role that could not decrypt the state would be useless.
+  plan_role_enabled = var.terraform_state_bucket != "" && var.terraform_state_kms_key_alias != ""
+}
+
+data "aws_kms_alias" "terraform_state" {
+  count = local.plan_role_enabled ? 1 : 0
+
+  name = var.terraform_state_kms_key_alias
+}
+
 module "app" {
+  # Read-only role for plan-prod.yml; see infra/README.md.
+  plan_role_github_subject    = local.plan_role_enabled ? "repo:Mayor-s-Office-of-Innovation/good-neighbor-app:environment:prod-plan" : ""
+  plan_role_state_object      = local.plan_role_enabled ? "${var.terraform_state_bucket}/app/terraform.tfstate" : ""
+  plan_role_lock_table        = local.plan_role_enabled ? var.terraform_lock_table : ""
+  plan_role_state_kms_key_arn = local.plan_role_enabled ? data.aws_kms_alias.terraform_state[0].target_key_arn : ""
+
   # PROD is a linked account; cost-tag activation belongs to the billing payer.
   manage_application_cost_allocation_tag = false
   source                                 = "../../modules/app"
   setup_code_email_identity_arn          = aws_sesv2_email_identity.setup_codes.arn
   provider_app_url                       = "https://${local.frontend_domain_name}/"
+  provisioning_vercel_oidc               = var.provisioning_vercel_oidc
   cognito_admin_app_url                  = "https://${local.admin_domain_name}/"
   admin_domain_names                     = [local.admin_domain_name]
   admin_certificate_arn                  = aws_acm_certificate_validation.admin.certificate_arn

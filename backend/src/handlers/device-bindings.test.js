@@ -3,7 +3,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -18,8 +18,12 @@ beforeEach(() => {
   vi.stubEnv("DEVICE_TOKEN_SECRET", "test-device-secret-at-least-32-bytes");
 });
 
+afterEach(() => vi.useRealTimers());
+
 describe("physical-device Site bindings", () => {
   it("lists only current bindings owned by the authenticated physical device", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
     send
       .mockResolvedValueOnce({
         Item: {

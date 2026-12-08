@@ -24,6 +24,7 @@ import {
   observationId,
   projectionKey,
 } from "../analysis/duplicates/jobs.js";
+import { imageSourceFor } from "../lib/media-display.js";
 import { reusableImage } from "../analysis/duplicates/prepared-cache.js";
 import { latencyTracker } from "../analysis/duplicates/latency.js";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -92,9 +93,11 @@ async function loadImage(item) {
   const metadata = await headObject({ bucket, key: item.s3Key });
   const policy = preparedRetention(metadata.lastModified);
   if (policy.expired) throw new Error("Comparison media retention expired");
+  // A HEIC photo's JPEG display copy stands in, saving a second decode.
+  const source = imageSourceFor(item);
   const prepared = await reusableImage({
-    identity: `${bucket}:${item.s3Key}`,
-    contentType: item.contentType,
+    identity: `${bucket}:${source.key}`,
+    contentType: source.contentType,
     read: async (key) => {
       if (!policy.cacheable) return undefined;
       try {
@@ -138,7 +141,7 @@ async function loadImage(item) {
         }),
       );
     },
-    load: async () => (await getObjectBytes({ bucket, key: item.s3Key })).bytes,
+    load: async () => (await getObjectBytes({ bucket, key: source.key })).bytes,
   });
   return /** @type {Record<string, import("@aws-sdk/util-dynamodb").NativeAttributeValue> & import("../analysis/duplicates/image-matcher.js").ImageObservation} */ ({
     ...item,
@@ -147,8 +150,35 @@ async function loadImage(item) {
     ...prepared,
   });
 }
+class MatchGuardError extends Error {}
+
+/** @param {TransactWriteCommand} command */
+async function writeGuardedMatch(command) {
+  try {
+    await ddb.send(command);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.name === "TransactionCanceledException" &&
+      "CancellationReasons" in error &&
+      Array.isArray(error.CancellationReasons)
+    ) {
+      const failures = error.CancellationReasons.filter(
+        (reason) => reason.Code && reason.Code !== "None",
+      );
+      if (
+        failures.length &&
+        failures.every((reason) => reason.Code === "ConditionalCheckFailed")
+      ) {
+        throw new MatchGuardError("match_write_condition_changed");
+      }
+    }
+    throw error;
+  }
+}
+
 /** @type {import("aws-lambda").SQSHandler} */
-export const handler = async (event) => {
+export const handler = async (event, context) => {
   const failures = [];
   const table = process.env.DYNAMO_TABLE;
   if (!table || !process.env.DUPLICATE_ANALYZER_BASE_URL)
@@ -161,8 +191,7 @@ export const handler = async (event) => {
     if (Number.isFinite(sent)) timing.add("queueMs", Date.now() - sent);
     /** @type {Record<string, any>} */
     let job = {};
-    try {
-      job = JSON.parse(record.body);
+    const processJob = async (refreshing = false) => {
       if (job.reconcileOnly) {
         await reconcileObservation(
           table,
@@ -195,7 +224,7 @@ export const handler = async (event) => {
                 peer.artifactId,
               );
           }
-        continue;
+        return;
       }
       if (job.prepareOnly && job.siteId && job.checkId && job.artifactId) {
         const artifact = await get(table, {
@@ -204,7 +233,7 @@ export const handler = async (event) => {
         });
         if (artifact?.s3Key) await loadImage(artifact);
         timing.mark("preparationCompletedMs");
-        continue;
+        return;
       }
       if (!job.siteId || !job.checkId || !job.artifactId || !job.revision)
         throw new Error("Invalid duplicate job");
@@ -271,7 +300,7 @@ export const handler = async (event) => {
               }),
             );
         }
-        continue;
+        return;
       }
       const analysisKey = {
         pk: `SITE#${job.siteId}`,
@@ -289,9 +318,9 @@ export const handler = async (event) => {
         analysis.status !== "analyzed" ||
         analysisRevision(analysis) !== job.revision
       )
-        continue;
+        return;
       const analyzedAt = Date.parse(analysis.analyzedAt ?? "");
-      if (Number.isFinite(analyzedAt))
+      if (!refreshing && Number.isFinite(analyzedAt))
         timing.add("analysisToWorkerMs", Date.now() - analyzedAt);
       const observed = Date.parse(
         analysis.generatedAt ?? analysis.analyzedAt ?? "",
@@ -330,7 +359,13 @@ export const handler = async (event) => {
         availableAt: analysis.analyzedAt,
         ...(artifact.capturedAt ? { capturedAt: artifact.capturedAt } : {}),
         ...(artifact.s3Key
-          ? { contentType: artifact.contentType, s3Key: artifact.s3Key }
+          ? {
+              contentType: artifact.contentType,
+              s3Key: artifact.s3Key,
+              ...(artifact.displayS3Key
+                ? { displayS3Key: artifact.displayS3Key }
+                : {}),
+            }
           : {}),
         conditions: (analysis.concerns ?? [])
           .filter(
@@ -366,7 +401,7 @@ export const handler = async (event) => {
             },
           }),
         );
-        continue;
+        return;
       }
       const removeResolved = async (/** @type {any} */ observation) => {
         const kept = [];
@@ -394,7 +429,7 @@ export const handler = async (event) => {
       const lifecycleCondition = prior?.resolvedAt
         ? "resolvedAt = :resolved"
         : "attribute_not_exists(resolvedAt)";
-      await ddb.send(
+      await writeGuardedMatch(
         new TransactWriteCommand({
           TransactItems: [
             {
@@ -449,12 +484,18 @@ export const handler = async (event) => {
         if (
           actual &&
           actual.status === "analyzed" &&
-          analysisRevision(actual) === candidate.revision
+          (await get(table, {
+            pk: projection.pk,
+            sk: `CHECK#${candidate.checkId}#ART#${candidate.artifactId}`,
+          }))
         )
           candidates.push({
             ...candidate,
+            id: candidate.id,
+            revision: candidate.revision,
             observedAt: actual.generatedAt ?? actual.analyzedAt,
             availableAt: actual.analyzedAt,
+            currentRevision: analysisRevision(actual),
             conditions: (actual.concerns ?? [])
               .filter(
                 (
@@ -482,9 +523,25 @@ export const handler = async (event) => {
           candidates
         ),
       );
-      const eligible = (
+      const viable = (
         await Promise.all(preliminary.map(removeResolved))
       ).filter((c) => c.conditions.length);
+      const eligible = viable.filter(
+        (candidate) =>
+          !candidate.resolvedAt &&
+          candidate.currentRevision === candidate.revision,
+      );
+      const currentIds = new Set(eligible.map((candidate) => candidate.id));
+      // Keep historical candidates that cannot pass today's write guards in the
+      // coverage count. Leave their revisions out of candidateRevisions so a
+      // worker that publishes the current projection still requeues this peer.
+      const unavailableCandidates = [
+        ...new Map(
+          viable
+            .filter((candidate) => !currentIds.has(candidate.id))
+            .map((candidate) => [candidate.id, candidate]),
+        ).values(),
+      ];
       timing.mark("retrievalCompletedMs");
       /** @type {Awaited<ReturnType<typeof loadImage>>[]} */
       const loaded = [];
@@ -600,6 +657,7 @@ export const handler = async (event) => {
           /** @type {import("../analysis/duplicates/image-matcher.js").ImageObservation[]} */ (
             loaded
           ),
+        unavailableCandidates,
         compare: cachedCompare,
         onProgress: async (progress) => {
           for (const row of progress.comparisons) {
@@ -643,9 +701,14 @@ export const handler = async (event) => {
             );
             const fresh = await get(table, analysisKey);
             if (!(await get(table, artifactKey)))
-              throw new Error("Source artifact removed");
-            if (!target || !fresh || analysisRevision(fresh) !== job.revision)
-              throw new Error("Stale source progress");
+              throw new MatchGuardError("source_artifact_removed");
+            if (
+              !fresh ||
+              fresh.status !== "analyzed" ||
+              analysisRevision(fresh) !== job.revision
+            )
+              throw new MatchGuardError("source_revision_changed");
+            if (!target) throw new MatchGuardError("candidate_missing");
             const targetKey = {
               pk: projection.pk,
               sk: `CHECK#${target.checkId}#ANALYSIS#${target.artifactId}`,
@@ -656,10 +719,14 @@ export const handler = async (event) => {
             };
             const actual = await get(table, targetKey);
             if (!(await get(table, targetArtifactKey)))
-              throw new Error("Target artifact removed");
-            if (!actual || analysisRevision(actual) !== target.revision)
-              throw new Error("Stale target progress");
-            await ddb.send(
+              throw new MatchGuardError("candidate_artifact_removed");
+            if (
+              !actual ||
+              actual.status !== "analyzed" ||
+              analysisRevision(actual) !== target.revision
+            )
+              throw new MatchGuardError("candidate_revision_changed");
+            await writeGuardedMatch(
               new TransactWriteCommand({
                 TransactItems: [
                   {
@@ -763,15 +830,17 @@ export const handler = async (event) => {
       const freshSource = await get(table, analysisKey);
       if (
         !freshSource ||
+        freshSource.status !== "analyzed" ||
         analysisRevision(freshSource) !== job.revision ||
         !(await get(table, artifactKey))
       )
-        continue;
+        throw new MatchGuardError("source_changed_before_result");
       const sourceProjection = await get(table, {
         pk: projection.pk,
         sk: projection.sk,
       });
-      if (sourceProjection?.resolvedAt) continue;
+      if (sourceProjection?.resolvedAt)
+        throw new MatchGuardError("source_resolved_before_result");
       for (const candidate of loaded.filter((c) =>
         result.comparisons.some((r) => r.candidate_id === c.id),
       )) {
@@ -781,7 +850,7 @@ export const handler = async (event) => {
             sk: `CHECK#${candidate.checkId}#ART#${candidate.artifactId}`,
           }))
         )
-          throw new Error("Candidate artifact removed");
+          throw new MatchGuardError("candidate_artifact_removed");
         const fresh = await get(table, {
           pk: projection.pk,
           sk: `CHECK#${candidate.checkId}#ANALYSIS#${candidate.artifactId}`,
@@ -792,10 +861,11 @@ export const handler = async (event) => {
         });
         if (
           !fresh ||
+          fresh.status !== "analyzed" ||
           analysisRevision(fresh) !== candidate.revision ||
           lifecycle?.resolvedAt
         )
-          throw new Error("Candidate changed during comparison");
+          throw new MatchGuardError("candidate_changed_before_result");
       }
       /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
       const targetChecks = [];
@@ -811,8 +881,12 @@ export const handler = async (event) => {
           pk: projection.pk,
           sk: `CHECK#${target.checkId}#ANALYSIS#${target.artifactId}`,
         });
-        if (!actual || analysisRevision(actual) !== target.revision)
-          throw new Error("Target revision changed");
+        if (
+          !actual ||
+          actual.status !== "analyzed" ||
+          analysisRevision(actual) !== target.revision
+        )
+          throw new MatchGuardError("candidate_revision_changed");
         targetChecks.push(
           {
             ConditionCheck: {
@@ -849,7 +923,7 @@ export const handler = async (event) => {
           },
         );
       }
-      await ddb.send(
+      await writeGuardedMatch(
         new TransactWriteCommand({
           TransactItems: [
             ...targetChecks,
@@ -959,7 +1033,7 @@ export const handler = async (event) => {
           outcome: processingState(result),
           totalMs: snapshot.totalMs,
           failedCandidates: result.failedCandidateIds.length,
-          candidateCount: loaded.length,
+          candidateCount: result.candidateCount,
           cacheHits: comparisonCacheHits,
           firstMatchMs: snapshot.firstPositivePublishedMs,
         },
@@ -1048,7 +1122,7 @@ export const handler = async (event) => {
           continue;
         pendingPeers.push(peer);
       }
-      if (!process.env.DUPLICATE_QUEUE_URL) continue;
+      if (!process.env.DUPLICATE_QUEUE_URL) return;
       await peerFanout({
         ddb,
         table,
@@ -1078,6 +1152,28 @@ export const handler = async (event) => {
           }
         },
       });
+    };
+    try {
+      job = JSON.parse(record.body);
+      try {
+        await processJob();
+      } catch (error) {
+        if (!(error instanceof MatchGuardError)) throw error;
+        // Full searches can take several minutes. Leave time to return the SQS
+        // failure response, and budget for at least the duration already spent.
+        const minimumRetryMs =
+          Math.max(180_000, timing.snapshot().totalMs) + 15_000;
+        if ((context.getRemainingTimeInMillis?.() ?? Infinity) < minimumRetryMs)
+          throw error;
+        duplicateEvent("match_guard_failed", {
+          messageId: record.messageId,
+          reason: error.message,
+          outcome: "refreshing",
+        });
+        // Re-read the source and rebuild the candidates once. If the evidence
+        // still changes, leave the search unsettled and use normal SQS retry.
+        await processJob(true);
+      }
     } catch (error) {
       duplicateEvent("worker_failed", {
         siteId: job?.siteId,
@@ -1087,6 +1183,7 @@ export const handler = async (event) => {
             : undefined,
         messageId: record.messageId,
         errorName: error instanceof Error ? error.name : "UnknownError",
+        ...(error instanceof MatchGuardError ? { reason: error.message } : {}),
         jobKind: job?.prepareOnly
           ? "prepare"
           : job?.reconcileOnly

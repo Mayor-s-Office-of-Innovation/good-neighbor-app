@@ -4,7 +4,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -53,6 +53,8 @@ beforeEach(() => {
   send.mockResolvedValue({});
   vi.stubEnv("DYNAMO_TABLE", "gnp-test-app");
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe("effective-dated Site terms", () => {
   it.each([0, 9, 1.5])(
@@ -110,6 +112,8 @@ describe("effective-dated Site terms", () => {
   it.each([false, true])(
     "creates terms from either manager representation with current contact details (%s)",
     async (membershipOnly) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-11-30T20:00:00.000Z"));
       vi.mocked(ownProfile, { partial: true }).mockResolvedValueOnce({
         profile: {
           firstName: "Fresh",
@@ -236,12 +240,7 @@ describe("effective-dated Site terms", () => {
         ].underEnhancedMonitoring,
       ).toBe(true);
       expect(transaction.input.TransactItems[0].Put.Item.effectiveStart).toBe(
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "America/Los_Angeles",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date()),
+        "2026-11-30",
       );
       expect(
         transaction.input.TransactItems[0].Put.Item.letterInputs,
@@ -733,11 +732,16 @@ describe("Site Program-contact assignments", () => {
     expect(response.statusCode).toBe(201);
     const transaction = send.mock.calls[3][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
-    expect(transaction.input.TransactItems).toHaveLength(3);
+    expect(transaction.input.TransactItems).toHaveLength(4);
     expect(transaction.input.TransactItems[0].Put.Item).toMatchObject({
       pk: "SITE#site-1",
       sk: "ASSIGNED_USER#user-1",
       programId: "program-1",
+    });
+    // The reverse pointer that lets person edits find every assigned Site.
+    expect(transaction.input.TransactItems[1].Put.Item).toMatchObject({
+      pk: "PROGRAM#program-1",
+      sk: "USER_SITE#user-1#site-1",
     });
   });
 
@@ -760,6 +764,12 @@ describe("Site Program-contact assignments", () => {
         item.Update?.UpdateExpression.includes(
           "REMOVE primaryContactUserId, primaryContact",
         ),
+      ),
+    ).toBe(true);
+    // The assignment's reverse pointer goes with it.
+    expect(
+      items.some((/** @type {any} */ item) =>
+        String(item.Delete?.Key?.sk ?? "").startsWith("USER_SITE#"),
       ),
     ).toBe(true);
   });

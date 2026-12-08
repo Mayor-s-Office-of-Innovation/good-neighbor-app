@@ -57,6 +57,7 @@ vi.mock("./api.js", () => ({
   },
 }));
 import {
+  createCheck,
   getCheck,
   deleteArtifact,
   registerArtifact,
@@ -128,6 +129,22 @@ afterEach(async () => {
   cancelCheckPolling("check");
   await new Promise((resolve) => setTimeout(resolve, 0));
   vi.unstubAllGlobals();
+});
+
+it("uploads an offline check with its original start day", async () => {
+  const item = photo();
+  Object.assign(held.check, {
+    remoteStarted: false,
+    flowType: "perimeter",
+    startedAt: "2026-12-04T07:59:00.000Z",
+  });
+  analyzeEvidenceItem(item.id);
+  await vi.waitFor(() => expect(item.analysis.status).toBe("analyzed"));
+  expect(createCheck).toHaveBeenCalledWith(
+    "check",
+    { flowType: "perimeter", startedAt: "2026-12-04T07:59:00.000Z" },
+    { originSiteId: "site" },
+  );
 });
 
 it("persists evidence before uploading and completes without a tap", async () => {

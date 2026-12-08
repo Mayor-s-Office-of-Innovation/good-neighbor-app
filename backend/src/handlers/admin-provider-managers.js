@@ -1,3 +1,10 @@
+import { provisioningOrSupervisor } from "../lib/admin-auth.js";
+import {
+  provisioningActiveParent,
+  provisioningCheckpoint,
+  provisioningOperation,
+} from "../lib/provisioning-operation.js";
+import { provisioningVerifier } from "./setup-codes.js";
 import {
   getPerson,
   personRecord,
@@ -63,15 +70,43 @@ export const listProviderManagers = (event) =>
     });
   });
 
-/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProviderManager = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
+    const operation = provisioningOperation(event);
     const input = managerInput(body);
-    if (input.error) return jsonResponse(400, { error: input.error });
-    const providerResult = await get(providerKey(providerId, "#META"));
+    if (!input.value) return jsonResponse(400, { error: input.error });
+    const providerResult = await get(
+      providerKey(providerId, "#META"),
+      Boolean(operation),
+    );
     if (!providerResult.Item || providerResult.Item.status === "inactive") {
       return jsonResponse(404, { error: "provider_not_found" });
+    }
+    const { email } = input.value;
+    const emailGuard = operation
+      ? providerKey(providerId, `PROVISIONING_MANAGER_EMAIL#${stableId(email)}`)
+      : null;
+    // Read the email guard before the roster. The transaction then rejects a
+    // concurrent API creation for this email without tying person IDs to email.
+    const priorEmailGuard = emailGuard
+      ? (await get(emailGuard, true)).Item
+      : null;
+    if (operation) {
+      const [{ error }, managers] = await Promise.all([
+        providerEnrollmentSites(providerId, true),
+        query(providerId, "PROVIDER_MANAGER#", true, true),
+      ]);
+      if (error) return error;
+      if (
+        (managers.Items ?? []).some(
+          (manager) => clean(manager.email).toLowerCase() === email,
+        )
+      )
+        return jsonResponse(409, {
+          error: "provider_manager_email_already_assigned",
+        });
     }
     const now = new Date().toISOString();
     const membershipId = randomUUID();
@@ -141,6 +176,32 @@ export const createProviderManager = (event) =>
             personPut(person, existingPerson?.revision),
             put(item),
             put(emailDirectory(item, now)),
+            ...(emailGuard
+              ? [
+                  {
+                    Put: {
+                      TableName: getDynamoTableName(),
+                      Item: { ...emailGuard, membershipId },
+                      ConditionExpression: priorEmailGuard
+                        ? "membershipId = :previousMembership"
+                        : "attribute_not_exists(pk)",
+                      ...(priorEmailGuard
+                        ? {
+                            ExpressionAttributeValues: {
+                              ":previousMembership":
+                                priorEmailGuard.membershipId,
+                            },
+                          }
+                        : {}),
+                    },
+                  },
+                ]
+              : []),
+            ...provisioningActiveParent(event, `PROVIDER#${providerId}`),
+            ...provisioningCheckpoint(event, "membership", {
+              providerId,
+              membershipId,
+            }),
             put(
               providerAudit(providerId, "provider_manager_created", now, {
                 membershipId,
@@ -261,19 +322,25 @@ export const listProviderManagerGrants = (event) =>
     });
   });
 
-/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProviderManagerGrant = (event) =>
-  supervisorOnly(event, async (body) => {
+  provisioningOrSupervisor(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const membershipId = clean(body.membershipId);
     if (!membershipId) {
       return jsonResponse(400, { error: "provider_manager_required" });
     }
-    const [providerResult, manager, sitesResult, currentResult] =
+    const operation = provisioningOperation(event);
+    const [providerResult, manager, siteResult, currentResult] =
       await Promise.all([
-        get(providerKey(providerId, "#META")),
-        findManager(providerId, membershipId),
-        query(providerId, "SITE#"),
+        get(providerKey(providerId, "#META"), Boolean(operation)),
+        operation
+          ? get(
+              providerKey(providerId, `PROVIDER_MANAGER#${membershipId}`),
+              true,
+            ).then(({ Item }) => Item)
+          : findManager(providerId, membershipId),
+        providerEnrollmentSites(providerId, Boolean(operation)),
         get(
           providerKey(
             providerId,
@@ -288,19 +355,8 @@ export const createProviderManagerGrant = (event) =>
     if (!manager || manager.status !== "active") {
       return jsonResponse(404, { error: "provider_manager_not_found" });
     }
-    const activeSites = (sitesResult.Items ?? []).filter(
-      (site) => site.status !== "inactive",
-    );
-    if (!activeSites.length) {
-      return jsonResponse(409, { error: "provider_has_no_active_sites" });
-    }
-    if (activeSites.length > MAX_PROVIDER_ENROLLMENT_SITES) {
-      return jsonResponse(409, {
-        error: "provider_site_limit_exceeded",
-        siteCount: activeSites.length,
-        limit: MAX_PROVIDER_ENROLLMENT_SITES,
-      });
-    }
+    if (siteResult.error) return siteResult.error;
+    const siteCount = siteResult.siteCount;
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
@@ -322,7 +378,9 @@ export const createProviderManagerGrant = (event) =>
     const token =
       deliveryMode === "code"
         ? await generateEnrollmentCode()
-        : randomBytes(32).toString("base64url");
+        : operation
+          ? await provisioningVerifier("invite", grantId)
+          : randomBytes(32).toString("base64url");
     const tokenHash =
       deliveryMode === "code"
         ? await enrollmentCodeVerifier(token)
@@ -346,8 +404,9 @@ export const createProviderManagerGrant = (event) =>
       deliveryStatus: deliveryChannel === "screen" ? "issued" : "queued",
       ...(deliveryChannel === "screen" ? { deliveryProvider: "screen" } : {}),
       issuedTo: manager.email,
+      ...(operation ? { recipientName: manager.name } : {}),
       issuedBy: actorId(event),
-      siteCountAtIssue: activeSites.length,
+      siteCountAtIssue: siteCount,
       createdAt: nowIso,
       expiresAt,
     };
@@ -395,11 +454,21 @@ export const createProviderManagerGrant = (event) =>
         providerAudit(providerId, "provider_manager_grant_issued", nowIso, {
           membershipId,
           grantId,
-          siteCount: activeSites.length,
+          siteCount,
           actor: actorId(event),
         }),
       ),
     ];
+    items.push(
+      ...provisioningActiveParent(event, `PROVIDER#${providerId}`),
+      ...provisioningCheckpoint(event, "ready", {
+        providerId,
+        membershipId,
+        grantId,
+        grantPk: grant.pk,
+        grantSk: grant.sk,
+      }),
+    );
     try {
       await ddb.send(new TransactWriteCommand({ TransactItems: items }));
     } catch (error) {
@@ -408,6 +477,7 @@ export const createProviderManagerGrant = (event) =>
       }
       throw error;
     }
+    if (operation) return jsonResponse(201, { grantId });
     const enrollmentUrl =
       deliveryMode === "code"
         ? new URL(
@@ -434,7 +504,7 @@ export const createProviderManagerGrant = (event) =>
         to: String(manager.email),
         managerName: String(manager.name),
         providerName: String(providerResult.Item.name),
-        siteCount: activeSites.length,
+        siteCount,
         enrollmentUrl,
         ...(deliveryMode === "code" ? { enrollmentCode: token } : {}),
         expiresAt,
@@ -719,6 +789,27 @@ function configuredDeliveryProvider() {
   return process.env.EMAIL_TRANSPORT === "smtp" ? "smtp" : "ses";
 }
 
+/** @param {string} providerId @param {boolean} consistentRead */
+async function providerEnrollmentSites(providerId, consistentRead) {
+  const sites = await query(providerId, "SITE#", true, consistentRead);
+  const siteCount = (sites.Items ?? []).filter(
+    (site) => site.status !== "inactive",
+  ).length;
+  if (!siteCount)
+    return {
+      error: jsonResponse(409, { error: "provider_has_no_active_sites" }),
+    };
+  if (siteCount > MAX_PROVIDER_ENROLLMENT_SITES)
+    return {
+      error: jsonResponse(409, {
+        error: "provider_site_limit_exceeded",
+        siteCount,
+        limit: MAX_PROVIDER_ENROLLMENT_SITES,
+      }),
+    };
+  return { siteCount };
+}
+
 /** @param {string} providerId @param {string} membershipId */
 async function findManager(providerId, membershipId) {
   const result = await query(providerId, "PROVIDER_MANAGER#");
@@ -922,8 +1013,13 @@ function get(Key, ConsistentRead = false) {
   );
 }
 
-/** @param {string} providerId @param {string} prefix @param {boolean} [ascending] */
-async function query(providerId, prefix, ascending = true) {
+/** @param {string} providerId @param {string} prefix @param {boolean} [ascending] @param {boolean} [consistentRead] */
+async function query(
+  providerId,
+  prefix,
+  ascending = true,
+  consistentRead = false,
+) {
   const Items = [];
   let ExclusiveStartKey;
   do {
@@ -937,6 +1033,7 @@ async function query(providerId, prefix, ascending = true) {
           ":prefix": prefix,
         },
         ScanIndexForward: ascending,
+        ...(consistentRead ? { ConsistentRead: true } : {}),
         ...(ExclusiveStartKey ? { ExclusiveStartKey } : {}),
       }),
     );
@@ -1045,10 +1142,13 @@ function clean(value) {
 
 /** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 function actorId(event) {
-  return String(
-    /** @type {any} */ (event.requestContext)?.authorizer?.jwt?.claims?.sub ??
-      /** @type {any} */ (event.requestContext)?.authorizer?.["claims.sub"] ??
-      "compliance-supervisor",
+  return (
+    provisioningOperation(event)?.actor ??
+    String(
+      /** @type {any} */ (event.requestContext)?.authorizer?.jwt?.claims?.sub ??
+        /** @type {any} */ (event.requestContext)?.authorizer?.["claims.sub"] ??
+        "compliance-supervisor",
+    )
   );
 }
 

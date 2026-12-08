@@ -53,7 +53,6 @@ describe("scheduledReports", () => {
   it("renders every scheduled catalog entry with literal defaults", () => {
     const reports = scheduledReports();
     expect(reports.map((r) => r.id)).toEqual([
-      "compliance-by-site",
       "worst-locations",
       "open-tasks-by-site",
     ]);
@@ -71,7 +70,6 @@ describe("scheduledReports", () => {
     }
     const uploads = send.mock.calls.map((c) => c[0].input);
     expect(uploads.map((u) => u.Key)).toEqual([
-      "reports/compliance-by-site/2026-09-25.csv",
       "reports/worst-locations/2026-09-25.csv",
       "reports/open-tasks-by-site/2026-09-25.csv",
     ]);
@@ -109,17 +107,22 @@ describe("createViews (qodo #11 regression: empty lake)", () => {
   });
 
   it("probes the right prefix and builds the real deduped view when files exist", async () => {
-    // First call (checks probe) says files exist; the rest say no.
-    send
-      .mockResolvedValueOnce({ KeyCount: 1 })
-      .mockResolvedValue({ KeyCount: 0 });
-    // The real read_parquet on s3://bucket-x would fail here (no AWS creds) —
-    // assert on the probe calls; the dedupe-view SQL itself is covered in
-    // lake-views.test.js against a local lake.
+    send.mockImplementation(async (command) => ({
+      KeyCount: command.input.Prefix === "readings/checks/" ? 1 : 0,
+    }));
+    // Exercise the view creation without letting DuckDB fetch httpfs or
+    // contact S3. lake-views.test.js covers the dedupe SQL on local Parquet.
+    await conn.run(
+      "SET autoinstall_known_extensions = false; SET autoload_known_extensions = false",
+    );
     await expect(
       createViews(conn, "bucket-x", { install: false }),
     ).rejects.toThrow(/No files found|fetch failed|HTTP|IO Error|httpfs/i);
-    expect(send.mock.calls[0][0].input.Prefix).toBe("readings/checks/");
-    expect(send.mock.calls[0][0].input.Bucket).toBe("bucket-x");
+    expect(send.mock.calls.map(([command]) => command.input)).toContainEqual(
+      expect.objectContaining({
+        Prefix: "readings/checks/",
+        Bucket: "bucket-x",
+      }),
+    );
   });
 });
