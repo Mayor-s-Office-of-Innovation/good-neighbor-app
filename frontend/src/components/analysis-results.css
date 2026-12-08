@@ -398,6 +398,11 @@ html.wa-dark .analysis-card__clear-copy a {
   display: grid;
   gap: 0.625rem;
   margin-top: 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.875rem;
+  border-radius: 0.75rem;
+  background: var(--surface-2);
 }
 
 .analysis-card__question-prompt {
@@ -791,6 +796,14 @@ artifact-photo img {
 
   .analysis-card__media {
     order: 2;
+  }
+
+  /* The question band runs the card's full width on phones. */
+  .analysis-card__question {
+    margin-inline: -1.5rem;
+    width: calc(100% + 3rem);
+    padding-inline: 1.5rem;
+    border-radius: 0;
   }
 
   .analysis-card__actions {

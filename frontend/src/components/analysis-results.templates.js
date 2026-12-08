@@ -705,8 +705,19 @@ export function clearCheckCard(flowType = "perimeter") {
  * @returns {string}
  */
 function conditionEvidenceCard(item, sessionCheckId, condition) {
+  // A question card hides its description, so its title carries the
+  // descriptive line rather than the bare category. A description is already
+  // a written sentence: keep its casing and drop the closing period.
+  const descriptionTitle =
+    condition.needsAnswer && !displayLabel(condition)
+      ? displayDescription(condition).replace(/\.\s*$/, "")
+      : "";
   return completedEvidenceCard(item, sessionCheckId, {
-    title: displayCategory(condition) || t("card.title.fallback"),
+    title:
+      descriptionTitle ||
+      displayCategory(condition) ||
+      t("card.title.fallback"),
+    titleIsSentence: Boolean(descriptionTitle),
     description:
       displayDescription(condition) || t("card.description.fallback"),
     action: "",
@@ -1121,6 +1132,7 @@ function completedEvidenceCard(
     shortId = "",
     footerTimeLabel = "",
     mediaPlaceholder = false,
+    titleIsSentence = false,
     filingNote = "",
   },
 ) {
@@ -1140,6 +1152,7 @@ function completedEvidenceCard(
   const checkId =
     item.checkId || item.analysis?.checkId || sessionCheckId || "";
   const footerLabel = footerTimeLabel || cardTime(createdAt) || metaLabel;
+  const heading = titleIsSentence ? title : sentenceCaseTitle(title);
   return html`
     <article
       class="analysis-card analysis-card--done ${isNew
@@ -1184,7 +1197,7 @@ function completedEvidenceCard(
         <div class="analysis-card__layout">
           <div class="analysis-card__content">
             <p class="analysis-card__place">${escapeHtml(cardPlace(item))}</p>
-            <h3>${escapeHtml(sentenceCaseTitle(title))}</h3>
+            <h3>${escapeHtml(heading)}</h3>
             ${duplicateNote
               ? html`<p class="analysis-card__duplicate-note">
                     ${t("duplicate.note", { issue: "\uFFFC" })
@@ -1330,7 +1343,7 @@ export function statusLine(status, detail = "", scope = "server.sf311") {
 // Prefer the active-locale analyzer translation when present; fall back to the
 // canonical English wire fields, then rulebook text.
 
-function displayCategory(record) {
+function displayLabel(record) {
   return (
     localizedAnalyzerText(
       record,
@@ -1339,6 +1352,13 @@ function displayCategory(record) {
     ) ||
     record?.userFriendlyLabel ||
     record?.user_friendly_label ||
+    ""
+  );
+}
+
+function displayCategory(record) {
+  return (
+    displayLabel(record) ||
     rulebookText(record?.category) ||
     rulebookText(record?.analyzerCategory) ||
     rulebookText(record?.canonicalCategory) ||

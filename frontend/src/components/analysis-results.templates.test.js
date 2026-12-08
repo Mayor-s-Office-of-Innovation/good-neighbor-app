@@ -265,6 +265,9 @@ describe("analysis result summaries", () => {
       markup.indexOf("analysis-tray--new"),
     );
     expect(markup).not.toContain("<p>Question from the older photo.</p>");
+    // Without a user-friendly label, the question card's title carries the
+    // descriptive line instead of the bare category.
+    expect(markup).toContain("<h3>Question from the older photo</h3>");
     expect(markup.indexOf("Task question")).toBeLessThan(
       markup.indexOf("analysis-tray--new"),
     );
@@ -457,7 +460,7 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("Blocking access");
+    expect(cards[0]).toContain("<h3>A couch is blocking the sidewalk</h3>");
     expect(cards[0]).toContain(`>${t("card.meta.new")}</span>`);
     expect(cards[0].replace(/data-assessment-id="[^"]*"/g, "")).not.toContain(
       "long-assessment-id",
@@ -510,7 +513,7 @@ describe("analysis result summaries", () => {
 
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain("Litter");
-    expect(cards[1]).toContain("Dangerous animals");
+    expect(cards[1]).toContain("<h3>Dogs are off-leash</h3>");
     expect(cards[1]).toContain(
       "Is this animal owned by a site client or resident?",
     );
@@ -594,8 +597,7 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("Dangerous animals");
-    expect(cards[0]).toContain("Dogs are off-leash near traffic.");
+    expect(cards[0]).toContain("<h3>Dogs are off-leash near traffic</h3>");
     expect(cards[0]).toContain(
       "Is this animal owned by a site client or resident?",
     );
