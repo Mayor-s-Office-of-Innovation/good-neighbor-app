@@ -327,34 +327,25 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
-/* A wrapped title gets the larger icon spanning both lines, title block
-   beside it; fitHeadingIcons applies the class after render. */
-.analysis-card h3.analysis-card__title--tall {
+/* The category icon beside the heading, one size always: a wrapped title
+   fills the block beside it, a one-line title centres on the icon. Everything
+   in em: the heading sizes off --wa-font-size-xl and the icon tracks it. */
+.analysis-card h3:has(.analysis-card__category) {
   position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.24em;
   padding-left: 2.8em;
 }
 
-.analysis-card h3.analysis-card__title--tall .analysis-card__category {
+.analysis-card h3 .analysis-card__category {
   position: absolute;
   left: 0;
   top: 50%;
   translate: 0 -50%;
   width: 2.24em;
   height: 2.24em;
-  margin: 0;
-}
-
-/* The category icon on the heading's first line. Everything in em: the
-   heading sizes off --wa-font-size-xl, and the icon tracks it. The drop and
-   trim put the icon's optical centre in the middle of the cap band. */
-.analysis-card h3 .analysis-card__category {
-  position: relative;
-  display: inline-block;
-  width: 1.28em;
-  height: 1.28em;
   overflow: hidden;
-  vertical-align: -0.32em;
-  margin: -0.16em 0.4em 0 0;
 }
 
 .analysis-card h3 .analysis-card__category img {

@@ -102,18 +102,3 @@ export function categoryIconMarkup(source) {
       alt=""
   /></span>`;
 }
-
-/**
- * A heading that wraps gets the larger icon spanning both lines, with the
- * title block beside it. CSS cannot count lines, so this runs after render.
- * @param {HTMLElement | Document} root
- */
-export function fitHeadingIcons(root) {
-  for (const heading of root.querySelectorAll(".analysis-card h3")) {
-    if (!heading.querySelector(".analysis-card__category")) continue;
-    heading.classList.remove("analysis-card__title--tall");
-    const lineHeight = parseFloat(getComputedStyle(heading).lineHeight) || 0;
-    if (lineHeight && heading.clientHeight >= lineHeight * 1.8)
-      heading.classList.add("analysis-card__title--tall");
-  }
-}
