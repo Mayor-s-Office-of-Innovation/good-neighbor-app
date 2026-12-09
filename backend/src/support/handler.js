@@ -1,12 +1,21 @@
+import { pacificDateKey } from "../lib/pacific-dates.js";
+import { validateDashboardDataQuery } from "../../../frontend/src/domain/dashboard-data-query.js";
 import { timingSafeEqual } from "node:crypto";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { getOriginToken } from "../lib/origin-token.js";
+import { isCentralAdmin } from "../lib/admin-principal.js";
+import {
+  DASHBOARD_KNOWLEDGE_VERSION,
+  DASHBOARD_PROMPT,
+  dashboardLiveQueries,
+  dashboardSourceById,
+} from "./dashboard-prompt.js";
 import { converse } from "./bedrock.js";
 import { KNOWLEDGE_VERSION, sourceById } from "./knowledge.js";
 import { LOCALES, SYSTEM_PROMPT } from "./prompt.js";
 
-/** @param {unknown} value */
-export function validateAnswer(value) {
+/** @param {unknown} value @param {typeof sourceById} [allowedSources] */
+export function validateAnswer(value, allowedSources = sourceById) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const result = /** @type {Record<string, any>} */ (value);
   if (Object.keys(result).sort().join() !== "answer,outcome,sourceIds")
@@ -31,15 +40,82 @@ export function validateAnswer(value) {
     return null;
   if (
     !result.sourceIds.every(
-      (id) => typeof id === "string" && sourceById.has(id),
+      (id) => typeof id === "string" && allowedSources.has(id),
     )
   )
     return null;
   return {
     outcome: "answered",
     answer: result.answer.trim(),
-    sources: result.sourceIds.map((id) => sourceById.get(id)),
+    sources: result.sourceIds.map((id) => allowedSources.get(id)),
   };
+}
+
+/** @param {string} text @param {boolean} dashboard */
+function parseModelOutput(text, dashboard) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // A complete query can arrive with a missing outer brace or a stray closing
+    // bracket. These repairs change only the framing; validation still applies.
+    if (
+      dashboard &&
+      /^\s*\{\s*"outcome"\s*:\s*"live"\s*,\s*"query"\s*:\s*\{/.test(text)
+    ) {
+      const trimmed = text.trimEnd();
+      return JSON.parse(
+        trimmed.endsWith("]}") ? trimmed.slice(0, -2) + "}" : trimmed + "}",
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * @param {any} response
+ * @param {boolean} dashboard
+ */
+function decodeAnswer(response, dashboard) {
+  /** @type {{ outcome: string, answer: string, sources: unknown[] } | { outcome: "live", query: string | import("../../../frontend/src/domain/dashboard-data-query.js").DashboardDataQuery } | null} */
+  let answer = null;
+  const content = response?.output?.message?.content;
+  if (
+    response?.stopReason === "end_turn" &&
+    Array.isArray(content) &&
+    content.length === 1 &&
+    typeof content[0]?.text === "string" &&
+    content[0].text.length <= 6000
+  ) {
+    try {
+      const output = parseModelOutput(content[0].text, dashboard);
+      if (
+        dashboard &&
+        output?.outcome === "live" &&
+        Object.keys(output).every((key) =>
+          ["outcome", "query", "sourceIds"].includes(key),
+        ) &&
+        (output.sourceIds === undefined ||
+          (Array.isArray(output.sourceIds) &&
+            output.sourceIds.every(
+              (/** @type {unknown} */ id) =>
+                typeof id === "string" && dashboardSourceById.has(id),
+            ))) &&
+        ((typeof output.query === "string" &&
+          Object.hasOwn(dashboardLiveQueries, output.query)) ||
+          validateDashboardDataQuery(output.query))
+      ) {
+        answer = { outcome: "live", query: output.query };
+      } else {
+        answer = validateAnswer(
+          output,
+          dashboard ? dashboardSourceById : sourceById,
+        );
+      }
+    } catch {
+      /* fixed fallback */
+    }
+  }
+  return answer;
 }
 
 /** @param {string | undefined} actual @param {string | undefined} expected */
@@ -70,7 +146,16 @@ export function createSupportHandler({
 } = {}) {
   /** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
   return async (event) => {
-    if (env.SUPPORT_ENABLED !== "true")
+    const dashboard = event.routeKey === "POST /admin/v1/support";
+    const knowledgeVersion = dashboard
+      ? DASHBOARD_KNOWLEDGE_VERSION
+      : KNOWLEDGE_VERSION;
+    if (dashboard && !isCentralAdmin(event))
+      return jsonResponse(403, { error: "support_forbidden" });
+    if (
+      env[dashboard ? "DASHBOARD_SUPPORT_ENABLED" : "SUPPORT_ENABLED"] !==
+      "true"
+    )
       return jsonResponse(503, { error: "support_unavailable" });
     // Local harness supplies its own secret header; deployed Lambdas fetch the
     // token from Secrets Manager at cold start. There is no runtime bypass.
@@ -84,7 +169,7 @@ export function createSupportHandler({
       log({
         marker: "SupportUnavailable",
         durationMs: 0,
-        knowledgeVersion: KNOWLEDGE_VERSION,
+        knowledgeVersion,
       });
       return jsonResponse(503, { error: "support_unavailable" });
     }
@@ -112,7 +197,7 @@ export function createSupportHandler({
     if (
       Object.keys(input).some((key) => !["question", "locale"].includes(key)) ||
       typeof input.question !== "string" ||
-      input.question.trim().length < 20 ||
+      input.question.trim().length < (dashboard ? 1 : 20) ||
       input.question.length > 1000 ||
       typeof input.locale !== "string" ||
       !Object.hasOwn(LOCALES, input.locale)
@@ -140,66 +225,73 @@ export function createSupportHandler({
           Math.max(0, 15000 - (Date.now() - requestStarted)),
         );
       });
-      const pending = invoke({
-        region,
-        modelId,
-        signal: controller.signal,
-        payload: {
-          system: [{ text: SYSTEM_PROMPT }],
-          messages: [
+      const messages = [
+        {
+          role: "user",
+          content: [
             {
-              role: "user",
-              content: [
-                {
-                  text: JSON.stringify({
-                    language:
-                      LOCALES[
-                        /** @type {keyof typeof LOCALES} */ (input.locale)
-                      ],
-                    question: input.question.trim(),
-                  }),
-                },
-              ],
+              text: JSON.stringify({
+                language:
+                  LOCALES[/** @type {keyof typeof LOCALES} */ (input.locale)],
+                question: input.question.trim(),
+                ...(dashboard && { today: pacificDateKey(new Date()) }),
+              }),
             },
           ],
-          inferenceConfig: { maxTokens: 400, temperature: 0 },
         },
-      });
+      ];
+      /** @param {string} system */
+      const request = (system) =>
+        invoke({
+          region,
+          modelId,
+          signal: controller.signal,
+          payload: {
+            system: [{ text: system }],
+            messages,
+            inferenceConfig: { maxTokens: 400, temperature: 0 },
+          },
+        });
       const response = /** @type {any} */ (
-        await Promise.race([pending, deadline])
+        await Promise.race([
+          request(dashboard ? DASHBOARD_PROMPT : SYSTEM_PROMPT),
+          deadline,
+        ])
       );
-      let answer = null;
-      const content = response?.output?.message?.content;
-      if (
-        response?.stopReason === "end_turn" &&
-        Array.isArray(content) &&
-        content.length === 1 &&
-        typeof content[0]?.text === "string" &&
-        content[0].text.length <= 6000
-      ) {
-        try {
-          answer = validateAnswer(JSON.parse(content[0].text));
-        } catch {
-          /* fixed fallback */
-        }
+      let answer = decodeAnswer(response, dashboard);
+      let inputTokens = safeTokens(response?.usage?.inputTokens);
+      let outputTokens = safeTokens(response?.usage?.outputTokens);
+      if (dashboard && !answer) {
+        const retry = /** @type {any} */ (
+          await Promise.race([
+            request(
+              DASHBOARD_PROMPT +
+                "\nReturn one valid JSON object. For a single named month use YYYY-MM, never YYYY-MM-DD. For a date range use period range and put from and to directly on query. Keep every requested filter.",
+            ),
+            deadline,
+          ])
+        );
+        answer = decodeAnswer(retry, true);
+        inputTokens += safeTokens(retry?.usage?.inputTokens);
+        outputTokens += safeTokens(retry?.usage?.outputTokens);
       }
       log({
         marker: "SupportResponse",
         outcome: answer?.outcome || "invalid_output",
         durationMs: Date.now() - started,
-        knowledgeVersion: KNOWLEDGE_VERSION,
-        inputTokens: safeTokens(response?.usage?.inputTokens),
-        outputTokens: safeTokens(response?.usage?.outputTokens),
+        knowledgeVersion,
+        inputTokens,
+        outputTokens,
       });
       return jsonResponse(200, {
         ...(answer || { outcome: "unknown", answer: "", sources: [] }),
-        knowledgeVersion: KNOWLEDGE_VERSION,
+        knowledgeVersion,
       });
     } catch {
       log({
         marker: "SupportUnavailable",
         durationMs: Date.now() - started,
-        knowledgeVersion: KNOWLEDGE_VERSION,
+        knowledgeVersion,
       });
       return jsonResponse(503, { error: "support_unavailable" });
     } finally {

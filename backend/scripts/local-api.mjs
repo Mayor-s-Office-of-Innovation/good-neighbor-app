@@ -324,6 +324,7 @@ function route(method, pattern, handler) {
 /** method+path → handler. Extend alongside Terraform's API Gateway routes. */
 const routes = [
   route("POST", "/v1/support", supportHandler),
+  route("POST", "/admin/v1/support", supportHandler),
   route("GET", "/v1/311-media", get311Media),
   route("POST", "/site-code", siteCodeHandler),
   // Device bootstrap (Option 4 device auth): open routes, no authorizer.
@@ -838,7 +839,7 @@ const server = createServer(async (req, res) => {
 
     // Local-only origin stand-in. Live support still requires explicit env
     // enablement, model credentials and a privacy-safe Bedrock configuration.
-    if (path === "/v1/support") {
+    if (path === "/v1/support" || path === "/admin/v1/support") {
       event.headers["x-support-origin"] =
         process.env.SUPPORT_ORIGIN_TOKEN || "";
     }

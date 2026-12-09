@@ -1198,3 +1198,47 @@ describe("export and report jobs", () => {
     },
   );
 });
+
+describe("chat reporting breakdowns", () => {
+  it("groups the full filtered issue set and preserves the snapshot period", async () => {
+    const { h } = setup();
+    const query = {
+      period: "month",
+      month: "2026-10",
+      severityBand: "severe",
+      limit: "1",
+    };
+    const count = json(await h.listIssues(event({ query })));
+    const res = await h.listIssues(
+      event({ query: { ...query, groupBy: "category" } }),
+    );
+    expect(res.statusCode).toBe(200);
+    const result = json(res);
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.total).toBe(count.total);
+    expect(result.meta.interval).toEqual(count.meta.interval);
+    const groups = /** @type {{ count: number }[]} */ (result.groups);
+    expect(groups.reduce((sum, group) => sum + group.count, 0)).toBe(
+      count.total,
+    );
+    expect(result).not.toHaveProperty("issues");
+  });
+
+  it("resolves latest to the newest month in the snapshot for record reads", async () => {
+    const { h } = setup();
+    const read = await h.listIssues(
+      event({ query: { period: "month", month: "latest" } }),
+    );
+    expect(read.statusCode).toBe(200);
+    expect(json(read).meta.interval.startDay).toBe("2026-11-01");
+  });
+
+  it("rejects fields outside the checks breakdown allowlist", async () => {
+    const { h } = setup();
+    const res = await h.listChecks(event({ query: { groupBy: "category" } }));
+    expect([res.statusCode, json(res).error]).toEqual([
+      400,
+      "invalid_group_by",
+    ]);
+  });
+});

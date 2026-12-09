@@ -151,7 +151,7 @@ CloudFront and the running Lambdas on the old token, so automatic standalone
 secret rotation is not configured (`CKV2_AWS_57` exception). Rotate through the
 CI Terraform deployment workflow:
 
-1. Disable support answers with `enable_support_chat = false` and deploy.
+1. Set both `enable_support_chat` and `enable_dashboard_support_chat` to false and deploy.
 2. Request replacement of `module.app.aws_secretsmanager_secret_version.support_origin`
    in the CI plan/apply run. This generates a new token, updates CloudFront's
    header, and changes both Lambdas' version variable; `ignore_changes`
@@ -162,8 +162,9 @@ CI Terraform deployment workflow:
    header: support answers 403 (it is disabled anyway), and enrollment-code
    limits briefly use edge addresses. Rotate at a quiet time. Wait for the
    distribution to show Deployed before step 4.
-4. Re-enable support through CI. Verify an authorized frontend request succeeds
-   and a direct request without the origin header is rejected. If propagation
+4. Restore the previous settings through CI. Verify an authorized request on
+   each enabled frontend succeeds and a direct request without the origin header
+   is rejected. If propagation
    fails, leave support disabled and complete the coordinated update.
 
 Rotate immediately on suspected exposure, and include this secret in the regular
@@ -198,3 +199,39 @@ support Lambda, or support log group; the metric alarms are separately tagged.
 Record this provider limitation in resource-inventory reviews rather than
 claiming those child objects are directly tagged. This documents technical
 coverage, not a separate compliance approval.
+
+## Compliance dashboard help
+
+The authenticated dashboard opens a small chat dialog from **How can I help?**.
+Each question stands on its own. The latest ten exchanges are kept in the page
+session and cleared when the dashboard signs out or unloads. The chatbot cites
+the dashboard FAQ and verified workflow descriptions, maintained in
+[`dashboard-faq.js`](../../backend/src/support/dashboard-faq.js) and
+[`dashboard-workflows.js`](../../backend/src/support/dashboard-workflows.js). Update the
+relevant stable `DASH-*` or `WORKFLOW-*` entry when a dashboard workflow, metric or permission
+changes. The field-app knowledge bundle stays independent.
+
+`POST /admin/v1/support` uses the admin Cognito JWT authorizer, requires a
+Compliance dashboard role in the Lambda, and shares the isolated model Lambda,
+origin verification and logging checks described above. Each route has its own per-IP WAF allowance and API Gateway throttle. Both routes share the Lambda concurrency limit.
+The model receives the question, locale, Pacific calendar date and curated
+dashboard help sources. For data questions it can propose a structured plan for
+counts of issues, perimeter checks, complaints, or proactive care logs, with a
+reporting period and optional exact Site name. Issues and checks also support
+allowlisted filters and breakdowns. Comparisons reuse one set of filters across
+two periods and use counts only when both responses came from the same snapshot.
+The chat and the reporting API validate the
+plan independently. The browser resolves Site names and queries the existing
+authenticated reporting APIs. Grouping runs in DuckDB over the filtered result
+set and returns up to 12 groups plus the overall count. Model prompts contain no
+dashboard records, and the model supplies neither SQL nor results. The System
+status shortcut continues to require a Compliance supervisor. Responses show the
+actual reporting period, snapshot time and coverage notes when applicable.
+
+`enable_dashboard_support_chat` enables FAQ inference independently. It is
+enabled in dev. Evaluate representative FAQ questions, ambiguous or unsupported
+data scopes, both roles, all supported locales, and direct-origin rejection
+before enabling production through CI. The data shortcuts use the existing
+dashboard APIs independently of inference. For the local harness, use
+`DASHBOARD_SUPPORT_ENABLED=true` alongside the model, region, origin and profile
+settings above. The dashboard browser specs mock inference and reporting.

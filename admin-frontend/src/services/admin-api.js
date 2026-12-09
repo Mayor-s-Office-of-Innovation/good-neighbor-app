@@ -113,6 +113,13 @@ async function parseAdminResponse(path, init) {
 }
 
 export const adminApi = {
+  /** @param {string} question @param {string} locale @param {AbortSignal} signal */
+  askDashboardHelp: (question, locale, signal) =>
+    parseAdminResponse("/admin/v1/support", {
+      method: "POST",
+      body: JSON.stringify({ question, locale }),
+      signal,
+    }),
   getSystemControls: () => adminFetch("/admin/v1/system-controls"),
   updateSystemControls: (body) =>
     adminFetch("/admin/v1/system-controls", {
@@ -187,7 +194,8 @@ export const adminApi = {
     adminFetch(`/admin/v1/policy/releases/${encodeURIComponent(id)}`, {
       cache: "no-store",
     }),
-  getSystemStatus: () => adminFetch("/admin/v1/system-status"),
+  getSystemStatus: (signal) =>
+    adminFetch("/admin/v1/system-status", { signal }),
   getStatusEntries: (site, kind, cursor) =>
     adminFetch(
       `/admin/v1/system-status/${encodeURIComponent(site)}/${kind}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
@@ -686,9 +694,11 @@ export const adminApi = {
       `/admin/v1/sites/${encodeURIComponent(siteId)}/record-photos${queryOf(params)}`,
       { signal },
     ),
-  /** @param {Record<string, string>} [params] `include: "sites"` adds each Site's name */
-  reportingScopeOptions: (params = {}) =>
-    adminFetch(`/admin/v1/reporting/scope-options${queryOf(params)}`),
+  /** @param {Record<string, string>} [params] @param {AbortSignal} [signal] */
+  reportingScopeOptions: (params = {}, signal) =>
+    adminFetch(`/admin/v1/reporting/scope-options${queryOf(params)}`, {
+      signal,
+    }),
   /** @param {Record<string, unknown>} body @param {AbortSignal} signal */
   reportingTrends: (body, signal) =>
     adminFetch("/admin/v1/reporting/trends", {

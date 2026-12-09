@@ -280,3 +280,148 @@ describe("support boundary", () => {
     expect(policy[1].text).toContain("not expected to physically intervene");
   });
 });
+
+describe("dashboard support", () => {
+  const dashboardEnv = { ...env, DASHBOARD_SUPPORT_ENABLED: "true" };
+  function dashboardEvent(group = "compliance-manager") {
+    const request = event({ question: "How do I edit a Site?", locale: "en" });
+    request.routeKey = "POST /admin/v1/support";
+    request.rawPath = "/encoded-dashboard-path";
+    Object.assign(request.requestContext, {
+      authorizer: { jwt: { claims: { "cognito:groups": group } } },
+    });
+    return request;
+  }
+
+  it("rejects non-dashboard callers before inference", async () => {
+    const invoke = vi.fn();
+    const handle = createSupportHandler({ env: dashboardEnv, invoke });
+    expect((await handle(dashboardEvent("site-manager"))).statusCode).toBe(403);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("grounds dashboard answers in the dashboard FAQ", async () => {
+    const invoke = vi.fn().mockResolvedValue(
+      model({
+        outcome: "answered",
+        answer: "Open the Site from Sites.",
+        sourceIds: ["DASH-07"],
+      }),
+    );
+    const result = await createSupportHandler({ env: dashboardEnv, invoke })(
+      dashboardEvent(),
+    );
+    expect(JSON.parse(result.body).sources[0].id).toBe("DASH-07");
+    expect(invoke.mock.calls[0][0].payload.system[0].text).toContain("DASH-07");
+    expect(invoke.mock.calls[0][0].payload.system[0].text).not.toContain(
+      "FAQ-13",
+    );
+  });
+
+  it.each(["", "]}"])(
+    "accepts a complete validated data plan with malformed closing punctuation %s",
+    async (suffix) => {
+      const query = {
+        dataset: "issues",
+        period: "latest",
+        groupBy: "category",
+      };
+      const reply = model({ outcome: "live", query });
+      reply.output.message.content[0].text =
+        reply.output.message.content[0].text.slice(0, -1) + suffix;
+      const invoke = vi.fn().mockResolvedValue(reply);
+      const result = await createSupportHandler({ env: dashboardEnv, invoke })(
+        dashboardEvent(),
+      );
+      expect(JSON.parse(result.body)).toMatchObject({ outcome: "live", query });
+    },
+  );
+
+  it("validates both periods of a comparison", async () => {
+    const plan = {
+      dataset: "issues",
+      period: "2026-10",
+      compareTo: "2026-11",
+      groupBy: "category",
+      filters: { severityBand: "severe" },
+    };
+    const invoke = vi
+      .fn()
+      .mockResolvedValue(model({ outcome: "live", query: plan }));
+    const handle = createSupportHandler({ env: dashboardEnv, invoke });
+    expect(JSON.parse((await handle(dashboardEvent())).body)).toMatchObject({
+      outcome: "live",
+      query: plan,
+    });
+    invoke.mockResolvedValue(
+      model({ outcome: "live", query: { ...plan, compareTo: "range" } }),
+    );
+    expect(JSON.parse((await handle(dashboardEvent())).body).outcome).toBe(
+      "unknown",
+    );
+  });
+
+  it("rejects a comparison with an impossible calendar date", async () => {
+    const query = {
+      dataset: "issues",
+      period: "2026-02",
+      compareTo: "range",
+      compareFrom: "2026-02-27",
+      compareThrough: "2026-02-30",
+    };
+    const invoke = vi.fn().mockResolvedValue(model({ outcome: "live", query }));
+    const result = await createSupportHandler({ env: dashboardEnv, invoke })(
+      dashboardEvent(),
+    );
+    expect(JSON.parse(result.body).outcome).toBe("unknown");
+  });
+
+  it.each([
+    [{ outcome: "live", query: "overdue" }, "live"],
+    [{ outcome: "live", query: "arbitrary" }, "unknown"],
+    [
+      {
+        outcome: "live",
+        query: {
+          dataset: "issues",
+          period: "latest",
+          groupBy: "category",
+          filters: { severityBand: "severe" },
+        },
+      },
+      "live",
+    ],
+    [
+      {
+        outcome: "live",
+        query: { dataset: "checks", period: "latest", groupBy: "category" },
+      },
+      "unknown",
+    ],
+    [
+      {
+        outcome: "live",
+        query: {
+          dataset: "issues",
+          period: "latest",
+          filters: { siteIds: "private-site" },
+        },
+      },
+      "unknown",
+    ],
+
+    [{ outcome: "live", query: "checks", siteId: "synthetic-site" }, "unknown"],
+    [answered, "unknown"],
+    [{ ...answered, sourceIds: ["WORKFLOW-01"] }, "answered"],
+  ])(
+    "accepts only known dashboard queries and sources: %j",
+    async (value, outcome) => {
+      const invoke = vi.fn().mockResolvedValue(model(value));
+      const handle = createSupportHandler({ env: dashboardEnv, invoke });
+      expect(JSON.parse((await handle(dashboardEvent())).body).outcome).toBe(
+        outcome,
+      );
+      expect(JSON.parse((await handle(event())).body).outcome).not.toBe("live");
+    },
+  );
+});

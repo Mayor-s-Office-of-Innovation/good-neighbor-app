@@ -413,6 +413,43 @@ export function recordCount(kind, ids, period, filters) {
   };
 }
 
+const BREAKDOWN_SQL = {
+  category: "r.category",
+  severityBand: "r.severityBand",
+  responseState: "r.responseState",
+  source: "r.source",
+  state: "r.state",
+  site: "s.name",
+};
+
+/**
+ * @param {"issues" | "checks"} kind
+ * @param {string} groupBy
+ * @param {string[] | null} ids
+ * @param {{ startDay: string, endDay: string }} period
+ * @param {Record<string, string>} filters
+ * @returns {Statement}
+ */
+export function recordBreakdown(kind, groupBy, ids, period, filters) {
+  if (!Object.hasOwn(BREAKDOWN_SQL, groupBy)) throw new Error("invalid group");
+  const column =
+    BREAKDOWN_SQL[/** @type {keyof typeof BREAKDOWN_SQL} */ (groupBy)];
+  const { where, params } = recordWhere(kind, ids, period, filters);
+  const groupedSite = groupBy === "site";
+  return {
+    sql: `SELECT ${column} AS label, ${groupedSite ? "r.siteId" : column} AS groupKey,
+          CAST(count(*) AS INTEGER) AS count,
+          CAST(sum(count(*)) OVER () AS INTEGER) AS total
+        FROM ${RECORDS[kind].table} r
+        ${groupedSite ? "LEFT JOIN sites s ON s.siteId = r.siteId" : ""}
+        WHERE ${where}
+        GROUP BY ${column}${groupedSite ? ", r.siteId" : ""}
+        ORDER BY count DESC, label ASC NULLS LAST${groupedSite ? ", r.siteId" : ""}
+        LIMIT 12`,
+    params,
+  };
+}
+
 /**
  * A sorted list of Issues or Checks with each Site's name, as a page or a CSV.
  * Checks can carry the IDs of the Issues each raised.

@@ -87,6 +87,7 @@ module "app" {
   analyzer_base_url                    = "https://ipipaqh985.execute-api.us-east-1.amazonaws.com/dev"
   enable_311_submission                = true
   enable_311_async_filing              = true
+  enable_dashboard_support_chat        = true
   enable_support_chat                  = true
   # PostHog feedback survey (see docs/runbooks/feedback-ops.md §3): plain
   # identifiers, not secrets. The phc_ ingest key itself is set out-of-band

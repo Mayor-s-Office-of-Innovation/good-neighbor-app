@@ -1,3 +1,4 @@
+import { breakdownFields } from "../../../frontend/src/domain/dashboard-data-query.js";
 // Served from one in-memory snapshot, so every number on a page agrees. The
 // analytics-query Lambda answers the routes; the insights-jobs Lambda runs the jobs.
 
@@ -5,7 +6,7 @@ import { createHash } from "node:crypto";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { jsonResponse, readJsonBody } from "../http.js";
-import { addDays } from "../lib/pacific-dates.js";
+import { addDays, pacificDateKey } from "../lib/pacific-dates.js";
 import { adminPrincipal } from "../lib/admin-auth.js";
 import { logServerError } from "../lib/log-server-error.js";
 import { toCsv } from "../reporting/api/csv.js";
@@ -23,6 +24,7 @@ import {
   issueDetail,
   listChecks,
   listIssues,
+  summarizeRecords,
   listLoggedActivity,
   countActivityExport,
   activityExport,
@@ -386,6 +388,39 @@ export function createReportingHandlers({
     now: now(),
   });
 
+  // "latest" is a live read selector. Jobs and exported reports require a
+  // concrete period so retries cannot silently select a different month.
+  /** @param {Snapshot} snap @param {Record<string, unknown>} params */
+  const readPeriodParams = (snap, params) =>
+    params.month === "latest" &&
+    (params.period === undefined || params.period === "month")
+      ? {
+          ...params,
+          month: (
+            snap.dataDays.at(-1) ?? pacificDateKey(snap.manifest.evaluatedAt)
+          ).slice(0, 7),
+        }
+      : params;
+
+  /**
+   * @param {"issues" | "checks"} kind
+   * @param {Snapshot} snap
+   * @param {Record<string, unknown>} params
+   */
+  const readRecords = (kind, snap, params) => {
+    const args = listArgs(kind, snap, readPeriodParams(snap, params));
+    if (params.groupBy === undefined)
+      return kind === "issues"
+        ? listIssues(snap, args)
+        : listChecks(snap, args);
+    if (
+      typeof params.groupBy !== "string" ||
+      !breakdownFields[kind].includes(params.groupBy)
+    )
+      throw requestError("invalid_group_by");
+    return summarizeRecords(snap, kind, params.groupBy, args);
+  };
+
   return {
     /** @param {Event} event */
     getOverview: (event) =>
@@ -412,7 +447,7 @@ export function createReportingHandlers({
       guarded(event, async ({ params }) => {
         const snap = await snapshots.current();
         return {
-          body: await listIssues(snap, listArgs("issues", snap, params)),
+          body: await readRecords("issues", snap, params),
         };
       }),
 
@@ -434,7 +469,7 @@ export function createReportingHandlers({
         const snap = await snapshots.current();
         return {
           body: await listLoggedActivity(snap, {
-            ...activityRequest(snap, params),
+            ...activityRequest(snap, readPeriodParams(snap, params)),
             list: parseListQuery("checks", params),
             now: now(),
           }),
@@ -446,7 +481,7 @@ export function createReportingHandlers({
       guarded(event, async ({ params }) => {
         const snap = await snapshots.current();
         return {
-          body: await listChecks(snap, listArgs("checks", snap, params)),
+          body: await readRecords("checks", snap, params),
         };
       }),
 

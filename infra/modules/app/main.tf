@@ -1424,53 +1424,59 @@ resource "aws_wafv2_web_acl" "web" {
 
   # Request sampling is disabled throughout this ACL so support question bodies
   # cannot be retained by either managed rules or this per-viewer-IP limiter.
-  rule {
-    name     = "SupportRateLimit"
-    priority = 0
-    action {
-      block {
-        custom_response {
-          response_code            = 429
-          custom_response_body_key = "rate-limited"
-          response_header {
-            name  = "Retry-After"
-            value = "300"
-          }
-          response_header {
-            name  = "Cache-Control"
-            value = "no-store"
-          }
-        }
-      }
+  dynamic "rule" {
+    for_each = {
+      SupportRateLimit          = { priority = 0, path = "/v1/support", metric = "support-rate" }
+      DashboardSupportRateLimit = { priority = 13, path = "/admin/v1/support", metric = "dashboard-support-rate" }
     }
-    statement {
-      rate_based_statement {
-        aggregate_key_type    = "IP"
-        limit                 = 30
-        evaluation_window_sec = 300
-        scope_down_statement {
-          byte_match_statement {
-            positional_constraint = "EXACTLY"
-            search_string         = "/v1/support"
-            field_to_match {
-              uri_path {}
+    content {
+      name     = rule.key
+      priority = rule.value.priority
+      action {
+        block {
+          custom_response {
+            response_code            = 429
+            custom_response_body_key = "rate-limited"
+            response_header {
+              name  = "Retry-After"
+              value = "300"
             }
-            text_transformation {
-              priority = 0
-              type     = "URL_DECODE"
-            }
-            text_transformation {
-              priority = 1
-              type     = "NORMALIZE_PATH"
+            response_header {
+              name  = "Cache-Control"
+              value = "no-store"
             }
           }
         }
       }
-    }
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "${local.name_prefix}-support-rate"
-      sampled_requests_enabled   = false
+      statement {
+        rate_based_statement {
+          aggregate_key_type    = "IP"
+          limit                 = 30
+          evaluation_window_sec = 300
+          scope_down_statement {
+            byte_match_statement {
+              positional_constraint = "EXACTLY"
+              search_string         = rule.value.path
+              field_to_match {
+                uri_path {}
+              }
+              text_transformation {
+                priority = 0
+                type     = "URL_DECODE"
+              }
+              text_transformation {
+                priority = 1
+                type     = "NORMALIZE_PATH"
+              }
+            }
+          }
+        }
+      }
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "${local.name_prefix}-${rule.value.metric}"
+        sampled_requests_enabled   = false
+      }
     }
   }
 
