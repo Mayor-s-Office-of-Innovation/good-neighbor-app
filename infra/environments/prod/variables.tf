@@ -169,3 +169,9 @@ variable "terraform_state_kms_key_alias" {
     error_message = "terraform_state_kms_key_alias must be empty or a KMS alias name beginning with alias/."
   }
 }
+
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
+}
