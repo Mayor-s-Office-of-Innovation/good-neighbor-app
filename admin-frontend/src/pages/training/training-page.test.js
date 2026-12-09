@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { mountAdmin, waitFor } from "../../../test-support/app-mount.js";
 import { $, click, fill, submit } from "../../../test-support/admin-dom.js";
-import { writeWorkbook } from "./workbook.js";
+import { readWorkbook, unzip, writeWorkbook, zip } from "./workbook.js";
 import "./training-page.js";
 
 const session = {
@@ -1121,4 +1121,56 @@ test("check-in validates contact details and protects a draft on cancel and tab 
   $("#site-unsaved-dialog").close("discard");
   await waitFor(() => location.search === "?view=attendance");
   expect(api.calls("POST", /^training$/)).toHaveLength(0);
+});
+
+test("reuses the roster and keeps search text when revisiting Check-in", async () => {
+  let rosterReads = 0;
+  const route = `/training/${session.id}`;
+  await mountAdmin(route, {
+    setup: (mock) => {
+      mock.on("GET", /^training\//, ({ search }) => {
+        const params = new URLSearchParams(search);
+        if (params.has("roster")) {
+          rosterReads++;
+          return { json: { roster: [] } };
+        }
+        if (params.has("managers")) return { json: { managers: [] } };
+        return { json: { session, attendees: [], notes: [] } };
+      });
+    },
+  });
+  const search = '[name="search"]';
+  await waitFor(() => document.querySelector(search));
+  await fill(search, "Example attendee");
+  await click('a[href$="view=notes"]');
+  await waitFor(() => document.querySelector('[data-form="note"]'));
+  await click('a[href$="view=checkIn"]');
+  await waitFor(() => document.querySelector(search));
+  expect($(search).value).toBe("Example attendee");
+  expect(rosterReads).toBe(1);
+});
+
+test("reads implicit spreadsheet coordinates and keeps explicit gaps", async () => {
+  const workbook = writeWorkbook([
+    { name: "Clean import", rows: [["A", "B"], ["C"], ["D", "E"]] },
+  ]);
+  const files = await unzip(await workbook.arrayBuffer());
+  const path = "xl/worksheets/sheet1.xml";
+  files.set(
+    path,
+    files
+      .get(path)
+      .replace('<row r="1">', "<row>")
+      .replace('<c r="A1"', "<c")
+      .replace('<c r="B1"', "<c")
+      .replace('<row r="2">', '<row r="3">')
+      .replace('<c r="A2"', '<c r="B3"')
+      .replace('<row r="3"><c r="A3"', "<row><c")
+      .replace(
+        '<c r="B3" t="inlineStr"><is><t xml:space="preserve">E',
+        '<c t="inlineStr"><is><t xml:space="preserve">E',
+      ),
+  );
+  const { rows } = await readWorkbook(zip([...files]));
+  expect(rows).toEqual([["A", "B"], [], [undefined, "C"], ["D", "E"]]);
 });

@@ -20,7 +20,11 @@ export class AddressSearchError extends Error {
 
 /** @param {string} input */
 export async function searchAddresses(input) {
-  const normalized = input
+  const unit = input.match(
+    /\s*(?:,\s*)?((?:\b(?:APT|APARTMENT|UNIT|SUITE|STE|FLOOR|FL)\b\s*#?\s*|#\s*)[A-Z0-9][A-Z0-9-]*)\s*(?=,|$)/i,
+  );
+  const secondLine = unit?.[1].trim() ?? "";
+  const normalized = (unit ? input.slice(0, unit.index) : input)
     .split(",")[0]
     .toUpperCase()
     .replace(/[.’']/g, "")
@@ -39,7 +43,10 @@ export async function searchAddresses(input) {
     "$select",
     "eas_baseid,address,street_full_street_name,zip_code",
   );
-  url.searchParams.set("$where", `address like '${prefix}%'`);
+  const field = /^\d+[A-Z]?(?: |$)/.test(prefix)
+    ? "address"
+    : "street_full_street_name";
+  url.searchParams.set("$where", `${field} like '${prefix}%'`);
   url.searchParams.set("$order", "address,eas_baseid");
   url.searchParams.set("$limit", "10");
 
@@ -50,13 +57,13 @@ export async function searchAddresses(input) {
     if (!Array.isArray(rows)) throw new AddressSearchError();
     const matches = new Map();
     for (const row of rows) {
-      const streetNumber = String(row?.address ?? "").match(
-        /^\d+[A-Z]?\b/,
-      )?.[0];
-      const streetAddress = String(row?.street_full_street_name ?? "").trim();
+      const fullAddress = String(row?.address ?? "").trim();
+      const parts = fullAddress.match(/^(\d+[A-Z]?)\s+(.+)$/i);
+      if (!parts) continue;
+      const [, streetNumber, streetAddress] = parts;
       const zip = String(row?.zip_code ?? "").trim();
       if (!streetNumber || !streetAddress || !/^\d{5}$/.test(zip)) continue;
-      const label = `${streetNumber} ${streetAddress}, San Francisco, CA ${zip}`;
+      const label = `${fullAddress}${secondLine ? `, ${secondLine}` : ""}, San Francisco, CA ${zip}`;
       if (!matches.has(label))
         matches.set(label, {
           id: String(row.eas_baseid ?? label),
@@ -64,7 +71,7 @@ export async function searchAddresses(input) {
           addressParts: {
             streetNumber,
             streetAddress,
-            secondLine: "",
+            secondLine,
             city: "San Francisco",
             state: "CA",
             zip,

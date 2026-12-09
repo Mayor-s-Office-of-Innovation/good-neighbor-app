@@ -33,15 +33,30 @@ function columnName(n) {
 function parseSheet(text, strings) {
   const sheet = xml(text),
     result = [];
+  let nextRow = 0;
   for (const row of elements(sheet, "row")) {
-    const index = Number(row.getAttribute("r")) - 1;
-    if (!Number.isInteger(index) || index < 0 || index >= MAX_ROWS)
+    const ref = row.getAttribute("r");
+    const index = row.hasAttribute("r") ? Number(ref) - 1 : nextRow;
+    if ((row.hasAttribute("r") && !/^\d+$/.test(ref)) || index < nextRow)
+      throw new Error("The worksheet contains an invalid row reference.");
+    if (index >= MAX_ROWS)
       throw new Error("The roster exceeds 10,000 spreadsheet rows.");
+    nextRow = index + 1;
     const values = [];
+    let nextColumn = 0;
     for (const cell of elements(row, "c")) {
-      const col = columnNumber(cell.getAttribute("r") || "");
-      if (col < 0 || col > 255)
-        throw new Error("The roster exceeds 256 columns.");
+      const address = cell.getAttribute("r");
+      const hasAddress = cell.hasAttribute("r");
+      if (hasAddress && !/^[A-Z]+[1-9]\d*$/i.test(address))
+        throw new Error("The worksheet contains an invalid cell reference.");
+      const col = hasAddress ? columnNumber(address) : nextColumn;
+      if (
+        col < nextColumn ||
+        (hasAddress && Number(address.match(/\d+$/)?.[0]) !== index + 1)
+      )
+        throw new Error("The worksheet contains an invalid cell reference.");
+      if (col > 255) throw new Error("The roster exceeds 256 columns.");
+      nextColumn = col + 1;
       const type = cell.getAttribute("t");
       const raw = elements(cell, "v")[0]?.textContent || "";
       values[col] =

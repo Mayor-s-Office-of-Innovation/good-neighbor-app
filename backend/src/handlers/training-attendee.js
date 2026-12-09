@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
 import { deviceLivenessProblem } from "../lib/device-liveness.js";
 import { bindingLifecycleValid } from "./devices.js";
 import { MAX_PROVIDER_ENROLLMENT_SITES } from "./admin-provider-managers.js";
@@ -30,6 +31,7 @@ import {
 } from "./provisioning.js";
 import {
   trainingGet,
+  trainingBumpRevision,
   trainingPut,
   trainingRows,
   trainingWrite,
@@ -88,7 +90,40 @@ async function hasUsableTrainingInviteOrAccess(role, target, email) {
     : team
       ? "STAFF_GRANT#"
       : "MANAGER_GRANT#";
+  if (!provider && !team) {
+    const memberships = await trainingRows(pk, "MANAGER_MEMBERSHIP#");
+    const matching = memberships.filter(
+      (membership) =>
+        membership.status === "active" &&
+        String(membership.email ?? "")
+          .trim()
+          .toLowerCase() === email,
+    );
+    if (matching.length) {
+      const bindings = await trainingRows(pk, "DEVICE_BINDING#");
+      for (const binding of bindings) {
+        if (
+          matching.some(
+            ({ membershipId }) => membershipId === binding.membershipId,
+          ) &&
+          (await activeTrainingBinding(
+            target,
+            binding.bindingId ?? binding.sk.slice("DEVICE_BINDING#".length),
+            "manager",
+            new Date(),
+          ))
+        )
+          return true;
+      }
+    }
+  }
   const grants = await trainingRows(pk, prefix);
+  if (!provider && !team)
+    grants.push(
+      ...(await trainingRows(pk, "STAFF_GRANT#")).filter(
+        (grant) => grant.accessLevel === "manager",
+      ),
+    );
   const now = new Date();
   const nowIso = now.toISOString();
   for (const grant of grants) {
@@ -148,6 +183,21 @@ async function hasUsableTrainingInviteOrAccess(role, target, email) {
     )
       continue;
     if (team && grant.issuerAuthorityScope === "provisioning") return true;
+    if (grant.issuerAuthorityScope === "provider") {
+      const issuer = await trainingGet(
+        pk,
+        `DEVICE_BINDING#${grant.issuedByBindingId}`,
+      );
+      if (
+        !(await providerInvitationAuthority(
+          getDynamoTableName(),
+          destination,
+          issuer,
+          grant,
+        ))
+      )
+        continue;
+    }
     if (!grant.membershipId) continue;
     const membershipKey = provider ? "PROVIDER_MANAGER" : "MANAGER_MEMBERSHIP";
     const pointerKey = provider
@@ -211,6 +261,12 @@ export async function trainingAttendeeAction(event, meta, body) {
   if (!targetPattern.test(id)) return problem(400, "training_invalid_details");
   const attendee = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
   if (!attendee) return problem(404, "training_not_found");
+  if (
+    body.action === "correct" &&
+    body.attendeeRevision !== undefined &&
+    body.attendeeRevision !== attendee.revision
+  )
+    return problem(409, "training_conflict");
   if (body.action === "manualInvite") {
     if (!attendee.needsInvite || attendee.invitation)
       return problem(409, "training_invite_conflict");
@@ -668,6 +724,10 @@ async function invite(event, meta, attendee, body, details) {
             firstName: details.firstName,
             lastName: details.lastName,
             email: details.email,
+            ...(resource === "site-managers" &&
+            body.replaceScreenInvite === true
+              ? { replaceScreenInvite: "yes" }
+              : {}),
             ...(provider
               ? {
                   phone,
@@ -783,7 +843,7 @@ async function saveOutcome(meta, attendee, patch, writes = []) {
   const next = { ...attendee, ...patch, revision: attendee.revision + 1 };
   const saved = await trainingWrite([
     trainingPut(next, attendee.revision),
-    trainingPut({ ...meta, revision: meta.revision + 1 }, meta.revision),
+    trainingBumpRevision(meta.pk),
     ...writes,
   ]);
   return saved

@@ -652,6 +652,7 @@ describe("Good Neighbor integration routes", () => {
   );
 
   it("retries a concurrent check-in and atomically applies a linked manager contact correction", async () => {
+    const affiliation = seedTrainingAffiliations();
     const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
     const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
     const personId = "2c252a9b-77ec-4d79-8450-d87be6468c85";
@@ -705,13 +706,23 @@ describe("Good Neighbor integration routes", () => {
           lastName: "After",
           email,
           role: "Site manager",
-          provider: "Sample Provider",
-          program: "Sample Program",
-          siteName: "Sample Site",
-          siteId: "site-1",
+          provider: "Example Provider",
+          program: "Example Program",
+          siteName: "Example Site",
+          ...affiliation,
         },
       ],
     };
+    const programKey = key({ pk: "PROGRAM#program-1", sk: "#META" });
+    const program = rows.get(programKey);
+    rows.set(programKey, { ...program, providerId: "different-provider" });
+    expect(await request(route, { supervisor: true, body })).toMatchObject({
+      status: 400,
+      body: { error: "training_affiliations_invalid" },
+    });
+    if (!program) throw new Error("Missing test Program");
+    rows.set(programKey, program);
+    send.mockClear();
     const checkedIn = await request(route, { supervisor: true, body });
     expect(checkedIn).toMatchObject({
       status: 201,
@@ -724,8 +735,25 @@ describe("Good Neighbor integration routes", () => {
       },
     });
     expect(rows.get(key(meta))?.revision).toBe(3);
+    expect(
+      send.mock.calls.filter(
+        ([command]) =>
+          command instanceof QueryCommand &&
+          command.input.ExpressionAttributeValues?.[":sk"] === "ROSTER#",
+      ),
+    ).toHaveLength(1);
     expect((await request(route, { supervisor: true, body })).status).toBe(200);
     expect(rows.get(key(meta))?.revision).toBe(3);
+
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: { ...body, attendeeId: "9c252a9b-77ec-4d79-8450-d87be6468c85" },
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: { error: "training_already_checked_in" },
+    });
 
     const correction = {
       action: "correct",
@@ -965,7 +993,10 @@ describe("Good Neighbor integration routes", () => {
           details: [{ ...newcomer, role: "Site manager" }],
         },
       }),
-    ).toMatchObject({ status: 400, body: { error: "training_site_required" } });
+    ).toMatchObject({
+      status: 400,
+      body: { error: "training_affiliations_invalid" },
+    });
     expect(
       await request(route, {
         supervisor: true,
@@ -994,6 +1025,7 @@ describe("Good Neighbor integration routes", () => {
     ["accepted", "pending", false, false],
     ["accepted", "pending", true, true],
     ["accepted", "redeemed", true, false],
+    ["in-app", "redeemed", true, false],
     ["accepted", "revoked", false, true],
   ])(
     "checks prior Site invite (%s, %s, expired: %s) before prompting a main-roster attendee",
@@ -1043,8 +1075,12 @@ describe("Good Neighbor integration routes", () => {
         },
         {
           pk: "SITE#site-1",
-          sk: "MANAGER_GRANT#prior",
+          sk:
+            deliveryStatus === "in-app"
+              ? "STAFF_GRANT#prior"
+              : "MANAGER_GRANT#prior",
           issuedTo: email,
+          accessLevel: "manager",
           deliveryStatus,
           status,
           expiresAt,
@@ -1114,7 +1150,7 @@ describe("Good Neighbor integration routes", () => {
           }),
         ).toMatchObject({
           status: 400,
-          body: { error: "training_site_required" },
+          body: { error: "training_affiliations_invalid" },
         });
       }
       const result = await request("POST /admin/v1/training", {
@@ -1155,6 +1191,157 @@ describe("Good Neighbor integration routes", () => {
         });
         expect(sendSiteInvitation).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it("adds a note despite an unrelated revision bump and a transaction conflict", async () => {
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const noteId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const pk = `TRAINING#${sessionId}`;
+    const meta = {
+      pk,
+      sk: "#META",
+      id: sessionId,
+      revision: 1,
+      status: "open",
+    };
+    rows.set(key(meta), meta);
+    let conflicted = false;
+    send.mockImplementation((command) => {
+      if (!conflicted && command instanceof TransactWriteCommand) {
+        conflicted = true;
+        rows.set(key(meta), { ...meta, revision: 2 });
+        throw Object.assign(new Error("Synthetic transaction conflict"), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [
+            { Code: "None" },
+            { Code: "TransactionConflict" },
+          ],
+        });
+      }
+      return table(command);
+    });
+    expect(
+      await request("POST /admin/v1/training", {
+        supervisor: true,
+        body: {
+          action: "saveNote",
+          sessionId,
+          noteId,
+          text: "Synthetic session note",
+        },
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { note: { id: noteId, revision: 1 } },
+    });
+    expect(rows.get(key(meta))?.revision).toBe(3);
+  });
+
+  it.each(["queued", "failed", "issued"])(
+    "handles an unexpired %s Site manager grant without sending a duplicate",
+    async (deliveryStatus) => {
+      seedSite();
+      const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+      const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+      const pk = `TRAINING#${sessionId}`;
+      const site = "SITE#site-1";
+      const expiresAt = "2099-01-01T00:00:00.000Z";
+      const grant = {
+        pk: site,
+        sk: "MANAGER_GRANT#prior",
+        grantId: "prior",
+        tokenHash: "prior-token",
+        membershipId: "existing",
+        issuedTo: email,
+        status: "pending",
+        expiresAt,
+        deliveryStatus,
+        deliveryChannel: deliveryStatus === "issued" ? "screen" : "email",
+      };
+      for (const row of [
+        { pk, sk: "#META", id: sessionId, revision: 1 },
+        {
+          pk,
+          sk: `LIVE#ATTENDEE#${attendeeId}`,
+          id: attendeeId,
+          revision: 1,
+          needsInvite: true,
+          details: [
+            {
+              role: "Site manager",
+              firstName: "Sample",
+              lastName: "Attendee",
+              email,
+            },
+          ],
+        },
+        {
+          pk: site,
+          sk: "MANAGER_MEMBERSHIP#existing",
+          membershipId: "existing",
+          status: "active",
+          generation: 1,
+          email,
+        },
+        {
+          pk: site,
+          sk: "MANAGER_GRANT_CURRENT#existing",
+          grantId: grant.grantId,
+          grantPk: site,
+          grantSk: grant.sk,
+          expiresAt,
+        },
+        {
+          pk: "ENROLLMENT_TOKEN#prior-token",
+          sk: "#META",
+          grantPk: site,
+          grantSk: grant.sk,
+        },
+        grant,
+      ])
+        rows.set(key(row), row);
+      const body = {
+        action: "invite",
+        sessionId,
+        attendeeId,
+        detailIndex: 0,
+        targetId: "site-1",
+      };
+      const sendInvite = (replaceScreenInvite = false) =>
+        request("POST /admin/v1/training", {
+          supervisor: true,
+          body: { ...body, replaceScreenInvite },
+        });
+      if (deliveryStatus === "queued") {
+        expect(await sendInvite()).toMatchObject({
+          status: 409,
+          body: { error: "training_invite_pending" },
+        });
+        expect(await sendInvite()).toMatchObject({
+          status: 409,
+          body: { error: "training_invite_pending" },
+        });
+        expect(rows.get(key(grant))?.status).toBe("pending");
+        expect(sendSiteInvitation).not.toHaveBeenCalled();
+        return;
+      }
+      if (deliveryStatus === "issued") {
+        expect(await sendInvite()).toMatchObject({
+          status: 409,
+          body: { error: "training_invite_screen_pending" },
+        });
+        expect(sendSiteInvitation).not.toHaveBeenCalled();
+      }
+      expect(await sendInvite(deliveryStatus === "issued")).toMatchObject({
+        status: 200,
+        body: { invitationStatus: "accepted" },
+      });
+      expect(rows.get(key(grant))?.status).toBe("cancelled");
+      expect(
+        rows.has(key({ pk: "ENROLLMENT_TOKEN#prior-token", sk: "#META" })),
+      ).toBe(false);
+      expect(sendSiteInvitation).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -1498,6 +1685,7 @@ function seedTrainingAffiliations() {
     sk: "#META",
     status: "active",
     name: "Example Program",
+    providerId: "provider-1",
   };
   rows.set(key(program), program);
   return { providerId: "provider-1", programId: "program-1", siteId: "site-1" };
@@ -1523,6 +1711,7 @@ function seedSite() {
       siteId: "site-1",
       providerId: "provider-1",
       name: "Example Site",
+      leadProgramId: "program-1",
       status: "active",
       siteCredentialGeneration: 2,
     },
@@ -1578,6 +1767,19 @@ async function table(command) {
     const items = input.TransactItems ?? [];
     const reasons = items.map((item) => {
       if (
+        item.Update?.ConditionExpression ===
+        "#status = :pending AND deliveryStatus = :delivery"
+      ) {
+        const previous = rows.get(key(item.Update.Key ?? {}));
+        if (
+          previous?.status !==
+            item.Update.ExpressionAttributeValues?.[":pending"] ||
+          previous?.deliveryStatus !==
+            item.Update.ExpressionAttributeValues?.[":delivery"]
+        )
+          return { Code: "ConditionalCheckFailed" };
+      }
+      if (
         item.ConditionCheck?.Key &&
         item.ConditionCheck.ExpressionAttributeValues?.[":inactive"]
       ) {
@@ -1597,6 +1799,8 @@ async function table(command) {
             ) &&
             (!values?.[":replacedGrantId"] ||
               previous.grantId !== values[":replacedGrantId"])) ||
+          (values?.[":replacedGrantId"] &&
+            previous?.grantId !== values[":replacedGrantId"]) ||
           (values?.[":previous"] && previous?.stage !== values[":previous"]) ||
           (values?.[":previousMembership"] &&
             previous?.membershipId !== values[":previousMembership"])
@@ -1624,6 +1828,8 @@ async function table(command) {
 function applyUpdate(update) {
   const previous = rows.get(key(update.Key));
   const row = { ...previous, ...update.Key };
+  if (update.UpdateExpression === "ADD revision :increment")
+    row.revision += update.ExpressionAttributeValues[":increment"];
   for (const [, raw, value] of update.UpdateExpression.matchAll(
     /([#\w]+) = (:\w+)/g,
   )) {

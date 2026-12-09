@@ -239,7 +239,13 @@ export async function abandonUnissuedTrainingInvitation(actor, id) {
 async function write(event, actor, resource, id, reuseMembership = false) {
   if (!keyPattern.test(id)) return problem(400, "invalid_idempotency_key");
   const schema = writes[resource];
-  const fields = [...schema.required, ...schema.optional];
+  const fields = [
+    ...schema.required,
+    ...schema.optional,
+    ...(reuseMembership && resource === "site-managers"
+      ? ["replaceScreenInvite"]
+      : []),
+  ];
   let input;
   try {
     input = readJsonBody(event);

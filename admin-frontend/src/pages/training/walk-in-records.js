@@ -59,6 +59,7 @@ export function bindWalkInRecords(
   const address = form.querySelector('[name="site"]');
   let siteLookup;
   let siteLookupFailed = false;
+  let affiliationSite = selected.siteName;
   function setRecord(field, record) {
     if (record) selected[field] = record;
     else delete selected[field];
@@ -80,6 +81,7 @@ export function bindWalkInRecords(
     if (field === "siteName") {
       cancelSiteLookup();
       siteLookupFailed = false;
+      affiliationSite = record;
       siteStatus().textContent = "";
       if (address) address.value = "";
     }
@@ -114,6 +116,7 @@ export function bindWalkInRecords(
             ).items.find((item) => item.sk === "#META");
       if (siteLookup !== lookup || !form.isConnected) return;
       if (!site) throw new Error("site_not_found");
+      affiliationSite = site;
       if (address)
         address.value = site.addressParts
           ? formatAddressParts(site.addressParts) || site.address || ""
@@ -495,8 +498,27 @@ export function bindWalkInRecords(
       input.setAttribute("aria-invalid", String(missing));
     }
   };
+  const mismatch = document.createElement("p");
+  mismatch.className = "muted";
+  mismatch.setAttribute("role", "status");
+  mismatch.hidden = true;
+  mismatch.textContent = t("training.affiliationsInvalid");
+  control("siteName").closest("[data-walk-in-record]").append(mismatch);
   return ({ focus = true } = {}) => {
     syncRequired();
+    const conflict = Boolean(
+      selected.siteName &&
+        selected.provider &&
+        selected.program &&
+        ((affiliationSite?.providerId &&
+          affiliationSite.providerId !== selected.provider.providerId) ||
+          (affiliationSite?.leadProgramId &&
+            affiliationSite.leadProgramId !== selected.program.programId) ||
+          (selected.program.providerId &&
+            selected.program.providerId !== selected.provider.providerId)),
+    );
+    mismatch.hidden = !conflict;
+    if (conflict) return null;
     if (siteLookup || siteLookupFailed) return null;
     const mandatory = requiresTrainingSite(role.value);
     const unresolved = fields.find(

@@ -11,12 +11,12 @@ import {
   trainingRows,
   trainingPut,
   trainingWrite,
+  trainingBumpRevision,
 } from "../lib/training-store.js";
 import {
   cleanTrainingValue,
   trainingDetails,
   trainingCheckInRoles,
-  requiresTrainingSite,
   trainingFields,
   trainingGroup,
   trainingIdentity,
@@ -254,7 +254,7 @@ export const trainingSession = (event) =>
     const id = event.pathParameters?.sessionId ?? "";
     if (!uuid.test(id)) return problem(404, "training_not_found");
     const pk = partition(id);
-    const meta = await trainingGet(pk, "#META");
+    let meta = await trainingGet(pk, "#META");
     if (!meta) return problem(404, "training_not_found");
     if (event.requestContext.http.method === "GET") {
       if (event.queryStringParameters?.targets === "1") {
@@ -263,11 +263,21 @@ export const trainingSession = (event) =>
           trainingRows("PROVIDER_SEARCH#ACTIVE"),
         ]);
         return jsonResponse(200, {
-          sites: sites.map(({ siteId, siteName, providerName }) => ({
-            siteId,
-            name: siteName,
-            providerName,
-          })),
+          sites: sites.map(
+            ({
+              siteId,
+              siteName,
+              providerName,
+              providerId,
+              leadProgramId,
+            }) => ({
+              siteId,
+              providerId,
+              leadProgramId,
+              name: siteName,
+              providerName,
+            }),
+          ),
           providers: providers.map(({ providerId, name }) => ({
             providerId,
             name,
@@ -330,25 +340,36 @@ export const trainingSession = (event) =>
       !["open", "closed"].includes(String(body.status))
     )
       return problem(400, "training_invalid_action");
-    if (meta.revision !== body.revision)
+    const expectedStatus = body.expectedStatus ?? meta.status;
+    if (body.expectedStatus === undefined && meta.revision !== body.revision)
       return problem(409, "training_conflict");
-    const revision = meta.revision + 1;
-    const next = {
-      ...meta,
-      status: String(body.status),
-      revision,
-      listRevision: revision,
-    };
-    const saved = await trainingWrite([
-      trainingPut(next, meta.revision),
-      trainingPut(
-        { ...summary(next), pk: directory, sk: meta.id },
-        meta.listRevision ?? 1,
-      ),
-    ]);
-    return saved
-      ? jsonResponse(200, { session: summary(next) })
-      : problem(409, "training_conflict");
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (meta.status !== expectedStatus)
+        return problem(409, "training_conflict");
+      if (meta.status === body.status)
+        return jsonResponse(200, { session: summary(meta) });
+      const revision = meta.revision + 1;
+      const next = {
+        ...meta,
+        status: String(body.status),
+        revision,
+        listRevision: revision,
+      };
+      const saved = await trainingWrite([
+        trainingPut(next, meta.revision),
+        trainingPut(
+          { ...summary(next), pk: directory, sk: meta.id },
+          meta.listRevision ?? 1,
+        ),
+      ]);
+      if (saved) return jsonResponse(200, { session: summary(next) });
+      if (attempt < 3)
+        await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+      const latest = await trainingGet(pk, "#META");
+      if (!latest) return problem(404, "training_not_found");
+      meta = latest;
+    }
+    return problem(409, "training_conflict");
   });
 
 /** @param {unknown} input */
@@ -457,18 +478,75 @@ async function checkIn(meta, body) {
   )
     return problem(400, "training_invalid_details");
   const personId = String(body.personId ?? "");
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const result = await tryCheckIn(meta, id, details, personId);
-    if (result) return result;
-    if (attempt === 3) break;
-    await new Promise((resolve) =>
-      setTimeout(resolve, 20 * (attempt + 1) + Math.random() * 30),
+  if (personId && !uuid.test(personId))
+    return problem(400, "training_invalid_details");
+  const identity = trainingIdentity(details[0]);
+  const keys = [
+    `IDENTITY#${createHash("sha256").update(identity).digest("hex")}`,
+    ...(personId ? [`PERSON_ID#${personId}`] : []),
+  ];
+  const prior = async () => {
+    const existing = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
+    if (existing) {
+      const same =
+        (existing.personId ?? "") === personId &&
+        JSON.stringify(existing.details.map(trainingDetails)) ===
+          JSON.stringify(details);
+      return same
+        ? jsonResponse(200, { attendee: publicRow(existing) })
+        : problem(409, "training_already_checked_in");
+    }
+    const claimed = await Promise.all(
+      keys.map((key) => trainingGet(meta.pk, key)),
     );
+    if (claimed.some(Boolean)) {
+      // The first read may have preceded the winning transaction for this ID.
+      const winner = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
+      if (
+        winner &&
+        (winner.personId ?? "") === personId &&
+        JSON.stringify(winner.details.map(trainingDetails)) ===
+          JSON.stringify(details)
+      )
+        return jsonResponse(200, { attendee: publicRow(winner) });
+      return problem(409, "training_already_checked_in");
+    }
+    return null;
+  };
+  let roster;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const duplicate = await prior();
+    if (duplicate) return duplicate;
+    if (meta.status !== "open") return problem(409, "training_closed");
+    roster ??= (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
+      chunk.people.map(eligibleRosterPerson),
+    );
+    const result = await tryCheckIn(
+      meta,
+      id,
+      details,
+      personId,
+      roster,
+      identity,
+      keys,
+    );
+    if (result) return result;
+    if (attempt < 3)
+      await new Promise((resolve) =>
+        setTimeout(resolve, 20 * (attempt + 1) + Math.random() * 30),
+      );
     const latest = await trainingGet(meta.pk, "#META");
     if (!latest) return problem(404, "training_not_found");
     meta = latest;
   }
-  return problem(409, "training_conflict");
+  // A duplicate or close can win even on the final attempt.
+  return (
+    (await prior()) ??
+    problem(
+      409,
+      meta.status === "open" ? "training_conflict" : "training_closed",
+    )
+  );
 }
 
 /** @param {Record<string,string>} details */
@@ -479,53 +557,33 @@ async function hasDirectoryAffiliations(details) {
     ["SITE", details.siteId, details.siteName],
   ];
   if (records.some(([, id, name]) => !id || !name)) return false;
-  const matches = await Promise.all(
-    records.map(async ([prefix, id, name]) => {
-      const record = await trainingGet(`${prefix}#${id}`, "#META");
-      return (
+  const [provider, program, site] = await Promise.all(
+    records.map(([prefix, id]) => trainingGet(`${prefix}#${id}`, "#META")),
+  );
+  return (
+    [provider, program, site].every(
+      (record, index) =>
         record &&
         record.status !== "inactive" &&
-        normalizeTrainingValue(record.name) === normalizeTrainingValue(name)
-      );
-    }),
+        normalizeTrainingValue(record.name) ===
+          normalizeTrainingValue(records[index][2]),
+    ) &&
+    program?.providerId === details.providerId &&
+    site?.providerId === details.providerId &&
+    site?.leadProgramId === details.programId
   );
-  return matches.every(Boolean);
 }
 
-/** @param {Row} meta @param {string} id @param {Record<string,string>[]} details @param {string} personId */
-async function tryCheckIn(meta, id, details, personId) {
+/** @param {Row} meta @param {string} id @param {Record<string,string>[]} details @param {string} personId @param {Row[]} roster @param {string} identity @param {string[]} keys */
+async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
   const sk = `LIVE#ATTENDEE#${id}`;
-  const existing = await trainingGet(meta.pk, sk);
-  if (existing) {
-    if (
-      (existing.personId ?? "") === personId &&
-      JSON.stringify(existing.details.map(trainingDetails)) ===
-        JSON.stringify(details)
-    )
-      return jsonResponse(200, { attendee: publicRow(existing) });
-    return problem(409, "training_already_checked_in");
-  }
-  if (meta.status !== "open") return problem(409, "training_closed");
-  const roster = (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
-    chunk.people.map(eligibleRosterPerson),
-  );
   const baseline = roster.find((person) => person.id === id);
   if (details.length !== 1 && details.length !== baseline?.details.length)
     return problem(400, "training_invalid_details");
   if (
-    (!baseline || baseline.eventbrite) &&
-    requiresTrainingSite(details[0].role) &&
-    (!details[0].provider ||
-      !details[0].program ||
-      !details[0].siteName ||
-      !details[0].siteId)
-  )
-    return problem(400, "training_site_required");
-  if (
-    baseline &&
     !(await Promise.all(details.map(hasDirectoryAffiliations))).every(Boolean)
   )
-    return problem(400, "training_site_required");
+    return problem(400, "training_affiliations_invalid");
   let managerOriginal;
   if (personId) {
     if (!uuid.test(personId) || baseline)
@@ -535,7 +593,6 @@ async function tryCheckIn(meta, id, details, personId) {
     if (!manager) return problem(409, "training_person_mismatch");
     managerOriginal = await managerSnapshot(person, manager, details[0].siteId);
   }
-  const identity = trainingIdentity(details[0]);
   if (
     !baseline &&
     roster.some((person) =>
@@ -578,13 +635,7 @@ async function tryCheckIn(meta, id, details, personId) {
   const saved = await trainingWrite([
     trainingPut({ ...meta, revision: meta.revision + 1 }, meta.revision),
     trainingPut(attendee),
-    ...(personId
-      ? [trainingPut({ pk: meta.pk, sk: `PERSON_ID#${personId}` })]
-      : []),
-    trainingPut({
-      pk: meta.pk,
-      sk: `IDENTITY#${createHash("sha256").update(identity).digest("hex")}`,
-    }),
+    ...keys.map((key) => trainingPut({ pk: meta.pk, sk: key })),
   ]);
   return saved ? jsonResponse(201, { attendee: publicRow(attendee) }) : null;
 }
@@ -611,7 +662,7 @@ async function saveNote(meta, body) {
   };
   const saved = await trainingWrite([
     trainingPut(next, current?.revision),
-    trainingPut({ ...meta, revision: meta.revision + 1 }, meta.revision),
+    trainingBumpRevision(meta.pk),
   ]);
   return saved
     ? jsonResponse(200, { note: publicRow(next) })

@@ -56,6 +56,10 @@ const errorKeys = {
   training_person_mismatch: "personMismatch",
   training_assignment_unsupported: "assignmentUnsupported",
   training_site_required: "siteRequired",
+  training_affiliations_invalid: "affiliationsInvalid",
+  training_invite_pending: "invitePending",
+  training_invite_screen_pending: "inviteScreenPending",
+  invitation_creation_conflict: "inviteConflict",
   training_choose_site: "chooseSite",
   training_invite_conflict: "conflict",
   training_manual_role: "manualRole",
@@ -102,6 +106,7 @@ class TrainingPage extends HTMLElement {
         this.feedback("closedError");
         return;
       }
+      if (this.loading) return;
       if (form.dataset.form === "checkIn" && !this.syncCheckInValidation(form))
         return;
       if (form.dataset.form === "checkIn" && this.readWalkInRecords) {
@@ -142,7 +147,7 @@ class TrainingPage extends HTMLElement {
     });
     this.addEventListener("change", onCheckInEdit);
     this.addEventListener("input", (event) => {
-      if (event.target.name === "search") {
+      if (event.target.name === "search" && this.data) {
         this.query = event.target.value;
         this.renderMatches();
         if (this.query.trim()) {
@@ -162,6 +167,9 @@ class TrainingPage extends HTMLElement {
   }
 
   async open(route) {
+    const sameSession = route.id && this.route?.id === route.id;
+    const cached = sameSession ? this.data : null;
+    const previousQuery = this.query;
     this.leave();
     this.route = route;
     const params = new URLSearchParams(location.search);
@@ -169,17 +177,22 @@ class TrainingPage extends HTMLElement {
     if (!views.includes(this.view)) this.view = "checkIn";
     this.selection = null;
     this.editNote = null;
-    this.query = "";
+    this.query = sameSession ? (previousQuery ?? "") : "";
     this.managerRead = null;
-    this.managers = [];
+    this.managers = sameSession ? this.managers : [];
     this.managerSearchFailed = false;
-    this.data = null;
+    this.data = cached;
+    this.loading = true;
+    if (!cached) this.replaceChildren();
+    this.setAttribute("aria-busy", "true");
     const visit = this.visit;
     try {
       if (route.id) {
         const [data, baseline] = await Promise.all([
           adminApi.trainingSession(route.id),
-          adminApi.trainingRoster(route.id),
+          cached?.roster
+            ? { roster: cached.roster }
+            : adminApi.trainingRoster(route.id),
         ]);
         if (visit !== this.visit) return false;
         this.data = { ...data, ...baseline };
@@ -209,6 +222,11 @@ class TrainingPage extends HTMLElement {
       if (visit !== this.visit) return false;
       this.loadError = errorKeys[error.message] ?? "loadError";
       return true;
+    } finally {
+      if (visit === this.visit) {
+        this.loading = false;
+        this.removeAttribute("aria-busy");
+      }
     }
   }
 
@@ -555,6 +573,7 @@ class TrainingPage extends HTMLElement {
             ({ session: current } = await adminApi.saveTraining(session.id, {
               action: "status",
               revision: current.revision,
+              expectedStatus: current.status,
               status,
             }));
           } catch (error) {
@@ -583,6 +602,7 @@ class TrainingPage extends HTMLElement {
         !(await this.save({
           action: "status",
           revision: session.revision,
+          expectedStatus: session.status,
           status,
         }))
       )
@@ -933,7 +953,10 @@ class TrainingPage extends HTMLElement {
     const finished = ["accepted", "manual", "existing"].includes(
       record.invitationStatus,
     );
-    const savedSite = findTrainingSite(directory.sites, details)?.siteId ?? "";
+    const savedSite =
+      this.selection.screenInviteTarget ??
+      findTrainingSite(directory.sites, details)?.siteId ??
+      "";
     const unresolvedSite =
       !provider && !manual && !finished && !record.invitation && !savedSite;
     const rosterSite = details.site || details.siteName;
@@ -968,9 +991,14 @@ class TrainingPage extends HTMLElement {
       }
       ${unresolvedSite && rosterSite ? `<p>${tr("inviteSiteUnresolved", { site: rosterSite })}</p>` : ""}
       ${!manual && !finished && !record.invitation ? select(provider ? "providerTarget" : "siteTarget", targets, provider ? savedProvider : savedSite) : ""}
+      ${
+        this.selection.screenInviteTarget && !record.invitation
+          ? `<p>${tr("replaceScreenInviteConfirm")}</p>`
+          : ""
+      }
       <div class="training-actions">
         ${manual && !finished ? action("markSent", "manualInvite") : ""}
-        ${!manual && !finished && (targets || record.invitation) ? submit(record.invitation ? "retryInvitation" : "sendInvitation") : ""}
+        ${!manual && !finished && (targets || record.invitation) ? submit(record.invitation ? "retryInvitation" : this.selection.screenInviteTarget ? "replaceScreenInvite" : "sendInvitation") : ""}
         ${record.invitation && !finished ? action("checkStatus", "inviteStatus") : ""}
       </div>
     </form>`;
@@ -1191,6 +1219,7 @@ class TrainingPage extends HTMLElement {
             detailIndex: index,
             personId: person.personId,
             personRevision: person.revision,
+            attendeeRevision: record.revision,
             originalSiteId: values.get("originalSiteId"),
             siteId: values.get("siteId"),
           }))
@@ -1300,7 +1329,7 @@ class TrainingPage extends HTMLElement {
   }
 
   handleAction({ action: kind, id, index }) {
-    if (this.busy) return;
+    if (this.busy || this.loading) return;
     if (kind === "newSession" || kind === "cancelCreate") {
       const dialog = this.querySelector("[data-training-create-dialog]");
       if (kind === "newSession") dialog.showModal();
@@ -1452,16 +1481,31 @@ class TrainingPage extends HTMLElement {
 
   async saveInvitation(kind, targetId, invitePhone) {
     const { record } = this.selection;
-    if (
-      !(await this.save({
-        action: kind,
-        attendeeId: record.id,
-        detailIndex: 0,
-        targetId,
-        invitePhone,
-      }))
-    )
-      return;
+    const selection = this.selection;
+    try {
+      if (
+        !(await this.save({
+          action: kind,
+          attendeeId: record.id,
+          detailIndex: 0,
+          targetId,
+          invitePhone,
+          ...(kind === "invite" &&
+          targetId &&
+          selection.screenInviteTarget === targetId
+            ? { replaceScreenInvite: true }
+            : {}),
+        }))
+      )
+        return;
+    } catch (error) {
+      if (this.selection === selection) {
+        selection.screenInviteTarget =
+          error.message === "training_invite_screen_pending" ? targetId : null;
+      }
+      throw error;
+    }
+    selection.screenInviteTarget = null;
     this.selection.record = this.data.attendees.find(
       (person) => person.id === record.id,
     );

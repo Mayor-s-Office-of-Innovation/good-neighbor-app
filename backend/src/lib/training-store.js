@@ -51,27 +51,57 @@ export function trainingPut(item, revision) {
   };
 }
 
+/** @param {string} pk */
+export function trainingBumpRevision(pk) {
+  return {
+    Update: {
+      TableName: getDynamoTableName(),
+      Key: { pk, sk: "#META" },
+      UpdateExpression: "ADD revision :increment",
+      ConditionExpression: "attribute_exists(pk)",
+      ExpressionAttributeValues: { ":increment": 1 },
+    },
+  };
+}
+
 /** @param {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} items */
 export async function trainingWrite(items) {
-  try {
-    await ddb.send(new TransactWriteCommand({ TransactItems: items }));
-    return true;
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.name === "TransactionCanceledException"
-    ) {
-      const reasons = /** @type {{CancellationReasons?: {Code?: string}[]}} */ (
-        error
-      ).CancellationReasons;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await ddb.send(new TransactWriteCommand({ TransactItems: items }));
+      return true;
+    } catch (error) {
       if (
-        reasons?.some(
-          ({ Code }) =>
-            Code === "ConditionalCheckFailed" || Code === "TransactionConflict",
+        error instanceof Error &&
+        error.name === "TransactionCanceledException"
+      ) {
+        const reasons =
+          /** @type {{CancellationReasons?: {Code?: string}[]}} */ (error)
+            .CancellationReasons;
+        if (
+          attempt < 3 &&
+          reasons?.some(({ Code }) => Code === "TransactionConflict") &&
+          !reasons.some(({ Code }) => Code === "ConditionalCheckFailed") &&
+          items.some(
+            ({ Update }) =>
+              Update?.UpdateExpression === "ADD revision :increment",
+          )
+        ) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, 20 * (attempt + 1) + Math.random() * 30),
+          );
+          continue;
+        }
+        if (
+          reasons?.some(
+            ({ Code }) =>
+              Code === "ConditionalCheckFailed" ||
+              Code === "TransactionConflict",
+          )
         )
-      )
-        return false;
+          return false;
+      }
+      throw error;
     }
-    throw error;
   }
 }

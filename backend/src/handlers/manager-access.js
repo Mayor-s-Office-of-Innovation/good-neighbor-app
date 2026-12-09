@@ -303,6 +303,38 @@ const createStaffGrantAttempt = async (event) => {
   const codeHash = code ? await enrollmentCodeVerifier(code) : undefined;
   const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
   const managedInvitation = operation && membership;
+  const currentKey = managedInvitation
+    ? `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`
+    : null;
+  const current = currentKey
+    ? (await get(tableName, `SITE#${siteId}`, currentKey, true)).Item
+    : null;
+  const prior =
+    current &&
+    current.expiresAt > nowIso &&
+    current.grantPk === `SITE#${siteId}` &&
+    current.grantSk
+      ? (await get(tableName, current.grantPk, current.grantSk, true)).Item
+      : null;
+  // An email that was never submitted can be replaced safely. Replacing a
+  // displayed code requires explicit confirmation because someone may hold it.
+  const replace =
+    prior?.status === "pending" &&
+    ((operation?.reuseMembership && prior.deliveryStatus === "failed") ||
+      (operation?.reuseMembership &&
+        body.replaceScreenInvite === "yes" &&
+        prior.deliveryChannel === "screen"))
+      ? prior
+      : null;
+  if (current?.expiresAt > nowIso && !replace)
+    return jsonResponse(409, {
+      error: !operation?.reuseMembership
+        ? "invitation_creation_conflict"
+        : prior?.deliveryChannel === "screen" && prior.status === "pending"
+          ? "training_invite_screen_pending"
+          : "training_invite_pending",
+    });
+
   const grant = {
     pk: `SITE#${siteId}`,
     sk: `${managedInvitation ? "MANAGER_GRANT" : "STAFF_GRANT"}#${nowIso}#${grantId}`,
@@ -455,9 +487,43 @@ const createStaffGrantAttempt = async (event) => {
                       expiresAt,
                       updatedAt: nowIso,
                     },
+                    ConditionExpression: replace
+                      ? "grantId = :replacedGrantId"
+                      : "attribute_not_exists(pk) OR expiresAt <= :now",
+                    ExpressionAttributeValues: replace
+                      ? { ":replacedGrantId": replace.grantId }
+                      : { ":now": nowIso },
+                  },
+                },
+              ]
+            : []),
+          ...(replace
+            ? [
+                {
+                  Update: {
+                    TableName: tableName,
+                    Key: { pk: replace.pk, sk: replace.sk },
+                    UpdateExpression:
+                      "SET #status = :cancelled, cancelledAt = :now, cancelledBy = :actor",
                     ConditionExpression:
-                      "attribute_not_exists(pk) OR expiresAt <= :now",
-                    ExpressionAttributeValues: { ":now": nowIso },
+                      "#status = :pending AND deliveryStatus = :delivery",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":cancelled": "cancelled",
+                      ":now": nowIso,
+                      ":actor": actor,
+                      ":pending": "pending",
+                      ":delivery": replace.deliveryStatus,
+                    },
+                  },
+                },
+                {
+                  Delete: {
+                    TableName: tableName,
+                    Key: {
+                      pk: `ENROLLMENT_TOKEN#${replace.tokenHash}`,
+                      sk: "#META",
+                    },
                   },
                 },
               ]
