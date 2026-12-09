@@ -1,6 +1,8 @@
 # Enable the isolated duplicate matcher in dev through the normal CI deployment.
 enable_duplicate_detection = true
 
+enable_policy_editor = true
+
 # Public verification key for media cookies; private PEM lives in Secrets Manager.
 media_signing_public_key_pem = <<-PEM
 -----BEGIN PUBLIC KEY-----
