@@ -180,3 +180,9 @@ variable "provisioning_vercel_oidc" {
   })
   default = null
 }
+
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
+}
