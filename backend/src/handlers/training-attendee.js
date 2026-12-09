@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { deviceLivenessProblem } from "../lib/device-liveness.js";
+import { bindingLifecycleValid } from "./devices.js";
+import { MAX_PROVIDER_ENROLLMENT_SITES } from "./admin-provider-managers.js";
 import { getDynamoTableName } from "../config.js";
 import { jsonResponse } from "../http.js";
 import {
@@ -52,26 +55,125 @@ const invitationRoles = /** @type {const} */ ({
   "Team member": "site-team-invitations",
 });
 
+/** @param {string} siteId @param {string} bindingId @param {"general"|"manager"} access @param {Date} now */
+async function activeTrainingBinding(siteId, bindingId, access, now) {
+  if (!bindingId) return false;
+  const binding = await trainingGet(
+    `SITE#${siteId}`,
+    `DEVICE_BINDING#${bindingId}`,
+  );
+  if (
+    !binding ||
+    binding.accessLevel !== access ||
+    deviceLivenessProblem(binding, now)
+  )
+    return false;
+  const device = await trainingGet(
+    `PHYSICAL_DEVICE#${binding.physicalDeviceId}`,
+    "#META",
+  );
+  return (
+    !deviceLivenessProblem(device, now) &&
+    (await bindingLifecycleValid(/** @type {any} */ (binding), access))
+  );
+}
+
 /** @param {string} role @param {string} target @param {string} email */
-async function wasTrainingInviteSent(role, target, email) {
+async function hasUsableTrainingInviteOrAccess(role, target, email) {
   const provider = role === "Provider manager";
+  const team = role === "Team member";
+  const pk = `${provider ? "PROVIDER" : "SITE"}#${target}`;
   const prefix = provider
     ? "PROVIDER_MANAGER_GRANT#"
-    : role === "Site manager"
-      ? "MANAGER_GRANT#"
-      : "STAFF_GRANT#";
-  const grants = await trainingRows(
-    `${provider ? "PROVIDER" : "SITE"}#${target}`,
-    prefix,
-  );
-  return grants.some(
-    (grant) =>
-      (role !== "Team member" || grant.accessLevel === "general") &&
+    : team
+      ? "STAFF_GRANT#"
+      : "MANAGER_GRANT#";
+  const grants = await trainingRows(pk, prefix);
+  const now = new Date();
+  const nowIso = now.toISOString();
+  for (const grant of grants) {
+    if (
+      (team && grant.accessLevel !== "general") ||
       String(grant.issuedTo ?? "")
         .trim()
-        .toLowerCase() === email &&
-      (grant.deliveryStatus === "accepted" || grant.status === "redeemed"),
-  );
+        .toLowerCase() !== email
+    )
+      continue;
+    if (grant.status === "redeemed") {
+      if (provider) {
+        if (!grant.redeemedEnrollmentId) continue;
+        const enrollment = await trainingGet(
+          pk,
+          `PROVIDER_MANAGER_ENROLLMENT#${grant.redeemedEnrollmentId}`,
+        );
+        if (enrollment?.status !== "active") continue;
+        for (const { siteId, bindingId } of enrollment.siteBindings ?? []) {
+          if (await activeTrainingBinding(siteId, bindingId, "manager", now))
+            return true;
+        }
+      } else if (
+        await activeTrainingBinding(
+          target,
+          grant.redeemedBindingId,
+          team ? "general" : "manager",
+          now,
+        )
+      )
+        return true;
+      continue;
+    }
+    if (
+      grant.status !== "pending" ||
+      grant.deliveryStatus !== "accepted" ||
+      !grant.tokenHash ||
+      !(grant.expiresAt > nowIso)
+    )
+      continue;
+    const [destination, lookup] = await Promise.all([
+      trainingGet(pk, "#META"),
+      trainingGet(`ENROLLMENT_TOKEN#${grant.tokenHash}`, "#META"),
+    ]);
+    if (
+      !destination ||
+      destination.status === "inactive" ||
+      lookup?.grantPk !== pk ||
+      lookup?.grantSk !== grant.sk
+    )
+      continue;
+    if (
+      !provider &&
+      grant.siteCredentialGeneration !== undefined &&
+      Number(grant.siteCredentialGeneration) !==
+        Number(destination.siteCredentialGeneration ?? 0)
+    )
+      continue;
+    if (team && grant.issuerAuthorityScope === "provisioning") return true;
+    if (!grant.membershipId) continue;
+    const membershipKey = provider ? "PROVIDER_MANAGER" : "MANAGER_MEMBERSHIP";
+    const pointerKey = provider
+      ? "PROVIDER_MANAGER_GRANT_CURRENT"
+      : grant.issuedBy === "manager-email-recovery"
+        ? "MANAGER_RECOVERY_GRANT_CURRENT"
+        : "MANAGER_GRANT_CURRENT";
+    const [membership, pointer] = await Promise.all([
+      trainingGet(pk, `${membershipKey}#${grant.membershipId}`),
+      trainingGet(pk, `${pointerKey}#${grant.membershipId}`),
+    ]);
+    if (
+      membership?.status !== "active" ||
+      Number(membership.generation ?? 0) !==
+        Number(grant.membershipGeneration ?? -1) ||
+      (pointer && pointer.grantId !== grant.grantId)
+    )
+      continue;
+    if (!provider) return true;
+    const sites = (await trainingRows(pk, "SITE#")).filter(
+      (site) => site.status !== "inactive",
+    );
+    if (sites.length && sites.length <= MAX_PROVIDER_ENROLLMENT_SITES)
+      return true;
+  }
+  return false;
 }
 
 /** Resolve only an unambiguous destination before suppressing invitation review. @param {Row} details */
@@ -95,7 +197,11 @@ export async function trainingRosterNeedsInvite(details) {
   }
   return (
     !target ||
-    !(await wasTrainingInviteSent(details.role, target, details.email))
+    !(await hasUsableTrainingInviteOrAccess(
+      details.role,
+      target,
+      details.email,
+    ))
   );
 }
 
@@ -547,7 +653,11 @@ async function invite(event, meta, attendee, body, details) {
       return problem(409, "training_invite_conflict");
     if (
       !repairPhone &&
-      (await wasTrainingInviteSent(details.role, target, details.email))
+      (await hasUsableTrainingInviteOrAccess(
+        details.role,
+        target,
+        details.email,
+      ))
     )
       return saveOutcome(meta, attendee, { invitationStatus: "existing" });
     const payload =

@@ -989,9 +989,15 @@ describe("Good Neighbor integration routes", () => {
     });
   });
 
-  it.each(["failed", "accepted"])(
-    "checks prior Site delivery (%s) before prompting a main-roster attendee",
-    async (deliveryStatus) => {
+  it.each([
+    ["failed", "pending", false, true],
+    ["accepted", "pending", false, false],
+    ["accepted", "pending", true, true],
+    ["accepted", "redeemed", true, false],
+    ["accepted", "revoked", false, true],
+  ])(
+    "checks prior Site invite (%s, %s, expired: %s) before prompting a main-roster attendee",
+    async (deliveryStatus, status, expired, needsInvite) => {
       const affiliation = seedTrainingAffiliations();
       const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
       const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
@@ -1005,6 +1011,9 @@ describe("Good Neighbor integration routes", () => {
         siteName: "Example Site",
       };
       const pk = `TRAINING#${sessionId}`;
+      const expiresAt = expired
+        ? "2000-01-01T00:00:00.000Z"
+        : "2099-01-01T00:00:00.000Z";
       for (const row of [
         {
           pk,
@@ -1037,7 +1046,60 @@ describe("Good Neighbor integration routes", () => {
           sk: "MANAGER_GRANT#prior",
           issuedTo: email,
           deliveryStatus,
+          status,
+          expiresAt,
+          tokenHash: "prior-token",
+          grantId: "prior",
+          membershipId: "existing",
+          membershipGeneration: 1,
+          siteCredentialGeneration: 2,
+          redeemedBindingId:
+            status === "redeemed" ? "prior-binding" : undefined,
         },
+        {
+          pk: "SITE#site-1",
+          sk: "MANAGER_MEMBERSHIP#existing",
+          membershipId: "existing",
+          status: "active",
+          generation: 1,
+          email,
+        },
+        {
+          pk: "ENROLLMENT_TOKEN#prior-token",
+          sk: "#META",
+          grantPk: "SITE#site-1",
+          grantSk: "MANAGER_GRANT#prior",
+        },
+        ...(status === "pending"
+          ? [
+              {
+                pk: "SITE#site-1",
+                sk: "MANAGER_GRANT_CURRENT#existing",
+                grantId: "prior",
+                expiresAt,
+              },
+            ]
+          : []),
+        ...(status === "redeemed"
+          ? [
+              {
+                pk: "SITE#site-1",
+                sk: "DEVICE_BINDING#prior-binding",
+                siteId: "site-1",
+                siteCredentialGeneration: 2,
+                physicalDeviceId: "prior-device",
+                accessLevel: "manager",
+                status: "active",
+                membershipId: "existing",
+                membershipGeneration: 1,
+              },
+              {
+                pk: "PHYSICAL_DEVICE#prior-device",
+                sk: "#META",
+                status: "active",
+              },
+            ]
+          : []),
       ])
         rows.set(key(row), row);
       const checkIn = { action: "checkIn", sessionId, attendeeId };
@@ -1068,13 +1130,31 @@ describe("Good Neighbor integration routes", () => {
         status: 201,
         body: {
           attendee: {
-            needsInvite: deliveryStatus !== "accepted",
+            needsInvite,
             details: [expect.objectContaining(details)],
             originals: [details],
           },
         },
       });
       expect(sendSiteInvitation).not.toHaveBeenCalled();
+      if (expired && status === "pending") {
+        expect(
+          await request("POST /admin/v1/training", {
+            supervisor: true,
+            body: {
+              action: "invite",
+              sessionId,
+              attendeeId,
+              detailIndex: 0,
+              targetId: "site-1",
+            },
+          }),
+        ).toMatchObject({
+          status: 200,
+          body: { invitationStatus: "accepted" },
+        });
+        expect(sendSiteInvitation).toHaveBeenCalledTimes(1);
+      }
     },
   );
 
@@ -1511,6 +1591,10 @@ async function table(command) {
         if (
           (item.Put.ConditionExpression?.startsWith("attribute_not_exists") &&
             previous &&
+            !(
+              item.Put.ConditionExpression.endsWith("OR expiresAt <= :now") &&
+              previous.expiresAt <= values?.[":now"]
+            ) &&
             (!values?.[":replacedGrantId"] ||
               previous.grantId !== values[":replacedGrantId"])) ||
           (values?.[":previous"] && previous?.stage !== values[":previous"]) ||

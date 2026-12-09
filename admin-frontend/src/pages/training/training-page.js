@@ -610,7 +610,11 @@ class TrainingPage extends HTMLElement {
     const live = this.querySelector("[data-training-live]");
     if (!live) return;
     if (this.view === "checkIn") this.renderMatches();
-    else if (!live.contains(document.activeElement))
+    else if (this.view === "notes") {
+      const list = live.querySelector("[data-training-note-list]");
+      if (list && !list.contains(document.activeElement))
+        list.innerHTML = this.noteList();
+    } else if (!live.contains(document.activeElement))
       live.innerHTML = this.viewContent();
   }
 
@@ -976,12 +980,16 @@ class TrainingPage extends HTMLElement {
     return `<form class="training-form" data-form="note">
       <wa-textarea name="text" label="${tr("addGeneralNote")}" value="${h(this.editNote?.text ?? "")}" maxlength="10000" required></wa-textarea>
       <div class="training-actions">${submit("saveNote")}${this.editNote ? action("cancel", "cancel") : ""}</div>
-    </form><ul class="training-list">${this.data.notes
+    </form><ul class="training-list" data-training-note-list>${this.noteList()}</ul>`;
+  }
+
+  noteList() {
+    return this.data.notes
       .map(
         (note) => `<li>
       <p class="training-note">${h(note.text)}</p>${action("editNote", "editNote", `data-id="${h(note.id)}"`)}</li>`,
       )
-      .join("")}</ul>`;
+      .join("");
   }
 
   async submitForm(form) {

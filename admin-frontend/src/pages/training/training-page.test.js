@@ -422,6 +422,33 @@ test("choosing a Site first fills its Provider and its recorded lead Program", a
   );
 });
 
+test("keeps an unfocused note draft during a live refresh", async () => {
+  let current = { ...session };
+  let notes = [];
+  await mountAdmin(`/training/${session.id}?view=notes`, {
+    setup: (mock) => {
+      mock.on("GET", /^training\//, ({ search }) => ({
+        json: new URLSearchParams(search).has("roster")
+          ? { roster: [] }
+          : { session: current, attendees: [], notes },
+      }));
+    },
+  });
+  const selector = '[data-form="note"] wa-textarea';
+  await waitFor(() => document.querySelector(selector));
+  const field = $(selector);
+  field.value = "Unfinished note";
+  $("training-page h1").focus();
+  current = { ...session, revision: session.revision + 1 };
+  notes = [{ id: "remote-note", text: "Saved at another desk" }];
+  await $("training-page").refresh();
+  expect($(selector)).toBe(field);
+  expect($(selector).value).toBe("Unfinished note");
+  expect($("[data-training-note-list]").textContent).toContain(
+    "Saved at another desk",
+  );
+});
+
 test("shows roster attendance beside the total and asks before closing check-in", async () => {
   let current = { ...session };
   const roster = [

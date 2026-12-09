@@ -439,19 +439,27 @@ const createStaffGrantAttempt = async (event) => {
             : []),
           ...(managedInvitation
             ? [
-                put(tableName, {
-                  pk: grant.pk,
-                  sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
-                  type: "currentManagerEnrollmentGrant",
-                  siteId,
-                  membershipId: managedInvitation.membershipId,
-                  grantId,
-                  grantPk: grant.pk,
-                  grantSk: grant.sk,
-                  tokenHash,
-                  expiresAt,
-                  updatedAt: nowIso,
-                }),
+                {
+                  Put: {
+                    TableName: tableName,
+                    Item: {
+                      pk: grant.pk,
+                      sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
+                      type: "currentManagerEnrollmentGrant",
+                      siteId,
+                      membershipId: managedInvitation.membershipId,
+                      grantId,
+                      grantPk: grant.pk,
+                      grantSk: grant.sk,
+                      tokenHash,
+                      expiresAt,
+                      updatedAt: nowIso,
+                    },
+                    ConditionExpression:
+                      "attribute_not_exists(pk) OR expiresAt <= :now",
+                    ExpressionAttributeValues: { ":now": nowIso },
+                  },
+                },
               ]
             : []),
           ...provisioningCheckpoint(event, "ready", {
