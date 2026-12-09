@@ -193,6 +193,7 @@ resource "aws_lambda_function" "api" {
       SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN    = aws_secretsmanager_secret.support_origin.arn
       DUPLICATE_DETECTION_ENABLED           = tostring(var.enable_duplicate_detection)
       ANALYZER_PUBLISHER_API_KEY_SECRET_ARN = var.enable_policy_editor ? aws_secretsmanager_secret.analyzer_publisher_api_key.arn : ""
+      DASHBOARD_SUPPORT_ENABLED             = tostring(var.enable_dashboard_support_chat)
       POLICY_EDITOR_ENABLED                 = tostring(var.enable_policy_editor)
       DYNAMO_TABLE                          = aws_dynamodb_table.app.name
       COGNITO_USER_POOL_ID                  = aws_cognito_user_pool.users.id

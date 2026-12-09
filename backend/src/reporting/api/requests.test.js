@@ -56,6 +56,12 @@ describe("isRequestError", () => {
 });
 
 describe("parsePeriodParams", () => {
+  it("requires concrete months outside of the dashboard's live record reads", () => {
+    expect(() =>
+      parsePeriodParams({ period: "month", month: "latest" }, EVALUATED),
+    ).toThrow("invalid_month");
+  });
+
   it("defaults to the last full Pacific month even when UTC has moved on", () => {
     // 05:00 UTC on Nov 1 is still Oct 31 in San Francisco, so September is the last full month.
     expect(

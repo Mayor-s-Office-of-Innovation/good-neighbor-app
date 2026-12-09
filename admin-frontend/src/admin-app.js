@@ -13,6 +13,7 @@ import { getAdminConfig } from "./config.js";
 import { escapeHtml } from "./dom.js";
 import { errorLineText } from "./admin-error-messages.js";
 import { currentRoute, matchRoute, navigate } from "./router.js";
+import "./dashboard-help.js";
 import { shellNav } from "./shell-nav.js";
 import "./pages/admin-user/admin-users-page.js";
 import "./pages/directory/directory-page.js";
@@ -219,6 +220,7 @@ export class AdminApp extends HTMLElement {
     this.catalog.clear();
     this.session.clear();
     this.dropPages();
+    this.querySelector("dashboard-help")?.remove();
     signOutAdmin();
   }
 
@@ -624,6 +626,22 @@ export class AdminApp extends HTMLElement {
     const frame = this.querySelector(".admin-shell");
     if (!frame) return;
     const nav = frame.querySelector(":scope > .admin-nav");
+    const help = frame.querySelector("dashboard-help");
+    const { manageAdminUsers, askDashboardHelp } = this.session.capabilities;
+    const canAnalyze = insightsOn(this.session);
+    if (
+      this.state.hasToken &&
+      this.session.role &&
+      (askDashboardHelp || manageAdminUsers || canAnalyze)
+    ) {
+      const widget = help ?? document.createElement("dashboard-help");
+      widget.toggleAttribute("supervisor", Boolean(manageAdminUsers));
+      widget.toggleAttribute("insights", canAnalyze);
+      widget.toggleAttribute("inference", Boolean(askDashboardHelp));
+      if (!help) frame.append(widget);
+    } else {
+      help?.remove();
+    }
     if (!this.state.hasToken) {
       nav?.remove();
       return;
@@ -631,7 +649,7 @@ export class AdminApp extends HTMLElement {
     const template = document.createElement("template");
     const { name } = currentRoute();
     let overviewSearch = null;
-    if (insightsOn(this.session)) {
+    if (canAnalyze) {
       const remembered = new URL(this.modes.href("insights"), location.origin);
       const inInsights = routeMode(name) === "insights";
       overviewSearch =

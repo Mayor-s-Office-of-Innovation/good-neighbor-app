@@ -429,6 +429,12 @@ resource "aws_apigatewayv2_stage" "default" {
     throttling_rate_limit  = 2
   }
 
+  route_settings {
+    route_key              = aws_apigatewayv2_route.dashboard_support.route_key
+    throttling_burst_limit = 5
+    throttling_rate_limit  = 2
+  }
+
   # The queue-backed intakes have no Lambda reservation bounding what reaches
   # them, and the per-IP WAF rules only see CloudFront traffic, so the stage
   # bounds ingress for every caller. Sized far above legitimate traffic (a
