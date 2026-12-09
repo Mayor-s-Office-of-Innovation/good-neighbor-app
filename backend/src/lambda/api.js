@@ -1,5 +1,4 @@
 import { trainingSession, trainingSessions } from "../handlers/training.js";
-import { provisioning } from "../handlers/provisioning.js";
 import {
   getPolicyDraft,
   savePolicyDraft,
@@ -270,18 +269,6 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /app/v1/session-handoff": issueSessionHandoff,
   "DELETE /app/v1/session-handoff": retireSessionHandoff,
   "POST /app/v1/session-handoff/redeem": redeemSessionHandoff,
-  "GET /integrations/v1/providers": provisioning,
-  "GET /integrations/v1/programs": provisioning,
-  "GET /integrations/v1/sites": provisioning,
-  "GET /integrations/v1/provider-managers": provisioning,
-  "GET /integrations/v1/site-managers": provisioning,
-  "GET /integrations/v1/operations/{operationId}": provisioning,
-  "POST /integrations/v1/providers": provisioning,
-  "POST /integrations/v1/programs": provisioning,
-  "POST /integrations/v1/sites": provisioning,
-  "POST /integrations/v1/provider-managers": provisioning,
-  "POST /integrations/v1/site-managers": provisioning,
-  "POST /integrations/v1/site-team-invitations": provisioning,
   "POST /app/v1/manager/staff-grants": createStaffGrant,
   "GET /app/v1/manager/staff-grants/current": getCurrentStaffGrant,
   "DELETE /app/v1/manager/staff-grants/{grantId}": cancelStaffGrant,

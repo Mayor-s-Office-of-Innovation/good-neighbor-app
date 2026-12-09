@@ -215,7 +215,6 @@ resource "aws_lambda_function" "api" {
       SETUP_CODE_EMAIL_REPLY_TO       = var.setup_code_email_reply_to
       SETUP_CODE_EMAIL_SUBJECT_PREFIX = var.environment == "prod" ? "" : "[${var.environment}] "
       PROVIDER_APP_URL                = var.provider_app_url
-      PROVISIONING_ROLE_ID            = try(aws_iam_role.provisioning_client[0].unique_id, "")
       # Business metrics (lib/metrics.js, EMF): CheckStarted / CheckCompleted.
       METRICS_NAMESPACE = local.metrics_namespace
     }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment)

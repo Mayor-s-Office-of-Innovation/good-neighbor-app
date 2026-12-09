@@ -129,14 +129,3 @@ variable "enable_policy_editor" {
   type        = bool
   default     = false
 }
-
-variable "provisioning_vercel_oidc" {
-  description = "Vercel OIDC identity for the Good Neighbor provisioning integration. Null disables access."
-  type = object({
-    team        = string
-    project     = string
-    environment = string
-    issuer_mode = optional(string, "team")
-  })
-  default = null
-}

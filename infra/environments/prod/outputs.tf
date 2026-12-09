@@ -95,13 +95,3 @@ output "terraform_plan_role_arn" {
   description = "Read-only role for plan-prod.yml; set it as AWS_PLAN_ROLE_ARN in the prod-plan GitHub Environment. Null until the deploy passes the state bucket and key alias."
   value       = module.app.terraform_plan_role_arn
 }
-
-output "provisioning_client_role_arn" {
-  description = "Role ARN to assume when invoking the provisioning API."
-  value       = module.app.provisioning_client_role_arn
-}
-
-output "provisioning_signing_host" {
-  description = "API Gateway origin host used for provisioning SigV4 signatures."
-  value       = module.app.provisioning_signing_host
-}

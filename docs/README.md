@@ -17,8 +17,6 @@
 - **[architecture.md](./architecture.md)** — the built system: container view, async analyze
   flow, the guidance workflow (rule-driven tasks), single-table pointer, security boundaries,
   idempotency/offline posture.
-- **[Good Neighbor provisioning API](./architecture.md#good-neighbor-provisioning-api)** — integration authentication, record lookup and creation, and invitation recovery.
-
 - **[dynamodb-data-model.md](./dynamodb-data-model.md)** — the authoritative item shapes,
   keys, GSIs, access patterns, identity model, and metric definitions for the single-table
   store.

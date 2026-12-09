@@ -141,7 +141,6 @@ jobs:
       - name: Plan
         env:
           TF_VAR_terraform_lock_table: ${{ vars.TF_LOCK_TABLE }}
-          TF_VAR_provisioning_vercel_oidc: ${{ vars.PROVISIONING_VERCEL_OIDC || 'null' }}
           TF_VAR_terraform_state_bucket: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_terraform_state_kms_key_alias: ${{ vars.TF_STATE_KMS_KEY_ALIAS }}
         run: bash "$GITHUB_WORKSPACE/infra/scripts/run-filtered.sh" "$RUNNER_TEMP/plan.log" terraform plan -input=false -lock=false -out=tfplan -json
