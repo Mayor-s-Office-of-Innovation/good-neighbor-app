@@ -25,6 +25,7 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { getDynamoTableName } from "../config.js";
+import { queryAllItems } from "../lib/query-all-items.js";
 import { ddb } from "../db.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { publicDeviceSessions } from "../lib/device-context-sessions.js";
@@ -171,10 +172,43 @@ const createStaffGrantAttempt = async (event) => {
     siteId,
     Number(site.siteCredentialGeneration ?? 0),
   );
+  /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
   const assignmentWrites = [];
   let membership;
   let primaryChange;
-  if (accessLevel === "manager") {
+  if (operation?.reuseMembership && accessLevel === "manager") {
+    const { Items = [] } = await queryAllItems({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: {
+        ":pk": `SITE#${siteId}`,
+        ":prefix": "MANAGER_MEMBERSHIP#",
+      },
+      ConsistentRead: true,
+    });
+    const matches = Items.filter(
+      (item) =>
+        item.status === "active" && normalizeEmail(item.email ?? "") === email,
+    );
+    if (matches.length > 1)
+      return jsonResponse(409, { error: "training_ambiguous_membership" });
+    membership = matches[0];
+    if (membership) {
+      assignmentWrites.push({
+        ConditionCheck: {
+          TableName: tableName,
+          Key: { pk: membership.pk, sk: membership.sk },
+          ConditionExpression: "#status = :active AND email = :email",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":active": "active",
+            ":email": membership.email,
+          },
+        },
+      });
+    }
+  }
+  if (accessLevel === "manager" && !membership) {
     const membershipId = randomUUID();
     const verifier = await emailHash(email);
     const person = personRecord({
@@ -280,11 +314,13 @@ const createStaffGrantAttempt = async (event) => {
     ...(membership
       ? {
           membershipId: membership.membershipId,
-          membershipGeneration: 1,
+          membershipGeneration: Number(membership.generation ?? 1),
           issuedTo: email,
           ...(operation ? { recipientName: name } : {}),
         }
-      : {}),
+      : operation
+        ? { issuedTo: email }
+        : {}),
     ...(providerAuthority?.snapshot || {}),
     label,
     tokenHash,

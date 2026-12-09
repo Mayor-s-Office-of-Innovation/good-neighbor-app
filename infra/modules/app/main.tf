@@ -1542,6 +1542,7 @@ resource "aws_wafv2_web_acl" "web" {
           for_each = concat([
             { path = "/v1/assessments:evaluate", method = "POST" },
             { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/training", method = "POST" },
             { path = "/admin/v1/reports/insights", method = "POST" },
             { path = "/admin/v1/reporting/trends", method = "POST" },
             ], var.enable_policy_editor ? [

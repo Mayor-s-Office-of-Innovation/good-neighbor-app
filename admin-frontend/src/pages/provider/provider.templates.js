@@ -14,6 +14,13 @@ import { phoneInput, formInput } from "../../form-fields.js";
  * @typedef {import("../../admin-types.js").AdminProvider} AdminProvider
  */
 
+export function providerNameField(value = "") {
+  return formInput("provider-name", t("training.providerName"), value, {
+    required: true,
+    autocomplete: "organization",
+  });
+}
+
 export function newProviderView() {
   const inSiteFlow =
     new URLSearchParams(window.location.search).get("returnTo") === "site-new";
@@ -21,7 +28,7 @@ export function newProviderView() {
     <a href="${inSiteFlow ? "/sites/new" : "/providers"}" data-route class="site-back-link"><wa-icon name="chevron-left" aria-hidden="true"></wa-icon> ${inSiteFlow ? "Add new site" : "Providers"}</a>
     <div><h1 id="new-provider-title" tabindex="-1">Add new provider</h1><p class="muted">Create the provider record. ${inSiteFlow ? "You’ll return to the new Site flow afterward." : ""}</p></div>
     <form id="provider-form" data-new-provider-form class="site-details-form">
-      ${formInput("provider-name", "Provider name", "", { required: true, autocomplete: "organization" })}
+      ${providerNameField()}
       <button class="btn-primary" type="submit">Add provider</button>
     </form>
   </section>`;

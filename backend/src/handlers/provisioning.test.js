@@ -517,6 +517,760 @@ describe("Good Neighbor integration routes", () => {
     );
   });
 
+  it("binds an interrupted Training invitation to the authorized attendee and saved target", async () => {
+    seedSite();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const pk = `TRAINING#${sessionId}`;
+    const meta = { pk, sk: "#META", id: sessionId, revision: 1 };
+    const attendee = {
+      pk,
+      sk: `LIVE#ATTENDEE#${attendeeId}`,
+      id: attendeeId,
+      revision: 1,
+      needsInvite: true,
+      details: [{ role: "Team member", email }],
+    };
+    rows.set(key(meta), meta);
+    rows.set(key(attendee), attendee);
+    const route = "POST /admin/v1/training";
+    const body = {
+      action: "invite",
+      sessionId,
+      attendeeId,
+      detailIndex: 0,
+      targetId: "site-1",
+    };
+
+    expect((await request(route, { body })).status).toBe(403);
+    expect(sendSiteInvitation).not.toHaveBeenCalled();
+    sendSiteInvitation.mockRejectedValueOnce(
+      Object.assign(new Error("Synthetic mail failure"), {
+        emailNotSubmitted: true,
+      }),
+    );
+    expect(await request(route, { body, supervisor: true })).toMatchObject({
+      status: 502,
+      body: { invitationStatus: "delivery_failed" },
+    });
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: { ...body, action: "inviteStatus" },
+      }),
+    ).toMatchObject({
+      status: 502,
+      body: { invitationStatus: "delivery_failed" },
+    });
+    expect(sendSiteInvitation).toHaveBeenCalledTimes(1);
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: { ...body, targetId: "other-site" },
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { invitationStatus: "accepted" },
+    });
+    expect(sendSiteInvitation).toHaveBeenCalledTimes(2);
+    const link = sendSiteInvitation.mock.calls[0][0].enrollmentUrl;
+    expect(sendSiteInvitation.mock.calls[1][0].enrollmentUrl).toBe(link);
+    const params = new URLSearchParams(new URL(link).hash.slice(1));
+    const grantId = params.get("enrollment_grant");
+    const token = params.get("enrollment_token");
+    expect(
+      (
+        await request("POST /app/v1/enrollment/redeem", {
+          body: { grantId, token },
+        })
+      ).status,
+    ).toBe(201);
+  });
+
+  it.each([false, true])(
+    "validates and repairs a Training provider phone before sending (legacy: %s)",
+    async (legacy) => {
+      seedSite();
+      const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+      const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+      const pk = `TRAINING#${sessionId}`;
+      const meta = { pk, sk: "#META", id: sessionId, revision: 1 };
+      const payload = {
+        providerId: "provider-1",
+        firstName: "Sample",
+        lastName: "Person",
+        email,
+        phone: "",
+      };
+      const attendee = {
+        pk,
+        sk: `LIVE#ATTENDEE#${attendeeId}`,
+        id: attendeeId,
+        revision: 1,
+        needsInvite: true,
+        details: [{ ...payload, role: "Provider manager" }],
+        ...(legacy
+          ? {
+              invitationStatus: "invalid_fields",
+              invitation: {
+                id: "legacy-training-invite",
+                target: "provider-1",
+                resource: "provider-managers",
+                payload,
+              },
+            }
+          : {}),
+      };
+      rows.set(key(meta), meta);
+      rows.set(key(attendee), attendee);
+      const route = "POST /admin/v1/training";
+      const body = {
+        action: "invite",
+        sessionId,
+        attendeeId,
+        detailIndex: 0,
+        targetId: "provider-1",
+      };
+      expect(await request(route, { supervisor: true, body })).toMatchObject({
+        status: 400,
+        body: { error: "training_invalid_details" },
+      });
+      expect(rows.get(key(attendee))).toEqual(attendee);
+      expect(sendProviderInvitation).not.toHaveBeenCalled();
+
+      expect(
+        await request(route, {
+          supervisor: true,
+          body: { ...body, invitePhone: "+1 (415) 555-0100" },
+        }),
+      ).toMatchObject({
+        status: 200,
+        body: { invitationStatus: "accepted" },
+      });
+      expect(sendProviderInvitation).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("retries a concurrent check-in and atomically applies a linked manager contact correction", async () => {
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const personId = "2c252a9b-77ec-4d79-8450-d87be6468c85";
+    const pk = `TRAINING#${sessionId}`;
+    const meta = {
+      pk,
+      sk: "#META",
+      id: sessionId,
+      revision: 1,
+      status: "open",
+      groupCount: 1,
+      capacity: 3,
+    };
+    const person = {
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      status: "active",
+      firstName: "Sample",
+      lastName: "Before",
+      email,
+      phone: "",
+      phoneExtension: "",
+      revision: "person-revision",
+      siteManager: true,
+      sources: [],
+    };
+    rows.set(key(meta), meta);
+    rows.set(key(person), person);
+    let conflicted = false;
+    send.mockImplementation((command) => {
+      if (!conflicted && command instanceof TransactWriteCommand) {
+        conflicted = true;
+        rows.set(key(meta), { ...meta, revision: 2 });
+        throw Object.assign(new Error("Synthetic competing desk"), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+      }
+      return table(command);
+    });
+    const route = "POST /admin/v1/training";
+    const body = {
+      action: "checkIn",
+      sessionId,
+      attendeeId,
+      personId,
+      details: [
+        {
+          firstName: "Sample",
+          lastName: "After",
+          email,
+          role: "Site manager",
+          provider: "Sample Provider",
+          program: "Sample Program",
+          siteName: "Sample Site",
+          siteId: "site-1",
+        },
+      ],
+    };
+    const checkedIn = await request(route, { supervisor: true, body });
+    expect(checkedIn).toMatchObject({
+      status: 201,
+      body: {
+        attendee: {
+          id: attendeeId,
+          originals: [{ lastName: "Before" }],
+          needsInvite: false,
+        },
+      },
+    });
+    expect(rows.get(key(meta))?.revision).toBe(3);
+    expect((await request(route, { supervisor: true, body })).status).toBe(200);
+    expect(rows.get(key(meta))?.revision).toBe(3);
+
+    const correction = {
+      action: "correct",
+      sessionId,
+      attendeeId,
+      personId,
+      detailIndex: 0,
+      personRevision: person.revision,
+    };
+    const attendeeKey = key({ pk, sk: `LIVE#ATTENDEE#${attendeeId}` });
+    const attendee = rows.get(attendeeKey);
+    if (!attendee) throw new Error("Missing checked-in attendee");
+    rows.set(attendeeKey, {
+      ...attendee,
+      originals: [{ ...attendee.originals[0], siteId: "previous-site" }],
+    });
+    expect(
+      (await request(route, { supervisor: true, body: correction })).status,
+    ).toBe(404);
+    expect(rows.get(key(person))).toEqual(person);
+    expect(rows.get(attendeeKey)?.corrections).toBeUndefined();
+    rows.set(attendeeKey, attendee);
+
+    send.mockClear();
+    expect(
+      (await request(route, { supervisor: true, body: correction })).status,
+    ).toBe(200);
+    const transactions = send.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command instanceof TransactWriteCommand);
+    expect(transactions).toHaveLength(1);
+    expect(rows.get(key(person))?.lastName).toBe("After");
+    expect(rows.get(attendeeKey)?.corrections[0]).toMatchObject({
+      personId,
+      status: "saved",
+    });
+  });
+
+  it("moves the original Site assignment and updates its contact in one Training transaction", async () => {
+    seedSite();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const personId = "2c252a9b-77ec-4d79-8450-d87be6468c85";
+    const pk = `TRAINING#${sessionId}`;
+    const program = { pk: "PROGRAM#program-1", sk: "#META", status: "active" };
+    const staff = {
+      pk: program.pk,
+      sk: "USER#sample",
+      personId,
+      status: "active",
+      siteManager: true,
+      siteAssignmentCount: 1,
+      firstName: "Sample",
+      lastName: "Before",
+      email,
+    };
+    const assignment = {
+      pk: "SITE#site-1",
+      sk: "ASSIGNED_USER#sample",
+      personId,
+      userId: "sample",
+      programId: "program-1",
+      siteId: "site-1",
+      status: "active",
+    };
+    const person = {
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      status: "active",
+      firstName: "Sample",
+      lastName: "Before",
+      email,
+      phone: "",
+      phoneExtension: "",
+      revision: "person-revision",
+      siteManager: true,
+      sources: [staff, assignment].map(({ pk, sk }) => ({ pk, sk })),
+    };
+    const original = {
+      firstName: "Sample",
+      lastName: "Before",
+      email,
+      phone: "",
+      phoneExtension: "",
+      role: "Site manager",
+      siteId: "site-1",
+    };
+    const attendee = {
+      pk,
+      sk: `LIVE#ATTENDEE#${attendeeId}`,
+      id: attendeeId,
+      personId,
+      revision: 1,
+      originals: [original],
+      details: [{ ...original, lastName: "After", siteId: "site-2" }],
+    };
+    for (const row of [
+      { pk, sk: "#META", revision: 1 },
+      {
+        pk: "SITE#site-1",
+        sk: "#META",
+        leadProgramId: "program-1",
+        status: "active",
+      },
+      {
+        pk: "SITE#site-2",
+        sk: "#META",
+        leadProgramId: "program-1",
+        status: "active",
+      },
+      program,
+      staff,
+      assignment,
+      person,
+      attendee,
+    ])
+      rows.set(key(row), row);
+    const result = await request("POST /admin/v1/training", {
+      supervisor: true,
+      body: {
+        action: "correct",
+        sessionId,
+        attendeeId,
+        detailIndex: 0,
+        personId,
+        personRevision: person.revision,
+      },
+    });
+    expect(result.status).toBe(200);
+    const writes = send.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command instanceof TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    const keys = (writes[0].input.TransactItems ?? []).map((item) => {
+      const record =
+        item.Put?.Item ??
+        item.Update?.Key ??
+        item.Delete?.Key ??
+        item.ConditionCheck?.Key;
+      if (!record) throw new Error("Missing transaction record key");
+      return key(record);
+    });
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(rows.has(key(assignment))).toBe(false);
+    const movedAssignment = { ...assignment, pk: "SITE#site-2" };
+    expect(rows.get(key(movedAssignment))).toMatchObject({
+      lastName: "After",
+      siteId: "site-2",
+    });
+    expect(rows.get(key(staff))?.lastName).toBe("After");
+    expect(rows.get(key(person))?.sources).toContainEqual({
+      pk: movedAssignment.pk,
+      sk: movedAssignment.sk,
+    });
+    expect(rows.get(key(attendee))?.corrections[0].status).toBe("saved");
+  });
+
+  it("adds only new Eventbrite identities to a session roster and requires their affiliations at check-in", async () => {
+    const affiliation = seedTrainingAffiliations();
+    const route = "POST /admin/v1/training";
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const initial = {
+      firstName: "Sample",
+      lastName: "Roster",
+      email: "roster@example.test",
+      role: "Site manager",
+    };
+    const newcomer = {
+      firstName: "Sample",
+      lastName: "Eventbrite",
+      email: "eventbrite@example.test",
+    };
+    const body = {
+      id: sessionId,
+      name: "Sample Training",
+      date: "2026-12-10",
+      groupCount: 1,
+      capacity: 3,
+      roster: [
+        { id: "a33407c5-a405-45cd-a607-f84de7ecfff6", details: [initial] },
+      ],
+      eventbrite: [
+        {
+          firstName: " sample ",
+          lastName: "ROSTER",
+          email: "ROSTER@example.test",
+        },
+        {
+          ...newcomer,
+          siteName: "Unconfirmed Site",
+          provider: "Unconfirmed Provider",
+        },
+        newcomer,
+      ],
+    };
+    expect(
+      (
+        await request(route, {
+          supervisor: true,
+          body: { ...body, roster: [] },
+        })
+      ).status,
+    ).toBe(400);
+    expect((await request(route, { supervisor: true, body })).status).toBe(201);
+    expect((await request(route, { supervisor: true, body })).status).toBe(200);
+    expect(
+      (
+        await request(route, {
+          supervisor: true,
+          body: {
+            action: "importEventbrite",
+            sessionId,
+            attendees: [newcomer],
+          },
+        })
+      ).status,
+    ).toBe(400);
+
+    const result = await request("GET /admin/v1/training/{sessionId}", {
+      supervisor: true,
+      params: { sessionId },
+      query: { roster: "1" },
+    });
+    expect(result.body.roster).toHaveLength(2);
+    const added = result.body.roster.find(
+      (/** @type {{eventbrite?: boolean}} */ person) => person.eventbrite,
+    );
+    expect(added.details).toEqual([newcomer]);
+
+    const checkIn = { sessionId, action: "checkIn", attendeeId: added.id };
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: {
+          ...checkIn,
+          details: [{ ...newcomer, role: "Site manager" }],
+        },
+      }),
+    ).toMatchObject({ status: 400, body: { error: "training_site_required" } });
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: {
+          ...checkIn,
+          details: [
+            {
+              ...newcomer,
+              role: "Site manager",
+              provider: "Example Provider",
+              program: "Example Program",
+              siteName: "Example Site",
+              ...affiliation,
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({
+      status: 201,
+      body: { attendee: { id: added.id, needsInvite: true } },
+    });
+  });
+
+  it.each(["failed", "accepted"])(
+    "checks prior Site delivery (%s) before prompting a main-roster attendee",
+    async (deliveryStatus) => {
+      const affiliation = seedTrainingAffiliations();
+      const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+      const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+      const details = {
+        firstName: "Sample",
+        lastName: "Roster",
+        email,
+        role: "Site manager",
+        provider: "Example Provider",
+        program: "Example Program",
+        siteName: "Example Site",
+      };
+      const pk = `TRAINING#${sessionId}`;
+      for (const row of [
+        {
+          pk,
+          sk: "#META",
+          id: sessionId,
+          status: "open",
+          groupCount: 1,
+          capacity: 3,
+          revision: 1,
+        },
+        {
+          pk,
+          sk: "ROSTER#0",
+          people: [
+            {
+              id: attendeeId,
+              details: [details, { ...details, siteName: "Another Site" }],
+            },
+          ],
+        },
+        {
+          pk: "SITE_SEARCH#ACTIVE",
+          sk: "site-1",
+          siteId: "site-1",
+          siteName: details.siteName,
+          providerName: details.provider,
+        },
+        {
+          pk: "SITE#site-1",
+          sk: "MANAGER_GRANT#prior",
+          issuedTo: email,
+          deliveryStatus,
+        },
+      ])
+        rows.set(key(row), row);
+      const checkIn = { action: "checkIn", sessionId, attendeeId };
+      for (const key of ["providerId", "programId", "siteId"]) {
+        expect(
+          await request("POST /admin/v1/training", {
+            supervisor: true,
+            body: {
+              ...checkIn,
+              details: [{ ...details, ...affiliation, [key]: "unknown" }],
+            },
+          }),
+        ).toMatchObject({
+          status: 400,
+          body: { error: "training_site_required" },
+        });
+      }
+      const result = await request("POST /admin/v1/training", {
+        supervisor: true,
+        body: {
+          action: "checkIn",
+          sessionId,
+          attendeeId,
+          details: [{ ...details, ...affiliation }],
+        },
+      });
+      expect(result).toMatchObject({
+        status: 201,
+        body: {
+          attendee: {
+            needsInvite: deliveryStatus !== "accepted",
+            details: [expect.objectContaining(details)],
+            originals: [details],
+          },
+        },
+      });
+      expect(sendSiteInvitation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["Site manager", "manager", ["site-1"]],
+    ["Provider manager", "manager", ["site-1", "site-2"]],
+    ["Team member", "general", ["site-1"]],
+  ])(
+    "sends and redeems a Training %s link at the intended scope",
+    async (role, accessLevel, siteIds) => {
+      seedSite();
+      const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+      const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+      const provider = role === "Provider manager";
+      const pk = `TRAINING#${sessionId}`;
+      const membership =
+        role === "Team member"
+          ? null
+          : {
+              pk: provider ? "PROVIDER#provider-1" : "SITE#site-1",
+              sk: provider
+                ? "PROVIDER_MANAGER#existing"
+                : "MANAGER_MEMBERSHIP#existing",
+              membershipId: "existing",
+              email,
+              name: "Sample Attendee",
+              generation: 1,
+              status: "active",
+            };
+      for (const row of [
+        { pk, sk: "#META", id: sessionId, revision: 1 },
+        {
+          pk,
+          sk: `LIVE#ATTENDEE#${attendeeId}`,
+          id: attendeeId,
+          revision: 1,
+          needsInvite: true,
+          details: [
+            {
+              role,
+              firstName: "Sample",
+              lastName: "Attendee",
+              email,
+              phone: "4155550100",
+            },
+          ],
+        },
+        {
+          pk: "PROVIDER#provider-1",
+          sk: "SITE#site-2",
+          siteId: "site-2",
+          status: "active",
+        },
+        {
+          pk: "SITE#site-2",
+          sk: "#META",
+          siteId: "site-2",
+          providerId: "provider-1",
+          name: "Second Site",
+          status: "active",
+          siteCredentialGeneration: 1,
+        },
+        ...(membership ? [membership] : []),
+      ])
+        rows.set(key(row), row);
+      const result = await request("POST /admin/v1/training", {
+        supervisor: true,
+        body: {
+          sessionId,
+          attendeeId,
+          action: "invite",
+          detailIndex: 0,
+          targetId: provider ? "provider-1" : "site-1",
+        },
+      });
+      expect(result).toMatchObject({
+        status: 200,
+        body: { invitationStatus: "accepted" },
+      });
+      const mail = provider ? sendProviderInvitation : sendSiteInvitation;
+      expect(mail).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: email,
+          ...(provider ? { siteCount: 2 } : { team: !membership }),
+        }),
+      );
+      const params = new URLSearchParams(
+        new URL(mail.mock.calls[0][0].enrollmentUrl).hash.slice(1),
+      );
+      const grantId = params.get("enrollment_grant");
+      const token = params.get("enrollment_token");
+      if (membership)
+        expect(
+          [...rows.values()].find(
+            (row) => row.grantId === grantId && row.issuedTo,
+          ),
+        ).toMatchObject({
+          membershipId: membership.membershipId,
+        });
+      const redeemed = await request("POST /app/v1/enrollment/redeem", {
+        body: { grantId, token },
+      });
+      expect(redeemed.status).toBe(201);
+      expect(redeemed.body.bindings).toEqual(
+        siteIds.map((siteId) =>
+          expect.objectContaining({ siteId, accessLevel }),
+        ),
+      );
+    },
+  );
+
+  it("releases an unissued Training invitation and persists acceptance despite a concurrent check-in", async () => {
+    seedSite();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const pk = `TRAINING#${sessionId}`;
+    const meta = { pk, sk: "#META", id: sessionId, revision: 1 };
+    const attendee = {
+      pk,
+      sk: `LIVE#ATTENDEE#${attendeeId}`,
+      id: attendeeId,
+      revision: 1,
+      needsInvite: true,
+      details: [
+        {
+          role: "Provider manager",
+          firstName: "Sample",
+          lastName: "Attendee",
+          email,
+          phone: "4155550100",
+        },
+      ],
+    };
+    const emptyProvider = {
+      pk: "PROVIDER#empty-provider",
+      sk: "#META",
+      name: "Empty Provider",
+      status: "active",
+    };
+    for (const row of [meta, attendee, emptyProvider]) rows.set(key(row), row);
+    const route = "POST /admin/v1/training";
+    const body = { sessionId, attendeeId, action: "invite", detailIndex: 0 };
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: { ...body, targetId: "empty-provider" },
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: { error: "provider_has_no_active_sites" },
+    });
+    expect(rows.get(key(attendee))?.invitation).toBeNull();
+    expect(
+      [...rows.values()].filter((row) => row.stage === "abandoned"),
+    ).toHaveLength(1);
+    expect(sendProviderInvitation).not.toHaveBeenCalled();
+    let conflicted = false;
+    send.mockImplementation((command) => {
+      if (
+        !conflicted &&
+        command instanceof TransactWriteCommand &&
+        command.input.TransactItems?.some(
+          (item) =>
+            item.Put?.Item?.pk === pk &&
+            item.Put.Item.invitationStatus === "accepted",
+        )
+      ) {
+        conflicted = true;
+        const latest = rows.get(key(meta));
+        if (latest)
+          rows.set(key(meta), { ...latest, revision: latest.revision + 1 });
+        throw Object.assign(new Error("Synthetic check-in conflict"), {
+          name: "TransactionCanceledException",
+          CancellationReasons: [{ Code: "ConditionalCheckFailed" }],
+        });
+      }
+      return table(command);
+    });
+    expect(
+      await request(route, {
+        supervisor: true,
+        body: { ...body, targetId: "provider-1" },
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { invitationStatus: "accepted" },
+    });
+    expect(conflicted).toBe(true);
+    expect(rows.get(key(attendee))).toMatchObject({
+      invitationStatus: "accepted",
+      invitation: { target: "provider-1" },
+      invitedAt: expect.any(String),
+    });
+    expect(sendProviderInvitation).toHaveBeenCalledTimes(1);
+  });
+
   it("does not resend an invitation with an unknown delivery outcome", async () => {
     seedSite();
     sendSiteInvitation.mockRejectedValueOnce(
@@ -630,6 +1384,7 @@ async function request(routeKey, options = {}) {
     },
     requestContext: {
       requestId: "test-request",
+      http: { method: routeKey.split(" ")[0] },
       authorizer: options.supervisor
         ? {
             jwt: { claims: { "cognito:groups": "compliance-supervisor" } },
@@ -654,6 +1409,18 @@ async function request(routeKey, options = {}) {
     status: response.statusCode,
     body: JSON.parse(String(response.body)),
   };
+}
+
+function seedTrainingAffiliations() {
+  seedSite();
+  const program = {
+    pk: "PROGRAM#program-1",
+    sk: "#META",
+    status: "active",
+    name: "Example Program",
+  };
+  rows.set(key(program), program);
+  return { providerId: "provider-1", programId: "program-1", siteId: "site-1" };
 }
 
 function seedSite() {

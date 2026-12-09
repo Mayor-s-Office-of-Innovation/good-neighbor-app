@@ -34,6 +34,7 @@ import { modeMemory } from "./pages/insights/mode-memory.js";
 
 // One tag per route, so routes that share a page reuse its loaded lists.
 const ROUTE_PAGES = {
+  training: "training-page",
   administrators: "admin-users-page",
   "administrator-new": "admin-users-page",
   profile: "admin-users-page",
@@ -61,6 +62,7 @@ const ROUTE_PAGES = {
 
 // These page elements are thrown away on leaving, so a later visit can't flash the last record.
 const DROPPED_ON_LEAVE = new Set([
+  "training-page",
   "policy-editor",
   "admin-program-page",
   "admin-provider-page",
@@ -479,6 +481,14 @@ export class AdminApp extends HTMLElement {
         !this.session.capabilities.managePolicies
       )
         return;
+    }
+    if (route.name === "training") {
+      if (!this.state.hasToken) {
+        this.render();
+        return;
+      }
+      await import("./pages/training/training-page.js");
+      if (location.pathname + location.search !== path) return;
     }
     if (!tag) return;
     const page = (this.pages[tag] ||= this.createPage(tag));

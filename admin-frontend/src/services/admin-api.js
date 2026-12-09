@@ -234,6 +234,47 @@ export const adminApi = {
     }),
   listProviders: (directory = false) =>
     adminFetch(`/admin/v1/providers${directory ? "?directory=1" : ""}`),
+  trainingSessions: () =>
+    adminFetch("/admin/v1/training", { cache: "no-store" }),
+  createTraining: (values) =>
+    adminFetch("/admin/v1/training", {
+      method: "POST",
+      body: JSON.stringify(values),
+    }),
+  trainingRoster: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?roster=1`, {
+      cache: "no-store",
+    }),
+  trainingSession: async (id, revision) => {
+    const path = `/admin/v1/training/${encodeURIComponent(id)}`;
+    const options = { cache: /** @type {RequestCache} */ ("no-store") };
+    const data = await adminFetch(
+      revision === undefined
+        ? path
+        : `${path}?revision=${encodeURIComponent(revision)}`,
+      options,
+    );
+    let cursor = data.cursor;
+    while (cursor) {
+      const page = await adminFetch(
+        `${path}?cursor=${encodeURIComponent(cursor)}`,
+        options,
+      );
+      data.attendees.push(...page.attendees);
+      data.notes.push(...page.notes);
+      cursor = page.cursor;
+    }
+    return data;
+  },
+  trainingManagers: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?managers=1`),
+  trainingTargets: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?targets=1`),
+  saveTraining: (id, values) =>
+    adminFetch("/admin/v1/training", {
+      method: "POST",
+      body: JSON.stringify({ ...values, sessionId: id }),
+    }),
   listPeople: () => adminFetch("/admin/v1/people"),
   createPerson: (values) =>
     adminFetch("/admin/v1/people", {

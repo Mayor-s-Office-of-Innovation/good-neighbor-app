@@ -5,6 +5,7 @@ import { mixActions } from "../../mix-actions.js";
 import { listenForControls, pageView } from "../page-events.js";
 import { newSiteEvents } from "./new.bindings.js";
 import { newSiteActions } from "./new.actions.js";
+import { bindNewSitePublicPhone } from "./new-site-public-phone.js";
 import { bindAddressLookup } from "./address-lookup.js";
 import { newSiteFlowView } from "./new.templates.js";
 
@@ -89,6 +90,8 @@ export class NewSitePage extends HTMLElement {
     );
     // bindAddressLookup attaches to the new address fields after every render, as on the Site record.
     bindAddressLookup(this);
+    const recordForm = this.querySelector("#new-site-record-form");
+    if (recordForm) bindNewSitePublicPhone(recordForm);
     // Without createEntities the user can't save a new record, so don't offer one.
     if (this.session.capabilities.createEntities) return;
     this.querySelectorAll(

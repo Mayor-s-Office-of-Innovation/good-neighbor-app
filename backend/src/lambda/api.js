@@ -1,3 +1,4 @@
+import { trainingSession, trainingSessions } from "../handlers/training.js";
 import { provisioning } from "../handlers/provisioning.js";
 import {
   getPolicyDraft,
@@ -367,6 +368,9 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
     getStatusDuplicate,
   "GET /admin/v1/sites/{siteId}/complaints/{complaintId}": getAdminComplaint,
   "GET /admin/v1/sites/{siteId}/record-photos": getRecordPhotos,
+  "GET /admin/v1/training": trainingSessions,
+  "POST /admin/v1/training": trainingSessions,
+  "GET /admin/v1/training/{sessionId}": trainingSession,
   "GET /admin/v1/session": getAdminSession,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
