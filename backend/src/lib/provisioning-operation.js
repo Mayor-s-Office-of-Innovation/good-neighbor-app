@@ -2,7 +2,7 @@ import { getDynamoTableName } from "../config.js";
 
 const operations = new WeakMap();
 
-/** @typedef {{pk: string, sk: string, fingerprint: string, actor: string, resource: string, stage?: string}} ProvisioningOperation */
+/** @typedef {{pk: string, sk: string, fingerprint: string, actor: string, resource: string, stage?: string, reuseMembership?: boolean}} ProvisioningOperation */
 
 /**
  * Attach metadata only to an internal event constructed by an authenticated

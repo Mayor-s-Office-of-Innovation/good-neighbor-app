@@ -92,92 +92,14 @@ export const updatePerson = (event) =>
     const person = await getPerson(event.pathParameters?.personId);
     if (!person || person.status !== "active")
       return jsonResponse(404, { error: "person_not_found" });
+    if (
+      body.expectedRevision !== undefined &&
+      body.expectedRevision !== person.revision
+    )
+      return jsonResponse(409, { error: "person_update_conflict" });
     const principal = adminPrincipal(event);
-    if (principal.role !== "compliance-supervisor") {
-      if (
-        body.email !== person.email ||
-        (body.primaryProviderId !== undefined &&
-          body.primaryProviderId !== person.primaryProviderId) ||
-        (body.primaryProgramId !== undefined &&
-          body.primaryProgramId !== person.primaryProgramId) ||
-        person.sources.some((/** @type {{pk:string,sk:string}} */ source) =>
-          source.sk.startsWith("PROVIDER_MANAGER#"),
-        )
-      )
-        return jsonResponse(403, { error: "supervisor_required" });
-      const sites = [
-        ...new Set(
-          person.sources
-            .filter((/** @type {{pk:string,sk:string}} */ source) =>
-              source.pk.startsWith("SITE#"),
-            )
-            .map((/** @type {{pk:string,sk:string}} */ source) =>
-              source.pk.slice(5),
-            ),
-        ),
-      ];
-      const denied = await authorizeSiteChanges(event, sites);
-      if (denied) return denied;
-      const programSources = person.sources.filter(
-        (/** @type {{pk:string,sk:string}} */ source) =>
-          source.pk.startsWith("PROGRAM#") && source.sk.startsWith("USER#"),
-      );
-      if (programSources.length) {
-        const tableName = getDynamoTableName();
-        const authorizedSiteMetas = await Promise.all(
-          sites.map((siteId) =>
-            ddb.send(
-              new GetCommand({
-                TableName: tableName,
-                Key: { pk: `SITE#${siteId}`, sk: "#META" },
-                ConsistentRead: true,
-              }),
-            ),
-          ),
-        );
-        const authorizedLeadPrograms = new Set(
-          authorizedSiteMetas
-            .map((res) => String(res.Item?.leadProgramId || ""))
-            .filter(Boolean),
-        );
-        // A program staff record may only be edited from a Site that program
-        // leads, and only by a manager of every Site that shows this person:
-        // other Sites read the shared person record, not their own copy. The
-        // assignment pointers list those Sites (`sources` doesn't track later
-        // assignments); if they disagree with the record's own count, the
-        // index can't be trusted for this person and a supervisor edits.
-        const assignedSites = new Set();
-        for (const source of programSources) {
-          const programId = source.pk.slice(8);
-          if (!authorizedLeadPrograms.has(programId)) {
-            return jsonResponse(403, { error: "site_assignment_required" });
-          }
-          const userId = source.sk.slice(5);
-          const [userResult, pointedSites] = await Promise.all([
-            ddb.send(
-              new GetCommand({
-                TableName: tableName,
-                Key: { pk: source.pk, sk: source.sk },
-                ConsistentRead: true,
-              }),
-            ),
-            assignedSiteIds(tableName, programId, userId),
-          ]);
-          if (
-            pointedSites.length !==
-            Number(userResult.Item?.siteAssignmentCount ?? 0)
-          ) {
-            return jsonResponse(403, { error: "supervisor_required" });
-          }
-          for (const siteId of pointedSites) assignedSites.add(siteId);
-        }
-        const others = [...assignedSites].filter((id) => !sites.includes(id));
-        if (others.length) {
-          const otherDenied = await authorizeSiteChanges(event, others);
-          if (otherDenied) return otherDenied;
-        }
-      }
-    }
+    const denied = await authorizePersonUpdate(event, person, body);
+    if (denied) return denied;
     try {
       return jsonResponse(200, {
         person: await updatePersonRecord(person, body, principal.subject),
@@ -198,3 +120,94 @@ export const updatePerson = (event) =>
       throw error;
     }
   });
+
+/** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {Record<string, any>} person @param {Record<string, unknown>} body */
+export async function authorizePersonUpdate(event, person, body) {
+  const principal = adminPrincipal(event);
+  if (principal.role !== "compliance-supervisor") {
+    if (
+      body.email !== person.email ||
+      (body.primaryProviderId !== undefined &&
+        body.primaryProviderId !== person.primaryProviderId) ||
+      (body.primaryProgramId !== undefined &&
+        body.primaryProgramId !== person.primaryProgramId) ||
+      person.sources.some((/** @type {{pk:string,sk:string}} */ source) =>
+        source.sk.startsWith("PROVIDER_MANAGER#"),
+      )
+    )
+      return jsonResponse(403, { error: "supervisor_required" });
+    const sites = [
+      ...new Set(
+        person.sources
+          .filter((/** @type {{pk:string,sk:string}} */ source) =>
+            source.pk.startsWith("SITE#"),
+          )
+          .map((/** @type {{pk:string,sk:string}} */ source) =>
+            source.pk.slice(5),
+          ),
+      ),
+    ];
+    const denied = await authorizeSiteChanges(event, sites);
+    if (denied) return denied;
+    const programSources = person.sources.filter(
+      (/** @type {{pk:string,sk:string}} */ source) =>
+        source.pk.startsWith("PROGRAM#") && source.sk.startsWith("USER#"),
+    );
+    if (programSources.length) {
+      const tableName = getDynamoTableName();
+      const authorizedSiteMetas = await Promise.all(
+        sites.map((siteId) =>
+          ddb.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { pk: `SITE#${siteId}`, sk: "#META" },
+              ConsistentRead: true,
+            }),
+          ),
+        ),
+      );
+      const authorizedLeadPrograms = new Set(
+        authorizedSiteMetas
+          .map((res) => String(res.Item?.leadProgramId || ""))
+          .filter(Boolean),
+      );
+      // A program staff record may only be edited from a Site that program
+      // leads, and only by a manager of every Site that shows this person:
+      // other Sites read the shared person record, not their own copy. The
+      // assignment pointers list those Sites (`sources` doesn't track later
+      // assignments); if they disagree with the record's own count, the
+      // index can't be trusted for this person and a supervisor edits.
+      const assignedSites = new Set();
+      for (const source of programSources) {
+        const programId = source.pk.slice(8);
+        if (!authorizedLeadPrograms.has(programId)) {
+          return jsonResponse(403, { error: "site_assignment_required" });
+        }
+        const userId = source.sk.slice(5);
+        const [userResult, pointedSites] = await Promise.all([
+          ddb.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { pk: source.pk, sk: source.sk },
+              ConsistentRead: true,
+            }),
+          ),
+          assignedSiteIds(tableName, programId, userId),
+        ]);
+        if (
+          pointedSites.length !==
+          Number(userResult.Item?.siteAssignmentCount ?? 0)
+        ) {
+          return jsonResponse(403, { error: "supervisor_required" });
+        }
+        for (const siteId of pointedSites) assignedSites.add(siteId);
+      }
+      const others = [...assignedSites].filter((id) => !sites.includes(id));
+      if (others.length) {
+        const otherDenied = await authorizeSiteChanges(event, others);
+        if (otherDenied) return otherDenied;
+      }
+    }
+  }
+  return null;
+}

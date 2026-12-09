@@ -8,6 +8,24 @@ import { siteManagerRoster } from "../../site-managers.js";
 import { siteSaveErrorMessage } from "./save-error-messages.js";
 import { restartManagerLoad } from "./manager-directory-read.js";
 
+/** @param {HTMLFormElement} form */
+export function newSiteRecordValues(form) {
+  const data = new FormData(form);
+  const addressParts = addressPartsFromForm(data);
+  return {
+    name: formValue(data, "site-name"),
+    address: formatAddressParts(addressParts),
+    addressParts,
+    leadProgramId: formValue(data, "lead-program-id"),
+    publicContact: {
+      email: formValue(data, "public-contact-email"),
+      phone: formValue(data, "public-contact-phone"),
+      phoneExtension: formValue(data, "public-contact-extension"),
+    },
+    siteType: controlValue(form, "site-type"),
+  };
+}
+
 export const newSiteActions = {
   async createSiteFromFlow(form) {
     const feedback = actionFeedback("admin.toast.siteCreated");
@@ -15,28 +33,18 @@ export const newSiteActions = {
     try {
       const data = new FormData(form);
       const providerId = formValue(data, "provider-id");
-      const programId = formValue(data, "lead-program-id");
-      const addressParts = addressPartsFromForm(data);
-      const address = formatAddressParts(addressParts);
+      const values = newSiteRecordValues(form);
+      const { addressParts, leadProgramId: programId } = values;
       const expectedManagerId = formValue(data, "site-manager-user-id");
       // Navigation can replace newSiteUsers while the save is pending.
       const staff = this.state.newSiteUsers.find(
         (user) => user.userId === expectedManagerId,
       );
       const result = await adminApi.createSite(providerId, {
-        name: formValue(data, "site-name"),
-        address,
-        addressParts,
-        leadProgramId: programId,
-        publicContact: {
-          email: formValue(data, "public-contact-email"),
-          phone: formValue(data, "public-contact-phone"),
-          phoneExtension: formValue(data, "public-contact-extension"),
-        },
+        ...values,
         ...(expectedManagerId
           ? { primaryContactUserId: expectedManagerId }
           : {}),
-        siteType: controlValue(form, "site-type"),
       });
       feedback.changed();
       const siteId = result.site.siteId;

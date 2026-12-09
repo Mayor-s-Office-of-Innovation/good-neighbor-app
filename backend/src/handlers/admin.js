@@ -1,3 +1,4 @@
+import { isUsPhoneValid } from "../lib/us-phone.js";
 import { provisioningOrSupervisor } from "../lib/admin-auth.js";
 import {
   provisioningActiveParent,
@@ -381,7 +382,7 @@ export const createSite = (event) =>
     const publicContact =
       body.publicContact === undefined
         ? null
-        : normalizePublicContact(body.publicContact);
+        : normalizePublicContact(body.publicContact, true);
     if (body.publicContact !== undefined && !publicContact) {
       return jsonResponse(400, { error: "invalid_public_contact" });
     }
@@ -1888,19 +1889,21 @@ function normalizeContactPerson(value) {
   };
 }
 
-/** @param {unknown} value */
-function normalizePublicContact(value) {
+/** @param {unknown} value @param {boolean} [validateUsPhone] */
+function normalizePublicContact(value, validateUsPhone = false) {
   if (!value || typeof value !== "object") return null;
   const input = /** @type {Record<string, unknown>} */ (value);
   const email = cleanText(input.email).toLowerCase();
-  const phoneDigits = cleanText(input.phone).replace(/\D/g, "");
+  const phone = cleanText(input.phone);
+  const phoneDigits = phone.replace(/\D/g, "");
   const nationalPhone =
     phoneDigits.length === 11 && phoneDigits.startsWith("1")
       ? phoneDigits.slice(1)
       : phoneDigits;
   if (
     (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) ||
-    (cleanText(input.phone) && nationalPhone.length !== 10)
+    (phone && nationalPhone.length !== 10) ||
+    (validateUsPhone && !isUsPhoneValid(phone))
   )
     return null;
   return {

@@ -180,15 +180,14 @@ bucket's unconditional 30-day retention backstop.
 
 The City admin suggests Site addresses through an authenticated
 `POST /admin/v1/address-suggestions` endpoint. The browser debounces input and
-the API proxies the query to Photon's public OpenStreetMap-backed service,
-bounded to San Francisco and limited to five house-address results. The browser
-does not contact Photon directly, and a manual-entry path remains available
-because the public endpoint has no uptime guarantee.
+the API queries DataSF’s public Enterprise Addressing System dataset,
+bounded to San Francisco and limited to five house-address results. Manual entry
+is available while a lookup is pending and if DataSF is unavailable.
 
 Selecting a suggestion only fills the editable Street address, City, State, and
 ZIP fields. Saving remains authoritative: the backend formats those fields and
 uses the U.S. Census geocoder to validate the complete address and derive the
-Site coordinates. Photon results are therefore suggestions, not trusted stored
+Site coordinates. DataSF results are therefore suggestions, not trusted stored
 coordinates.
 
 ## Guidance workflow (rule-driven tasks)

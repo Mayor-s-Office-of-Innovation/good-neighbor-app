@@ -25,6 +25,7 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { getDynamoTableName } from "../config.js";
+import { queryAllItems } from "../lib/query-all-items.js";
 import { ddb } from "../db.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { publicDeviceSessions } from "../lib/device-context-sessions.js";
@@ -171,10 +172,43 @@ const createStaffGrantAttempt = async (event) => {
     siteId,
     Number(site.siteCredentialGeneration ?? 0),
   );
+  /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
   const assignmentWrites = [];
   let membership;
   let primaryChange;
-  if (accessLevel === "manager") {
+  if (operation?.reuseMembership && accessLevel === "manager") {
+    const { Items = [] } = await queryAllItems({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: {
+        ":pk": `SITE#${siteId}`,
+        ":prefix": "MANAGER_MEMBERSHIP#",
+      },
+      ConsistentRead: true,
+    });
+    const matches = Items.filter(
+      (item) =>
+        item.status === "active" && normalizeEmail(item.email ?? "") === email,
+    );
+    if (matches.length > 1)
+      return jsonResponse(409, { error: "training_ambiguous_membership" });
+    membership = matches[0];
+    if (membership) {
+      assignmentWrites.push({
+        ConditionCheck: {
+          TableName: tableName,
+          Key: { pk: membership.pk, sk: membership.sk },
+          ConditionExpression: "#status = :active AND email = :email",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":active": "active",
+            ":email": membership.email,
+          },
+        },
+      });
+    }
+  }
+  if (accessLevel === "manager" && !membership) {
     const membershipId = randomUUID();
     const verifier = await emailHash(email);
     const person = personRecord({
@@ -269,6 +303,38 @@ const createStaffGrantAttempt = async (event) => {
   const codeHash = code ? await enrollmentCodeVerifier(code) : undefined;
   const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
   const managedInvitation = operation && membership;
+  const currentKey = managedInvitation
+    ? `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`
+    : null;
+  const current = currentKey
+    ? (await get(tableName, `SITE#${siteId}`, currentKey, true)).Item
+    : null;
+  const prior =
+    current &&
+    current.expiresAt > nowIso &&
+    current.grantPk === `SITE#${siteId}` &&
+    current.grantSk
+      ? (await get(tableName, current.grantPk, current.grantSk, true)).Item
+      : null;
+  // An email that was never submitted can be replaced safely. Replacing a
+  // displayed code requires explicit confirmation because someone may hold it.
+  const replace =
+    prior?.status === "pending" &&
+    ((operation?.reuseMembership && prior.deliveryStatus === "failed") ||
+      (operation?.reuseMembership &&
+        body.replaceScreenInvite === "yes" &&
+        prior.deliveryChannel === "screen"))
+      ? prior
+      : null;
+  if (current?.expiresAt > nowIso && !replace)
+    return jsonResponse(409, {
+      error: !operation?.reuseMembership
+        ? "invitation_creation_conflict"
+        : prior?.deliveryChannel === "screen" && prior.status === "pending"
+          ? "training_invite_screen_pending"
+          : "training_invite_pending",
+    });
+
   const grant = {
     pk: `SITE#${siteId}`,
     sk: `${managedInvitation ? "MANAGER_GRANT" : "STAFF_GRANT"}#${nowIso}#${grantId}`,
@@ -280,11 +346,13 @@ const createStaffGrantAttempt = async (event) => {
     ...(membership
       ? {
           membershipId: membership.membershipId,
-          membershipGeneration: 1,
+          membershipGeneration: Number(membership.generation ?? 1),
           issuedTo: email,
           ...(operation ? { recipientName: name } : {}),
         }
-      : {}),
+      : operation
+        ? { issuedTo: email }
+        : {}),
     ...(providerAuthority?.snapshot || {}),
     label,
     tokenHash,
@@ -403,19 +471,61 @@ const createStaffGrantAttempt = async (event) => {
             : []),
           ...(managedInvitation
             ? [
-                put(tableName, {
-                  pk: grant.pk,
-                  sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
-                  type: "currentManagerEnrollmentGrant",
-                  siteId,
-                  membershipId: managedInvitation.membershipId,
-                  grantId,
-                  grantPk: grant.pk,
-                  grantSk: grant.sk,
-                  tokenHash,
-                  expiresAt,
-                  updatedAt: nowIso,
-                }),
+                {
+                  Put: {
+                    TableName: tableName,
+                    Item: {
+                      pk: grant.pk,
+                      sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
+                      type: "currentManagerEnrollmentGrant",
+                      siteId,
+                      membershipId: managedInvitation.membershipId,
+                      grantId,
+                      grantPk: grant.pk,
+                      grantSk: grant.sk,
+                      tokenHash,
+                      expiresAt,
+                      updatedAt: nowIso,
+                    },
+                    ConditionExpression: replace
+                      ? "grantId = :replacedGrantId"
+                      : "attribute_not_exists(pk) OR expiresAt <= :now",
+                    ExpressionAttributeValues: replace
+                      ? { ":replacedGrantId": replace.grantId }
+                      : { ":now": nowIso },
+                  },
+                },
+              ]
+            : []),
+          ...(replace
+            ? [
+                {
+                  Update: {
+                    TableName: tableName,
+                    Key: { pk: replace.pk, sk: replace.sk },
+                    UpdateExpression:
+                      "SET #status = :cancelled, cancelledAt = :now, cancelledBy = :actor",
+                    ConditionExpression:
+                      "#status = :pending AND deliveryStatus = :delivery",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":cancelled": "cancelled",
+                      ":now": nowIso,
+                      ":actor": actor,
+                      ":pending": "pending",
+                      ":delivery": replace.deliveryStatus,
+                    },
+                  },
+                },
+                {
+                  Delete: {
+                    TableName: tableName,
+                    Key: {
+                      pk: `ENROLLMENT_TOKEN#${replace.tokenHash}`,
+                      sk: "#META",
+                    },
+                  },
+                },
               ]
             : []),
           ...provisioningCheckpoint(event, "ready", {

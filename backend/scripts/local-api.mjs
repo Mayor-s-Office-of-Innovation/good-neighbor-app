@@ -1,3 +1,4 @@
+import { trainingSession, trainingSessions } from "../src/handlers/training.js";
 import {
   getPolicyDraft,
   savePolicyDraft,
@@ -467,6 +468,9 @@ const routes = [
   // User feedback intake (log-based store; handler always 204s)
   route("POST", "/v1/feedback", feedbackHandler),
   route("GET", "/admin/v1/providers", listProviders),
+  route("GET", "/admin/v1/training", trainingSessions),
+  route("POST", "/admin/v1/training", trainingSessions),
+  route("GET", "/admin/v1/training/{sessionId}", trainingSession),
   route("GET", "/admin/v1/session", getAdminSession),
   route("GET", "/admin/v1/system-controls", getSystemControls),
   route("PUT", "/admin/v1/system-controls", putSystemControls),

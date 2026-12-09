@@ -205,11 +205,11 @@ function siteDeliberate311View(state) {
   </section>`;
 }
 
-function createSiteProgramDialog() {
+export function createSiteProgramDialog(name = "") {
   return `<dialog id="create-site-program-dialog" class="places-modal" aria-labelledby="create-site-program-title">
     <form class="places-modal__card site-details-form">
       <h2 id="create-site-program-title">${escapeHtml(t("admin.programs.createNew"))}</h2>
-      ${formInput("program-name", t("admin.programs.name"), "", { required: true, autocomplete: "organization" })}
+      ${formInput("program-name", t("admin.programs.name"), name, { required: true, autocomplete: "organization" })}
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit">${escapeHtml(t("admin.programs.createNew"))}</button>
         <button class="btn-outline" type="button" data-close-dialog>${escapeHtml(t("common.cancel"))}</button>
