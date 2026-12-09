@@ -2,6 +2,7 @@ import { containMenus } from "../lib/menu-viewport.js";
 import { installHomeInteractionGuard } from "../services/home-interaction.js";
 import { installHomeRefresh } from "../services/home-refresh.js";
 import { reconcileHomeResults } from "./home-card-reconcile.js";
+import { fitHeadingIcons } from "./category-icon.js";
 import { showInlineError } from "./error-notice.js";
 import {
   loadPendingQuestionItems,
@@ -2828,6 +2829,7 @@ class TodayView extends HTMLElement {
   }
 
   _wireCards() {
+    fitHeadingIcons(this);
     this._wiredCards ??= new WeakSet();
     this.querySelectorAll(".duplicate-earlier-link").forEach((link) => {
       if (this._wiredCards.has(link)) return;

@@ -327,6 +327,23 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
+/* A wrapped title gets the larger icon spanning both lines, title block
+   beside it; fitHeadingIcons applies the class after render. */
+.analysis-card h3.analysis-card__title--tall {
+  position: relative;
+  padding-left: 2.8em;
+}
+
+.analysis-card h3.analysis-card__title--tall .analysis-card__category {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 2.24em;
+  height: 2.24em;
+  margin: 0;
+}
+
 /* The category icon on the heading's first line. Everything in em: the
    heading sizes off --wa-font-size-xl, and the icon tracks it. The drop and
    trim put the icon's optical centre in the middle of the cap band. */
