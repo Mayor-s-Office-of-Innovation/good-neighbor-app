@@ -56,11 +56,11 @@ export function shellNav(state, routeName, overviewSearch) {
     <nav class="admin-nav__links" id="admin-nav-links" aria-label="${escapeHtml(t("admin.modes.label"))}">
       <div class="admin-nav__group" role="group" aria-labelledby="admin-nav-manage">
         <span class="admin-nav__label" id="admin-nav-manage">${escapeHtml(t("admin.modes.manage"))}</span>
-        ${item("training", t("training.title"), "file-lines")}
         ${item("sites", t("admin.directory.sites"), "house")}
         ${item("managers", t("admin.directory.managers"), "user")}
         ${manageProviderManagers ? item("provider-managers", t("admin.providerManagers.title"), "users") : ""}
         ${item("providers", t("admin.directory.providersPrograms"), "building")}
+        ${item("training", t("training.title"), "file-lines")}
       </div>
       ${
         overviewSearch !== null

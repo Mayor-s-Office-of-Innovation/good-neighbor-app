@@ -1,3 +1,4 @@
+import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import { parseCSV } from "./csv.js";
 // Minimal data-only XLSX support. No macros, formula evaluation, or remote requests.
 const encoder = new TextEncoder();
@@ -7,10 +8,14 @@ const MAX_ROWS = 10000;
 function xml(text) {
   if (/<!DOCTYPE|<!ENTITY/i.test(text))
     throw new Error("This workbook contains unsupported XML declarations.");
-  const doc = new DOMParser().parseFromString(text, "application/xml");
-  if (doc.getElementsByTagName("parsererror").length)
+  try {
+    return new DOMParser({ onError: onErrorStopParsing }).parseFromString(
+      text,
+      "application/xml",
+    );
+  } catch {
     throw new Error("The spreadsheet contains unreadable XML.");
-  return doc;
+  }
 }
 const elements = (root, name) => [...root.getElementsByTagNameNS("*", name)];
 function columnNumber(ref) {
@@ -171,7 +176,12 @@ export async function readWorkbook(file, sheetName = "Clean import") {
     (s) => s.getAttribute("name").toLowerCase() === sheetName.toLowerCase(),
   );
   if (!selected) throw new Error("training_missing_sheet");
-  const target = relationships.get(selected.getAttribute("r:id"));
+  const target = relationships.get(
+    selected.getAttributeNS(
+      "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "id",
+    ),
+  );
   if (!target) throw new Error("The worksheet could not be found.");
   const path = new URL(
     target,
