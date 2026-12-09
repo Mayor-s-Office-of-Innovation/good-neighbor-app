@@ -445,6 +445,7 @@ run "insights_waf" {
           for route in [
             { path = "/v1/assessments:evaluate", method = "POST" },
             { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/training", method = "POST" },
             { path = "/admin/v1/reports/insights", method = "POST" },
             { path = "/admin/v1/reporting/trends", method = "POST" },
             ] : [
@@ -529,6 +530,7 @@ run "policy_editor_waf_enabled" {
           for route in [
             { path = "/v1/assessments:evaluate", method = "POST" },
             { path = "/admin/v1/site-imports/preview", method = "POST" },
+            { path = "/admin/v1/training", method = "POST" },
             { path = "/admin/v1/reports/insights", method = "POST" },
             { path = "/admin/v1/reporting/trends", method = "POST" },
             { path = "/admin/v1/policy/draft", method = "PUT" },

@@ -166,11 +166,86 @@ export async function provisioning(event) {
   return problem(404, "not_found");
 }
 
-/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource @param {string} id */
-async function write(event, actor, resource, id) {
+/**
+ * The caller must authorize the saved attendee and target before using this.
+ * @param {Event} event
+ * @param {"site-managers" | "provider-managers" | "site-team-invitations"} resource
+ * @param {string} actor
+ * @param {string} id
+ * @param {Record<string, string>} payload
+ * @param {boolean} statusOnly
+ */
+export async function trainingProvisioning(
+  event,
+  resource,
+  actor,
+  id,
+  payload,
+  statusOnly,
+) {
+  if (!statusOnly)
+    return write(
+      { ...event, body: JSON.stringify(payload), isBase64Encoded: false },
+      actor,
+      resource,
+      id,
+      true,
+    );
+  const row = await get(operationKey(actor, id));
+  return row ? operationResult(id, row) : problem(404, "operation_not_found");
+}
+
+/**
+ * Fence a rejected attempt in the same transaction that clears its Training
+ * reservation. A retry may have started since the failure was returned.
+ * @param {string} actor @param {string} id
+ * @returns {Promise<NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>[number] | null>}
+ */
+export async function abandonUnissuedTrainingInvitation(actor, id) {
+  const Key = operationKey(actor, id);
+  const previous = await get(Key);
+  const TableName = getDynamoTableName();
+  if (!previous)
+    return {
+      Put: {
+        TableName,
+        Item: {
+          ...Key,
+          entityType: "PROVISIONING_OPERATION",
+          stage: "abandoned",
+          expiresAt: Math.floor(Date.now() / 1000) + 30 * 86400,
+        },
+        ConditionExpression: "attribute_not_exists(pk)",
+      },
+    };
+  if (previous.stage !== "membership" || previous.grantId) return null;
+  return {
+    Update: {
+      TableName,
+      Key,
+      UpdateExpression: "SET #stage = :abandoned",
+      ConditionExpression:
+        "#stage = :previous AND attribute_not_exists(grantId)",
+      ExpressionAttributeNames: { "#stage": "stage" },
+      ExpressionAttributeValues: {
+        ":abandoned": "abandoned",
+        ":previous": "membership",
+      },
+    },
+  };
+}
+
+/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource @param {string} id @param {boolean} [reuseMembership] */
+async function write(event, actor, resource, id, reuseMembership = false) {
   if (!keyPattern.test(id)) return problem(400, "invalid_idempotency_key");
   const schema = writes[resource];
-  const fields = [...schema.required, ...schema.optional];
+  const fields = [
+    ...schema.required,
+    ...schema.optional,
+    ...(reuseMembership && resource === "site-managers"
+      ? ["replaceScreenInvite"]
+      : []),
+  ];
   let input;
   try {
     input = readJsonBody(event);
@@ -216,6 +291,7 @@ async function write(event, actor, resource, id) {
     JSON.stringify([key, resource, body]),
   );
   let row = await get(key);
+  if (row?.stage === "abandoned") return problem(409, "invitation_unavailable");
   if (row && row.fingerprint !== fingerprint)
     return problem(409, "idempotency_key_conflict");
 
@@ -224,7 +300,7 @@ async function write(event, actor, resource, id) {
     domainBody[schema.idField] =
       `integration-${digest(JSON.stringify([actor, resource, externalReference])).slice(0, 40)}`;
   }
-  const operation = { ...key, actor, fingerprint, resource };
+  const operation = { ...key, actor, fingerprint, resource, reuseMembership };
   if (!row) {
     const invitationBody =
       resource === "site-managers" || resource === "site-team-invitations"
@@ -241,6 +317,8 @@ async function write(event, actor, resource, id) {
       internalEvent(event, operation, invitationBody),
     );
     row = await get(key);
+    if (row?.stage === "abandoned")
+      return problem(409, "invitation_unavailable");
     if (row && row.fingerprint !== fingerprint)
       return problem(409, "idempotency_key_conflict");
     if (!row) {
@@ -258,6 +336,8 @@ async function write(event, actor, resource, id) {
       ),
     );
     row = (await get(key)) ?? row;
+    if (row.stage === "abandoned")
+      return problem(409, "invitation_unavailable");
     if (row.stage === "membership") {
       return jsonResponse(response.statusCode ?? 409, {
         ...operationBody(id, row),

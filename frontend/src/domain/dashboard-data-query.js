@@ -1,3 +1,5 @@
+import { reportingRangeEnd } from "./reporting-range.js";
+
 // Model output can select only dashboard reporting fields and operations.
 /** @type {Record<"issues" | "checks" | "complaints" | "proactive-care", readonly string[]>} */
 export const breakdownFields = {
@@ -31,7 +33,7 @@ const day = /^2\d{3}-\d{2}-\d{2}$/;
  * site?: string, groupBy?: string, filters?: Record<string, string> }} DashboardDataQuery
  */
 
-/** @param {unknown} value @returns {DashboardDataQuery | null} */
+/** @param {unknown} value @returns {DashboardDataQuery | "period_too_long" | null} */
 export function validateDashboardDataQuery(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const query = /** @type {Record<string, unknown>} */ (value);
@@ -112,6 +114,13 @@ export function validateDashboardDataQuery(value) {
         return null;
     }
   }
+  // The chat's dates are inclusive. An end on the API's exclusive
+  // anniversary would become one day too long when sent to reporting.
+  if (
+    exceedsRangeLimit(period, from, to) ||
+    exceedsRangeLimit(compareTo, compareFrom, compareThrough)
+  )
+    return "period_too_long";
   return /** @type {DashboardDataQuery} */ (value);
 }
 
@@ -130,6 +139,16 @@ function validPeriod(period, from, to) {
     to === undefined &&
     typeof period === "string" &&
     (["current", "latest", "previous"].includes(period) || month.test(period))
+  );
+}
+
+/** @param {unknown} period @param {unknown} from @param {unknown} to */
+function exceedsRangeLimit(period, from, to) {
+  return (
+    period === "range" &&
+    typeof from === "string" &&
+    typeof to === "string" &&
+    to >= reportingRangeEnd(from)
   );
 }
 

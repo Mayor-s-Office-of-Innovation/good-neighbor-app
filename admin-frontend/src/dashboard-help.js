@@ -112,6 +112,8 @@ class DashboardHelp extends HTMLElement {
         } else {
           message = { text: t("admin.insights.off.title") };
         }
+      } else if (reply.outcome === "period_too_long") {
+        message = { text: t("admin.help.dataPeriodTooLong") };
       } else if (reply.outcome === "answered") {
         message = {
           text: reply.answer,

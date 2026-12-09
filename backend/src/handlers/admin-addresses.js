@@ -2,7 +2,7 @@ import { jsonResponse } from "../http.js";
 import {
   AddressSearchError,
   searchAddresses,
-} from "../integrations/photon-address-search.js";
+} from "../integrations/datasf-address-search.js";
 import { adminOnly } from "../lib/admin-auth.js";
 
 /** POST /admin/v1/address-suggestions */

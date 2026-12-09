@@ -138,7 +138,7 @@ export const dashboardSources = [
   [
     "28",
     "How do I verify staff training or record a Training Check-in?",
-    "The funding department may review training records as part of oversight. Use your department's designated training records and confirm with your department where completion is recorded. This dashboard help has no verified Training Check-in workflow or training attendance data.",
+    "Open Training under Manage and select the session. In Check-in, search for the attendee, review the matching record, and confirm the details before saving. Use Check in a walk-in when the person is not on the invitee list. If the session is closed, reopen it before checking anyone in. Use Attendance to verify who checked in and Groups to review assignments. The help chat cannot look up individual attendance.",
   ],
   [
     "29",
@@ -184,5 +184,10 @@ export const dashboardSources = [
     "37",
     "What is a site manager?",
     "A site manager is a role in the Good Neighbor app that has access to a specific site. The site manager can conduct perimeter checks and report data at that specific site. A given person can be a site manager across multiple sites, in which case they can switch between those sites. A site manager can add other team members via their app.",
+  ],
+  [
+    "38",
+    "How do I set up a training session or export attendance?",
+    "Open Training under Manage and choose New training. Enter the session name and date, set the group count and capacity, upload the invite roster, and choose Start training. Use the session’s Attendance, Groups, Invitations, and Notes tabs to review its records. When check-in is complete, close it and choose Export session records.",
   ],
 ].map(([number, title, text]) => ({ id: `DASH-${number}`, title, text }));

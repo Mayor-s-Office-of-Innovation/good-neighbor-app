@@ -76,7 +76,7 @@ function parseModelOutput(text, dashboard) {
  * @param {boolean} dashboard
  */
 function decodeAnswer(response, dashboard) {
-  /** @type {{ outcome: string, answer: string, sources: unknown[] } | { outcome: "live", query: string | import("../../../frontend/src/domain/dashboard-data-query.js").DashboardDataQuery } | null} */
+  /** @type {{ outcome: string, answer: string, sources: unknown[] } | { outcome: "live", query: string | import("../../../frontend/src/domain/dashboard-data-query.js").DashboardDataQuery } | { outcome: "period_too_long" } | null} */
   let answer = null;
   const content = response?.output?.message?.content;
   if (
@@ -99,12 +99,15 @@ function decodeAnswer(response, dashboard) {
             output.sourceIds.every(
               (/** @type {unknown} */ id) =>
                 typeof id === "string" && dashboardSourceById.has(id),
-            ))) &&
-        ((typeof output.query === "string" &&
-          Object.hasOwn(dashboardLiveQueries, output.query)) ||
-          validateDashboardDataQuery(output.query))
+            )))
       ) {
-        answer = { outcome: "live", query: output.query };
+        const query =
+          typeof output.query === "string" &&
+          Object.hasOwn(dashboardLiveQueries, output.query)
+            ? output.query
+            : validateDashboardDataQuery(output.query);
+        if (query === "period_too_long") answer = { outcome: query };
+        else if (query) answer = { outcome: "live", query };
       } else {
         answer = validateAnswer(
           output,

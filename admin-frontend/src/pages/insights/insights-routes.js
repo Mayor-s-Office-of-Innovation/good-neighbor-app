@@ -120,6 +120,11 @@ export function redirectTarget(name, search) {
 export function signInReturnPath(value) {
   const [pathname = "", query = ""] = String(value ?? "").split(/\?(.*)/s);
   const search = query ? `?${query}` : "";
+  if (
+    /^\/training(?:\/[0-9a-f-]+)?\/?$/i.test(pathname) &&
+    value.length <= MAX_RETURN_LENGTH
+  )
+    return pathname + search;
   // Kept as is, so with Insights off the bookmark still explains why.
   if (ANALYTICS_ROUTE[1].test(pathname)) return "/analytics";
   const name = INSIGHTS_ROUTES.find(([, pattern]) =>

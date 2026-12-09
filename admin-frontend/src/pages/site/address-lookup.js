@@ -17,6 +17,24 @@ export function bindAddressLookup(root) {
     let timer;
     let controller;
 
+    // This editor is used by both the Site wizard and the Training dialog.
+    // Track the actual control value, including values set by a suggestion.
+    const requiredFields = [...fields.querySelectorAll(".required-flow-field")];
+    const syncEmpty = (control) => {
+      control.toggleAttribute(
+        "data-empty",
+        control.hasAttribute("required") && !String(control.value ?? "").trim(),
+      );
+    };
+    const tracked = [
+      ...requiredFields,
+      ...(input.hasAttribute("required") ? [input] : []),
+    ];
+    for (const field of tracked) {
+      field.addEventListener("input", () => syncEmpty(field));
+      field.addEventListener("change", () => syncEmpty(field));
+    }
+
     const showFields = () => {
       fields.hidden = false;
       fields.setAttribute("data-expanded", "");
@@ -26,6 +44,7 @@ export function bindAddressLookup(root) {
         field.disabled = false;
       });
       input.removeAttribute("required");
+      syncEmpty(input);
       results.replaceChildren();
       input.setAttribute("aria-expanded", "false");
       const submit = lookup

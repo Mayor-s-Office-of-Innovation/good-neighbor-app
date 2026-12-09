@@ -361,6 +361,33 @@ describe("dashboard support", () => {
     );
   });
 
+  it.each([
+    ["2024-02-29", "2025-02-27", "live"],
+    ["2024-02-29", "2025-02-28", "period_too_long"],
+    ["2025-01-01", "2026-12-31", "period_too_long"],
+  ])(
+    "applies the reporting limit to inclusive dates %s through %s",
+    async (from, to, outcome) => {
+      const invoke = vi.fn();
+      const handle = createSupportHandler({ env: dashboardEnv, invoke });
+      for (const query of [
+        { dataset: "complaints", period: "range", from, to },
+        {
+          dataset: "complaints",
+          period: "2023-01",
+          compareTo: "range",
+          compareFrom: from,
+          compareThrough: to,
+        },
+      ]) {
+        invoke.mockResolvedValue(model({ outcome: "live", query }));
+        const result = await handle(dashboardEvent());
+        expect(JSON.parse(result.body).outcome).toBe(outcome);
+      }
+      expect(invoke).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("rejects a comparison with an impossible calendar date", async () => {
     const query = {
       dataset: "issues",

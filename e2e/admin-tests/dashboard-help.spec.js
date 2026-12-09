@@ -272,3 +272,22 @@ test("a comparison labels each period and distinguishes unavailable groups from 
     }),
   ).toHaveAttribute("href", /period=2026-11/);
 });
+
+test("long date ranges ask the user to shorten each period", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.route("**/admin/v1/support", (route) =>
+    route.fulfill({ json: { outcome: "period_too_long" } }),
+  );
+  await page.goto("/sites");
+  const help = page.locator("dashboard-help");
+  await help.locator(".dashboard-help__launcher").click();
+  await help
+    .getByRole("textbox")
+    .fill("How many complaints were reported in 2024 and 2025 combined?");
+  await help.locator('button[type="submit"]').click();
+  await expect(help.getByRole("log")).toContainText(
+    t("admin.help.dataPeriodTooLong"),
+  );
+});

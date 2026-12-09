@@ -48,6 +48,8 @@ export async function liveDashboardAnswer(query, supervisor, signal) {
           }
         : query,
   );
+  if (plan === "period_too_long")
+    return { text: t("admin.help.dataPeriodTooLong") };
   if (!plan) return { text: t("admin.help.unknown") };
 
   const period = reportingPeriod(plan.period, plan.from, plan.to);
