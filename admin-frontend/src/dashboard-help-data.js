@@ -207,6 +207,7 @@ export async function liveDashboardAnswer(query, supervisor, signal) {
 /** @param {string} period @param {string} [from] @param {string} [to]
  * @returns {Record<string, string>} */
 function reportingPeriod(period, from, to) {
+  if (period === "default") return { period: "month" };
   if (period === "range") return { period: "custom", from, to: addDays(to, 1) };
   const current = pacificDateKey(new Date()).slice(0, 7);
   const month =

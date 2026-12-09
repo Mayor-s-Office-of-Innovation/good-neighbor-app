@@ -279,6 +279,7 @@
   "admin.help.question": "Tu pregunta",
   "admin.help.rateLimited": "Demasiadas preguntas. Vuelve a intentarlo en unos minutos.",
   "admin.help.send": "Enviar",
+  "admin.help.shortcutsOnly": "Elige una pregunta sobre datos. Las preguntas escritas no están disponibles por el momento.",
   "admin.help.sourceCode": "Conocimiento del código de la aplicación",
   "admin.help.sourceFaq": "Preguntas frecuentes: {question}",
   "admin.help.supervisorOnly": "Este recuento está disponible para supervisores de cumplimiento en Estado del sistema.",

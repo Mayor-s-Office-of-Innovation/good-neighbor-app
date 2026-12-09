@@ -2,10 +2,22 @@ import AxeBuilder from "@axe-core/playwright";
 import { test, expect, mockAdmin } from "./admin-mock.js";
 import { t, tPattern } from "../helpers/i18n.js";
 
+/** @param {import("@playwright/test").Page} page
+ * @param {Parameters<typeof mockAdmin>[1]} [options] */
+async function mockChat(page, options) {
+  const api = await mockAdmin(page, options);
+  api.on("GET", /^session$/, (request) => {
+    const reply = api.reply(request);
+    reply.json.capabilities.askDashboardHelp = true;
+    return reply;
+  });
+  return api;
+}
+
 test("opens by keyboard, displays cited help, reads a fresh count, and restores focus", async ({
   page,
 }) => {
-  await mockAdmin(page, { insights: true });
+  await mockChat(page, { insights: true });
   /** @type {unknown[]} */
   const requests = [];
   await page.route("**/admin/v1/support", async (route) => {
@@ -26,6 +38,7 @@ test("opens by keyboard, displays cited help, reads a fresh count, and restores 
   });
   await page.route("**/admin/v1/reporting/issues?**", async (route) => {
     const params = new URL(route.request().url()).searchParams;
+    if (!params.has("limit")) return route.fallback();
     expect(params.get("responseState")).toBe("overdue");
     expect(params.get("period")).toBe("month");
     expect(params.get("limit")).toBe("1");
@@ -121,12 +134,19 @@ test("opens by keyboard, displays cited help, reads a fresh count, and restores 
   await launcher.press("Enter");
   await dialog.getByRole("button", { name: t("common.close") }).click();
   await expect(dialog).toBeHidden();
+  await expect(launcher).toBeFocused();
+  await launcher.press("Enter");
+  const records = dialog.getByRole("link", { name: t("admin.insights.raw") });
+  await records.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/insights\/raw\/issues/);
+  await expect(page.locator("#main-content h1")).toBeFocused();
 });
 
 test("keeps a supervisor-only data read out of a manager's session", async ({
   page,
 }) => {
-  await mockAdmin(page, { role: "compliance-manager" });
+  await mockChat(page, { role: "compliance-manager" });
   let statusCalls = 0;
   await page.route("**/admin/v1/system-status", (route) => {
     statusCalls++;
@@ -152,7 +172,7 @@ test("keeps a supervisor-only data read out of a manager's session", async ({
 test("a typed data question renders the exact reporting breakdown", async ({
   page,
 }) => {
-  await mockAdmin(page, { insights: true });
+  await mockChat(page, { insights: true });
   await page.route("**/admin/v1/support", (route) =>
     route.fulfill({
       json: {
@@ -203,7 +223,7 @@ test("a typed data question renders the exact reporting breakdown", async ({
 test("a comparison labels each period and distinguishes unavailable groups from zero", async ({
   page,
 }) => {
-  await mockAdmin(page, { insights: true });
+  await mockChat(page, { insights: true });
   await page.route("**/admin/v1/support", (route) =>
     route.fulfill({
       json: {
@@ -276,7 +296,7 @@ test("a comparison labels each period and distinguishes unavailable groups from 
 test("long date ranges ask the user to shorten each period", async ({
   page,
 }) => {
-  await mockAdmin(page, { insights: true });
+  await mockChat(page, { insights: true });
   await page.route("**/admin/v1/support", (route) =>
     route.fulfill({ json: { outcome: "period_too_long" } }),
   );
@@ -290,4 +310,52 @@ test("long date ranges ask the user to shorten each period", async ({
   await expect(help.getByRole("log")).toContainText(
     t("admin.help.dataPeriodTooLong"),
   );
+});
+
+test("rollout off hides the composer while keeping data shortcuts", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page, { insights: true });
+  await page.goto("/sites");
+  const help = page.locator("dashboard-help");
+  await help.locator(".dashboard-help__launcher").click();
+  await expect(help.getByRole("textbox")).toHaveCount(0);
+  await expect(help).toContainText(t("admin.help.shortcutsOnly"));
+  await expect(help.locator('[data-query="overdue"]')).toBeVisible();
+  await expect(help.locator('[data-query="active"]')).toBeVisible();
+  expect(api.requests.some(({ path }) => path === "support")).toBe(false);
+});
+
+test("omitting a date leaves the month selection to the reporting API", async ({
+  page,
+}) => {
+  await mockChat(page, { insights: true });
+  await page.route("**/admin/v1/support", (route) =>
+    route.fulfill({
+      json: {
+        outcome: "live",
+        query: { dataset: "issues", period: "default" },
+      },
+    }),
+  );
+  await page.route("**/admin/v1/reporting/issues?**", (route) => {
+    const { searchParams } = new URL(route.request().url());
+    expect(searchParams.get("period")).toBe("month");
+    expect(searchParams.has("month")).toBe(false);
+    return route.fulfill({
+      json: {
+        total: 9,
+        meta: {
+          asOf: "2026-11-04T19:00:00Z",
+          interval: { kind: "month", startDay: "2026-10-01" },
+        },
+      },
+    });
+  });
+  await page.goto("/sites");
+  const help = page.locator("dashboard-help");
+  await help.locator(".dashboard-help__launcher").click();
+  await help.getByRole("textbox").fill("How many issues were reported?");
+  await help.locator('button[type="submit"]').click();
+  await expect(help.getByRole("log")).toContainText("October 2026");
 });

@@ -229,7 +229,11 @@ status shortcut continues to require a Compliance supervisor. Responses show the
 actual reporting period, snapshot time and coverage notes when applicable.
 
 `enable_dashboard_support_chat` enables FAQ inference independently. It is
-enabled in dev. Evaluate representative FAQ questions, ambiguous or unsupported
+enabled in dev. The admin session reports the same flag to the dashboard;
+when it is off, the chat offers available data shortcuts without a text composer.
+Undated data questions use the dashboard reporting default; explicitly asking
+for the latest available data selects the newest represented month.
+Evaluate representative FAQ questions, ambiguous or unsupported
 data scopes, both roles, all supported locales, and direct-origin rejection
 before enabling production through CI. The data shortcuts use the existing
 dashboard APIs independently of inference. For the local harness, use

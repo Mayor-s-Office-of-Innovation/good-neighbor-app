@@ -627,13 +627,17 @@ export class AdminApp extends HTMLElement {
     if (!frame) return;
     const nav = frame.querySelector(":scope > .admin-nav");
     const help = frame.querySelector("dashboard-help");
-    if (this.state.hasToken && this.session.role) {
+    const { manageAdminUsers, askDashboardHelp } = this.session.capabilities;
+    const canAnalyze = insightsOn(this.session);
+    if (
+      this.state.hasToken &&
+      this.session.role &&
+      (askDashboardHelp || manageAdminUsers || canAnalyze)
+    ) {
       const widget = help ?? document.createElement("dashboard-help");
-      widget.toggleAttribute(
-        "supervisor",
-        Boolean(this.session.capabilities.manageAdminUsers),
-      );
-      widget.toggleAttribute("insights", insightsOn(this.session));
+      widget.toggleAttribute("supervisor", Boolean(manageAdminUsers));
+      widget.toggleAttribute("insights", canAnalyze);
+      widget.toggleAttribute("inference", Boolean(askDashboardHelp));
       if (!help) frame.append(widget);
     } else {
       help?.remove();
@@ -645,7 +649,7 @@ export class AdminApp extends HTMLElement {
     const template = document.createElement("template");
     const { name } = currentRoute();
     let overviewSearch = null;
-    if (insightsOn(this.session)) {
+    if (canAnalyze) {
       const remembered = new URL(this.modes.href("insights"), location.origin);
       const inInsights = routeMode(name) === "insights";
       overviewSearch =

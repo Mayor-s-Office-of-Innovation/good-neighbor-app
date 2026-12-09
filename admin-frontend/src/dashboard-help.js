@@ -16,6 +16,7 @@ class DashboardHelp extends HTMLElement {
   pending;
 
   connectedCallback() {
+    const inference = this.hasAttribute("inference");
     this.innerHTML = `
       <button type="button" class="btn-primary dashboard-help__launcher" aria-haspopup="dialog" aria-label="${label("open")}">
         <wa-icon name="circle-question" aria-hidden="true"></wa-icon>
@@ -26,7 +27,7 @@ class DashboardHelp extends HTMLElement {
           <button type="button" class="btn-secondary dashboard-help__close" data-close aria-label="${escapeHtml(t("common.close"))}"><wa-icon name="xmark" aria-hidden="true"></wa-icon></button>
         </header>
         <div class="dashboard-help__scroll">
-          <p>${label("intro")}</p>
+          <p>${label(inference ? "intro" : "shortcutsOnly")}</p>
           <div class="dashboard-help__examples">
             ${Object.entries(liveQuestions)
               .map(([key, phrase]) =>
@@ -41,28 +42,30 @@ class DashboardHelp extends HTMLElement {
           <div role="log" aria-label="${label("messages")}"></div>
           <p role="status" class="dashboard-help__status"></p>
         </div>
-        <form>
+        ${
+          inference
+            ? `<form>
           <wa-textarea label="${label("question")}" name="question"
             rows="2" resize="none" maxlength="1000" required></wa-textarea>
           <button type="submit" class="btn-primary">${label("send")}</button>
-        </form>
+        </form>`
+            : ""
+        }
       </dialog>
     `;
     const dialog = this.querySelector("dialog");
     const launcher = this.querySelector(".dashboard-help__launcher");
     const input = this.querySelector("wa-textarea");
     launcher.addEventListener("click", () => {
+      launcher.focus({ preventScroll: true });
       dialog.showModal();
-      input.focus();
+      input?.focus();
       if (dialog.querySelector("[role=log]").childElementCount)
         this.scrollToLatest();
     });
     dialog
       .querySelector("[data-close]")
       .addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => {
-      if (!dialog.open && this.isConnected) launcher.focus();
-    });
     for (const button of dialog.querySelectorAll("[data-query]")) {
       button.addEventListener(
         "click",
@@ -70,7 +73,7 @@ class DashboardHelp extends HTMLElement {
           void this.ask(button.textContent, button.getAttribute("data-query")),
       );
     }
-    dialog.querySelector("form").addEventListener("submit", (event) => {
+    dialog.querySelector("form")?.addEventListener("submit", (event) => {
       event.preventDefault();
       const question = input.value.trim();
       if (!question || this.pending) return;
@@ -182,9 +185,20 @@ class DashboardHelp extends HTMLElement {
       link.href = item.href;
       link.textContent = item.label;
       link.dataset.route = "";
-      link.addEventListener("click", () =>
-        this.querySelector("dialog").close(),
-      );
+      link.addEventListener("click", (event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        )
+          return;
+        // Native close restores focus synchronously. The router can then focus
+        // its destination without a later close event moving focus back.
+        this.querySelector("dialog").close();
+      });
       bubble.append(link);
     }
     if (log.childElementCount >= 20) log.firstElementChild?.remove();

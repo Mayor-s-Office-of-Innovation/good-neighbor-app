@@ -279,6 +279,7 @@
   "admin.help.question": "Câu hỏi của bạn",
   "admin.help.rateLimited": "Quá nhiều câu hỏi. Hãy thử lại sau vài phút.",
   "admin.help.send": "Gửi",
+  "admin.help.shortcutsOnly": "Chọn một câu hỏi về dữ liệu bên dưới. Tính năng nhập câu hỏi hiện chưa khả dụng.",
   "admin.help.sourceCode": "Kiến thức về mã nguồn",
   "admin.help.sourceFaq": "Câu hỏi thường gặp: {question}",
   "admin.help.supervisorOnly": "Giám sát viên tuân thủ có thể xem số liệu này trong Trạng thái hệ thống.",

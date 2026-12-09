@@ -279,6 +279,7 @@
   "admin.help.question": "您的問題",
   "admin.help.rateLimited": "問題太多，請等幾分鐘再試。",
   "admin.help.send": "傳送",
+  "admin.help.shortcutsOnly": "請選擇下方的資料問題。目前無法輸入自訂問題。",
   "admin.help.sourceCode": "程式碼庫知識",
   "admin.help.sourceFaq": "常見問題：{question}",
   "admin.help.supervisorOnly": "合規督導可在「系統狀態」查看這項統計。",

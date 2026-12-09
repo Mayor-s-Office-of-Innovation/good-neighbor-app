@@ -279,6 +279,7 @@
   "admin.help.question": "Tanong mo",
   "admin.help.rateLimited": "Masyadong maraming tanong. Subukan muli pagkalipas ng ilang minuto.",
   "admin.help.send": "Ipadala",
+  "admin.help.shortcutsOnly": "Pumili ng tanong tungkol sa datos sa ibaba. Hindi muna maaaring mag-type ng tanong.",
   "admin.help.sourceCode": "Kaalaman sa codebase",
   "admin.help.sourceFaq": "FAQ: {question}",
   "admin.help.supervisorOnly": "Makikita ng mga supervisor ng pagsunod ang bilang na ito sa Katayuan ng system.",

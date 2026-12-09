@@ -138,7 +138,8 @@ function validPeriod(period, from, to) {
     from === undefined &&
     to === undefined &&
     typeof period === "string" &&
-    (["current", "latest", "previous"].includes(period) || month.test(period))
+    (["default", "current", "latest", "previous"].includes(period) ||
+      month.test(period))
   );
 }
 

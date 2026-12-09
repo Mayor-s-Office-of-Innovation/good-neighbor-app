@@ -279,6 +279,7 @@
   "admin.help.question": "Your question",
   "admin.help.rateLimited": "Too many questions. Try again in a few minutes.",
   "admin.help.send": "Send",
+  "admin.help.shortcutsOnly": "Choose a data question below. Typed questions are currently unavailable.",
   "admin.help.sourceCode": "Knowledge of the codebase",
   "admin.help.sourceFaq": "FAQ: {question}",
   "admin.help.supervisorOnly": "This count is available to Compliance supervisors in System status.",
