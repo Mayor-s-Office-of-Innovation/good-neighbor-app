@@ -169,14 +169,3 @@ variable "terraform_state_kms_key_alias" {
     error_message = "terraform_state_kms_key_alias must be empty or a KMS alias name beginning with alias/."
   }
 }
-
-variable "provisioning_vercel_oidc" {
-  description = "Vercel OIDC identity for the Good Neighbor provisioning integration. Null disables access."
-  type = object({
-    team        = string
-    project     = string
-    environment = string
-    issuer_mode = optional(string, "team")
-  })
-  default = null
-}

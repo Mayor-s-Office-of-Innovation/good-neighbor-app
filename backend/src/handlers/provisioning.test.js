@@ -30,7 +30,7 @@ vi.mock("../domain/site-metadata.js", async (original) => ({
 }));
 
 const { handler } = await import("../lambda/api.js");
-const roleId = "test-provisioning-role";
+const { trainingProvisioning } = await import("./provisioning.js");
 const email = "staff@example.test";
 
 /** @type {Map<string, Record<string, any>>} */
@@ -48,7 +48,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ provider: "ses", messageId: "provider-mail" });
   vi.stubEnv("DYNAMO_TABLE", "provisioning-test");
-  vi.stubEnv("PROVISIONING_ROLE_ID", roleId);
   vi.stubEnv("SHORT_CODE_ORIGIN_TOKEN", "synthetic-edge-test");
   vi.stubEnv("DEVICE_TOKEN_SECRET", "synthetic-provisioning-test-device-key");
   vi.stubEnv(
@@ -64,158 +63,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("Good Neighbor integration routes", () => {
-  it("requires the dedicated IAM role and authenticated CloudFront origin", async () => {
-    const routeKey = "GET /integrations/v1/providers";
-    expect(
-      (await request(routeKey, { userId: "another-role:session" })).status,
-    ).toBe(403);
-    expect((await request(routeKey, { origin: "wrong" })).status).toBe(403);
-    expect((await request(routeKey, { userId: undefined })).status).toBe(403);
-    expect(send).not.toHaveBeenCalled();
-    const admin = await request("POST /admin/v1/providers", {
-      body: { name: "Forbidden Provider" },
-    });
-    expect(admin.status).toBe(403);
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it("creates and looks up a Provider, Program, and Site with stable IDs", async () => {
-    const providerRequest = {
-      id: "test-create-provider-01",
-      body: { name: "Sample Provider", externalReference: "provider-example" },
-    };
-    const [{ body: provider }, { body: replay }] = await Promise.all([
-      request("POST /integrations/v1/providers", providerRequest),
-      request("POST /integrations/v1/providers", providerRequest),
-    ]);
-    expect(provider).toMatchObject({
-      status: "complete",
-      providerId: expect.any(String),
-    });
-    expect(replay).toEqual(provider);
-    const { providerId } = provider;
-    const program = (
-      await request("POST /integrations/v1/programs", {
-        id: "test-create-program-01",
-        body: { name: "Sample Program", providerId },
-      })
-    ).body;
-    expect(program).toMatchObject({
-      status: "complete",
-      programId: expect.any(String),
-      providerId,
-    });
-    const site = (
-      await request("POST /integrations/v1/sites", {
-        id: "test-create-site-0001",
-        body: {
-          name: "Sample Site",
-          address: "1 Test Street",
-          providerId,
-          leadProgramId: program.programId,
-        },
-      })
-    ).body;
-    expect(site).toMatchObject({
-      status: "complete",
-      siteId: expect.any(String),
-      providerId,
-    });
-    expect(
-      (await request("GET /integrations/v1/providers")).body.items,
-    ).toEqual([{ providerId, name: "Sample Provider", status: "active" }]);
-    expect(
-      (
-        await request("GET /integrations/v1/programs", {
-          query: { providerId },
-        })
-      ).body.items,
-    ).toEqual([
-      {
-        providerId,
-        programId: program.programId,
-        name: "Sample Program",
-        status: "active",
-      },
-    ]);
-    expect(
-      (
-        await request("GET /integrations/v1/sites", {
-          query: { leadProgramId: program.programId },
-        })
-      ).body.items,
-    ).toEqual([
-      {
-        providerId,
-        siteId: site.siteId,
-        leadProgramId: program.programId,
-        address: "1 Test Street",
-        providerSiteId: `provider-site-${site.siteId}`,
-        name: "Sample Site",
-        status: "active",
-      },
-    ]);
-    const changed = await request("POST /integrations/v1/providers", {
-      ...providerRequest,
-      body: { name: "Different Provider" },
-    });
-    expect(changed).toMatchObject({
-      status: 409,
-      body: { error: "idempotency_key_conflict" },
-    });
-    expect(
-      (
-        await request("GET /integrations/v1/operations/{operationId}", {
-          params: { operationId: providerRequest.id },
-        })
-      ).body,
-    ).toEqual(provider);
-  });
-
-  it("keeps operation IDs stable after the authorized role is replaced", async () => {
-    const route = "POST /integrations/v1/providers";
-    const input = {
-      id: "test-role-rotation-key",
-      body: { name: "Sample Provider", externalReference: "sample-ref" },
-    };
-    const created = await request(route, input);
-    expect(created.status).toBe(200);
-    vi.stubEnv("PROVISIONING_ROLE_ID", "replacement-role");
-    expect((await request(route, input)).status).toBe(403);
-    expect(
-      await request(route, { ...input, userId: "replacement-role:session" }),
-    ).toEqual(created);
-    expect(
-      await request("GET /integrations/v1/operations/{operationId}", {
-        userId: "replacement-role:session",
-        params: { operationId: input.id },
-      }),
-    ).toEqual(created);
-    expect(
-      await request(route, {
-        ...input,
-        id: "test-role-new-operation",
-        userId: "replacement-role:session",
-      }),
-    ).toMatchObject({
-      status: 409,
-      body: { error: "provider_already_exists" },
-    });
-    expect(console.info).toHaveBeenCalledWith(
-      expect.stringContaining('"marker":"ProvisioningWrite"'),
-    );
-    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain(
-      input.id,
-    );
-  });
-
+describe("Good Neighbor invitations", () => {
   it.each(["cancel", "replace"])(
     "lets a supervisor %s a provisioned Site Manager grant",
     async (action) => {
       seedSite();
       const siteId = "site-1";
-      const { body } = await request("POST /integrations/v1/site-managers", {
+      const { body } = await invite("site-managers", {
         id: "test-managed-site-grant",
         body: { siteId, firstName: "Sample", lastName: "Person", email },
       });
@@ -268,128 +122,6 @@ describe("Good Neighbor integration routes", () => {
     },
   );
 
-  it("accepts long slugs returned by organization creation", async () => {
-    const { body: provider } = await request(
-      "POST /integrations/v1/providers",
-      {
-        id: "test-long-provider-id",
-        body: { name: "a".repeat(200) },
-      },
-    );
-    const { body: site } = await request("POST /integrations/v1/sites", {
-      id: "test-long-site-id-001",
-      body: {
-        name: "b".repeat(200),
-        providerId: provider.providerId,
-        address: "1 Test Street",
-      },
-    });
-    expect(site.siteId).toHaveLength(401);
-    const invite = await request(
-      "POST /integrations/v1/site-team-invitations",
-      {
-        id: "test-long-site-invite",
-        body: { siteId: site.siteId, email },
-      },
-    );
-    expect(invite).toMatchObject({
-      status: 200,
-      body: { siteId: site.siteId, invitationStatus: "accepted" },
-    });
-  });
-
-  it("can provision a Provider Manager after another manager changes that email", async () => {
-    seedSite();
-    const route = "POST /integrations/v1/provider-managers";
-    const body = {
-      providerId: "provider-1",
-      firstName: "Sample",
-      lastName: "Person",
-      email,
-      phone: "415-555-0100",
-    };
-    const initial = await request(route, {
-      id: "test-first-provider-manager",
-      body,
-    });
-    expect(initial.status).toBe(200);
-    expect(
-      send.mock.calls.some(
-        ([command]) =>
-          command instanceof GetCommand &&
-          command.input.Key?.sk ===
-            `PROVIDER_MANAGER#${initial.body.membershipId}` &&
-          command.input.ConsistentRead === true,
-      ),
-    ).toBe(true);
-
-    const conflicting = await request(route, {
-      id: "test-duplicate-provider-manager",
-      body,
-    });
-    expect(conflicting).toMatchObject({
-      status: 409,
-      body: { error: "provider_manager_email_already_assigned" },
-    });
-    const membership = rows.get(
-      key({
-        pk: "PROVIDER#provider-1",
-        sk: `PROVIDER_MANAGER#${initial.body.membershipId}`,
-      }),
-    );
-    if (!membership) throw new Error("Missing test membership");
-    membership.email = "updated@example.test";
-    const replacement = await request(route, {
-      id: "test-next-provider-manager",
-      body,
-    });
-    expect(replacement).toMatchObject({
-      status: 200,
-      body: { invitationStatus: "accepted" },
-    });
-    expect(replacement.body.membershipId).not.toBe(initial.body.membershipId);
-  });
-
-  it("keeps lookup cursors bound to their original scope and filters", async () => {
-    seedSite();
-    for (const [membershipId, address] of [
-      ["first", "different@example.test"],
-      ["second", email],
-    ]) {
-      const row = {
-        pk: "SITE#site-1",
-        sk: `MANAGER_MEMBERSHIP#${membershipId}`,
-        membershipId,
-        siteId: "site-1",
-        email: address,
-        status: "active",
-        phone: "415-555-0101",
-      };
-      rows.set(key(row), row);
-    }
-    const route = "GET /integrations/v1/site-managers";
-    const query = { siteId: "site-1", email, limit: "1" };
-    const firstPage = (await request(route, { query })).body;
-    expect(firstPage).toEqual({ items: [], nextCursor: expect.any(String) });
-    const cursor = firstPage.nextCursor;
-    expect(
-      (await request(route, { query: { ...query, cursor } })).body,
-    ).toEqual({
-      items: [
-        { membershipId: "second", siteId: "site-1", email, status: "active" },
-      ],
-    });
-    expect(
-      await request(route, {
-        query: { ...query, email: "different@example.test", cursor },
-      }),
-    ).toMatchObject({ status: 400, body: { error: "invalid_cursor" } });
-    expect(await request(route, { query: { email } })).toMatchObject({
-      status: 400,
-      body: { error: "scope_required" },
-    });
-  });
-
   it.each([
     ["site-team-invitations", "general", false],
     ["site-managers", "manager", true],
@@ -409,9 +141,8 @@ describe("Good Neighbor integration routes", () => {
           ...(named ? { firstName: "Sample", lastName: "Person" } : {}),
         },
       };
-      const route = `POST /integrations/v1/${resource}`;
-      await Promise.all([request(route, input), request(route, input)]);
-      const { body } = await request(route, input);
+      await Promise.all([invite(resource, input), invite(resource, input)]);
+      const { body } = await invite(resource, input);
       expect(body).toMatchObject({
         status: "complete",
         invitationStatus: "accepted",
@@ -440,27 +171,7 @@ describe("Good Neighbor integration routes", () => {
       });
       expect(JSON.stringify([...rows.values()])).not.toContain(token);
       expect(JSON.stringify(body)).not.toContain(email);
-      if (named) {
-        const query = {
-          [provider ? "providerId" : "siteId"]: provider
-            ? "provider-1"
-            : "site-1",
-          email: email.toUpperCase(),
-        };
-        const lookup = (
-          await request(`GET /integrations/v1/${resource}`, { query })
-        ).body;
-        expect(lookup.items).toHaveLength(1);
-        expect(lookup.items[0]).toEqual({
-          membershipId: body.membershipId,
-          name: "Sample Person",
-          firstName: "Sample",
-          lastName: "Person",
-          email,
-          status: "active",
-          ...(provider ? { providerId: "provider-1" } : { siteId: "site-1" }),
-        });
-      } else {
+      if (!named) {
         expect(
           [...rows.values()].some((row) => row.personId || row.membershipId),
         ).toBe(false);
@@ -497,17 +208,17 @@ describe("Good Neighbor integration routes", () => {
         emailNotSubmitted: true,
       }),
     );
-    const route = "POST /integrations/v1/site-team-invitations";
+    const route = "site-team-invitations";
     const input = {
       id: "test-delivery-retry-01",
       body: { siteId: "site-1", email },
     };
-    const failed = await request(route, input);
+    const failed = await invite(route, input);
     expect(failed).toMatchObject({
       status: 502,
       body: { invitationStatus: "delivery_failed" },
     });
-    const accepted = await request(route, input);
+    const accepted = await invite(route, input);
     expect(accepted).toMatchObject({
       status: 200,
       body: { grantId: failed.body.grantId, invitationStatus: "accepted" },
@@ -1543,16 +1254,16 @@ describe("Good Neighbor integration routes", () => {
     sendSiteInvitation.mockRejectedValueOnce(
       new Error("Synthetic mail timeout"),
     );
-    const route = "POST /integrations/v1/site-team-invitations";
+    const route = "site-team-invitations";
     const input = {
       id: "test-delivery-unknown",
       body: { siteId: "site-1", email },
     };
-    expect(await request(route, input)).toMatchObject({
+    expect(await invite(route, input)).toMatchObject({
       status: 409,
       body: { invitationStatus: "delivery_unknown" },
     });
-    expect(await request(route, input)).toMatchObject({
+    expect(await invite(route, input)).toMatchObject({
       status: 409,
       body: { invitationStatus: "delivery_unknown" },
     });
@@ -1566,7 +1277,7 @@ describe("Good Neighbor integration routes", () => {
         emailNotSubmitted: true,
       }),
     );
-    const route = "POST /integrations/v1/provider-managers";
+    const route = "provider-managers";
     const input = {
       id: "test-provider-deactivation",
       body: {
@@ -1577,46 +1288,21 @@ describe("Good Neighbor integration routes", () => {
         phone: "415-555-0100",
       },
     };
-    expect(await request(route, input)).toMatchObject({ status: 502 });
+    expect(await invite(route, input)).toMatchObject({ status: 502 });
     const provider = rows.get(key({ pk: "PROVIDER#provider-1", sk: "#META" }));
     if (!provider) throw new Error("Missing test provider");
     provider.status = "inactive";
-    expect(await request(route, input)).toMatchObject({
+    expect(await invite(route, input)).toMatchObject({
       status: 409,
       body: { error: "invitation_unavailable" },
     });
     expect(sendProviderInvitation).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a conflict when a Provider is deactivated during Program creation", async () => {
-    seedSite();
-    send.mockImplementation(async (command) => {
-      if (command instanceof TransactWriteCommand) {
-        const provider = rows.get(
-          key({ pk: "PROVIDER#provider-1", sk: "#META" }),
-        );
-        if (!provider) throw new Error("Missing test provider");
-        provider.status = "inactive";
-      }
-      return table(command);
-    });
-    const result = await request("POST /integrations/v1/programs", {
-      id: "test-program-parent-race",
-      body: { providerId: "provider-1", name: "Sample Program" },
-    });
-    expect(result).toMatchObject({
-      status: 409,
-      body: { error: "provisioning_conflict" },
-    });
-    expect([...rows.values()].some(({ type }) => type === "program")).toBe(
-      false,
-    );
-  });
-
   it("rejects a Provider Manager request before writing if the Provider has no active Sites", async () => {
     seedSite();
     rows.delete(key({ pk: "PROVIDER#provider-1", sk: "SITE#site-1" }));
-    const result = await request("POST /integrations/v1/provider-managers", {
+    const result = await invite("provider-managers", {
       id: "test-provider-empty-01",
       body: {
         providerId: "provider-1",
@@ -1640,15 +1326,12 @@ describe("Good Neighbor integration routes", () => {
 
 /**
  * @param {string} routeKey
- * @param {{ id?: string, supervisor?: boolean, body?: object, origin?: string, userId?: string | undefined, params?: Record<string,string>, query?: Record<string,string> }} [options]
+ * @param {{ supervisor?: boolean, body?: object, params?: Record<string,string>, query?: Record<string,string> }} [options]
  */
 async function request(routeKey, options = {}) {
   const event = /** @type {any} */ ({
     routeKey,
-    headers: {
-      "x-support-origin": options.origin ?? "synthetic-edge-test",
-      "idempotency-key": options.id,
-    },
+    headers: {},
     requestContext: {
       requestId: "test-request",
       http: { method: routeKey.split(" ")[0] },
@@ -1656,13 +1339,7 @@ async function request(routeKey, options = {}) {
         ? {
             jwt: { claims: { "cognito:groups": "compliance-supervisor" } },
           }
-        : {
-            iam: {
-              userId: Object.hasOwn(options, "userId")
-                ? options.userId
-                : `${roleId}:session`,
-            },
-          },
+        : undefined,
     },
     pathParameters: options.params,
     queryStringParameters: options.query,
@@ -1672,6 +1349,29 @@ async function request(routeKey, options = {}) {
     /** @type {import("aws-lambda").APIGatewayProxyStructuredResultV2} */ (
       await handler(event, /** @type {any} */ ({}), () => {})
     );
+  return {
+    status: response.statusCode,
+    body: JSON.parse(String(response.body)),
+  };
+}
+
+/**
+ * Issue an invitation through the path Training uses, without a session.
+ * @param {string} resource
+ * @param {{ id: string, body: Record<string, string> }} input
+ */
+async function invite(resource, { id, body }) {
+  const response = await trainingProvisioning(
+    /** @type {any} */ ({
+      headers: {},
+      requestContext: { requestId: "test-request", http: { method: "POST" } },
+    }),
+    /** @type {any} */ (resource),
+    "training:test-session",
+    id,
+    body,
+    false,
+  );
   return {
     status: response.statusCode,
     body: JSON.parse(String(response.body)),
