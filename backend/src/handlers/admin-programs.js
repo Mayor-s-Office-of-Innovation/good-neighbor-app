@@ -44,6 +44,7 @@ export const listPrograms = (event) =>
   adminOnly(event, async () => {
     const programs = await queryAll({
       TableName: getDynamoTableName(),
+      ConsistentRead: true,
       KeyConditionExpression: "pk = :pk",
       ExpressionAttributeValues: { ":pk": SEARCH_PK },
     });

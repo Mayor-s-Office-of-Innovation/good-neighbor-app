@@ -5,11 +5,12 @@ import {
   requiresTrainingSite,
 } from "../../../../backend/src/lib/training-details.js";
 import { escapeHtml as h } from "../../dom.js";
-import { formValue, showFormSaveError } from "../../form-state.js";
+import { controlValue, showFormSaveError } from "../../form-state.js";
 import { addExtension, removeExtension } from "../../phone-extension.js";
 import { adminApi } from "../../services/admin-api.js";
-import { withSaveFeedback } from "../../save-feedback.js";
+import { upsertRecord, withSaveFeedback } from "../../save-feedback.js";
 import { providerNameField } from "../provider/provider.templates.js";
+import { adminErrorMessage } from "../../admin-error-messages.js";
 import { bindAddressLookup } from "../site/address-lookup.js";
 import { bindNewSitePublicPhone } from "../site/new-site-public-phone.js";
 import { newSiteRecordValues } from "../site/new.actions.js";
@@ -20,7 +21,7 @@ import { siteSaveErrorMessage } from "../site/save-error-messages.js";
 
 import { possibleRecordMatches } from "./attendee-search.js";
 
-const fields = ["provider", "program", "siteName"];
+const fields = ["siteName", "provider", "program"];
 const key = { provider: "providers", program: "programs", siteName: "sites" };
 const labels = {
   provider: "training.createProvider",
@@ -78,6 +79,19 @@ export function bindWalkInRecords(
   }
 
   function choose(field, record) {
+    if (field === "program" && !selected.provider) {
+      const provider = directory.providers.find(
+        (entry) => entry.providerId === record.providerId,
+      );
+      if (provider) setRecord("provider", provider);
+    }
+    if (
+      field === "provider" &&
+      selected.program?.providerId &&
+      selected.program.providerId !== record.providerId
+    ) {
+      setRecord("program", null);
+    }
     if (field === "siteName") {
       cancelSiteLookup();
       siteLookupFailed = false;
@@ -93,10 +107,24 @@ export function bindWalkInRecords(
   }
 
   async function fillSiteAffiliations(record) {
-    const missing = (field) =>
-      !selected[field] && !String(control(field).value ?? "").trim();
-    if (!address && !missing("provider") && !missing("program")) return;
-    const lookup = {};
+    const fillParents = (site, canFill = () => true) => {
+      const provider = directory.providers.find(
+        (entry) => entry.providerId === site.providerId,
+      );
+      const program = directory.programs.find(
+        (entry) => entry.programId === site.leadProgramId,
+      );
+      if (site.providerId && canFill("provider"))
+        setRecord("provider", provider);
+      if (site.leadProgramId && canFill("program"))
+        setRecord("program", program);
+    };
+    fillParents(record);
+    if (!address && record.providerId && record.leadProgramId) return;
+    const lookup = {
+      provider: control("provider").value,
+      program: control("program").value,
+    };
     siteLookup = lookup;
     const status = siteStatus();
     status.textContent = t(
@@ -121,21 +149,22 @@ export function bindWalkInRecords(
         address.value = site.addressParts
           ? formatAddressParts(site.addressParts) || site.address || ""
           : site.address || "";
-      const provider = directory.providers.find(
-        (entry) => entry.providerId === site.providerId,
-      );
-      const program = directory.programs.find(
-        (entry) => entry.programId === site.leadProgramId,
-      );
-      if (missing("provider")) setRecord("provider", provider);
-      if (missing("program")) setRecord("program", program);
+      if (
+        (!record.providerId || !record.leadProgramId) &&
+        requiresTrainingSite(role.value)
+      )
+        fillParents(site, (field) => control(field).value === lookup[field]);
     } catch {
-      if (siteLookup === lookup && address) siteLookupFailed = true;
+      if (siteLookup === lookup) siteLookupFailed = true;
     } finally {
       if (siteLookup === lookup) {
         siteLookup = null;
         status.textContent = siteLookupFailed
-          ? t("training.siteDetailsUnavailable")
+          ? t(
+              address
+                ? "training.siteDetailsUnavailable"
+                : "training.siteAffiliationsUnavailable",
+            )
           : address && !address.value
             ? t("training.siteAddressMissing")
             : "";
@@ -145,7 +174,12 @@ export function bindWalkInRecords(
   }
 
   function matchingRecords(field, query) {
-    const records = directory[key[field]];
+    const records =
+      field === "program" && selected.provider
+        ? directory.programs.filter(
+            (item) => item.providerId === selected.provider.providerId,
+          )
+        : directory[key[field]];
     const direct = records.filter((item) =>
       normalizeTrainingValue(item.name).includes(query),
     );
@@ -171,7 +205,10 @@ export function bindWalkInRecords(
       )?.name;
     return [
       item.name,
-      (field === "siteName" || showProgramProvider) && providerName,
+      (field === "siteName" ||
+        showProgramProvider ||
+        (field === "program" && !selected.provider)) &&
+        providerName,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -179,7 +216,12 @@ export function bindWalkInRecords(
 
   function missingCreateParent(field) {
     if (field === "provider") return "";
-    if (!selected.provider || (field === "siteName" && !selected.program))
+    if (
+      !selected.provider ||
+      (field === "siteName" &&
+        (!selected.program ||
+          selected.program.providerId !== selected.provider.providerId))
+    )
       return field === "program"
         ? "training.pickProviderFirst"
         : "training.pickSiteParents";
@@ -187,10 +229,11 @@ export function bindWalkInRecords(
   }
 
   function renderDependentActions(field) {
-    if (field === "siteName") return;
     for (const dependent of field === "provider"
       ? ["program", "siteName"]
-      : ["siteName"]) {
+      : field === "program"
+        ? ["siteName"]
+        : []) {
       if (!selected[dependent]) render(dependent);
     }
   }
@@ -204,6 +247,12 @@ export function bindWalkInRecords(
     }
     appendButton(list, t(labels[field]), create);
   }
+
+  const exactMatch = (field, item, query) =>
+    normalizeTrainingValue(item.name) === query &&
+    (field !== "siteName" ||
+      !selected.provider ||
+      item.providerId === selected.provider.providerId);
 
   function render(field) {
     const wrapper = control(field).closest("[data-walk-in-record]");
@@ -229,9 +278,7 @@ export function bindWalkInRecords(
         ? "training.chooseDirectoryRecord"
         : "training.noRecordMatch",
     );
-    if (
-      !matches.some((item) => normalizeTrainingValue(item.name).includes(query))
-    )
+    if (!matches.some((item) => exactMatch(field, item, query)))
       offerCreate(
         field,
         createAction,
@@ -284,12 +331,7 @@ export function bindWalkInRecords(
             ? "training.chooseDirectoryRecord"
             : "training.noRecordMatch",
         );
-      if (
-        query &&
-        !matches.some((item) =>
-          normalizeTrainingValue(item.name).includes(query),
-        )
-      )
+      if (query && !matches.some((item) => exactMatch(field, item, query)))
         offerCreate(
           field,
           list,
@@ -328,10 +370,20 @@ export function bindWalkInRecords(
           )
         : (await adminApi.trainingTargets(page.route.id))[key[field]];
     directory[key[field]] = records;
-    const matches = possibleRecordMatches(records, name);
+    const matches = possibleRecordMatches(
+      field === "program"
+        ? records.filter(
+            (item) => item.providerId === selected.provider.providerId,
+          )
+        : records,
+      name,
+    );
     if (!matches.length) return null;
     if (!form.isConnected) return false;
 
+    const duplicate = matches.some((record) =>
+      exactMatch(field, record, normalizeTrainingValue(name)),
+    );
     const template = document.createElement("template");
     template.innerHTML = `<dialog class="places-modal" aria-labelledby="training-record-match-title">
       <form class="places-modal__card" method="dialog">
@@ -339,7 +391,7 @@ export function bindWalkInRecords(
         <p>${h(t("training.chooseExistingRecord"))}</p>
         <div class="places-modal__actions">
           ${matches.map((record, index) => `<button type="submit" class="btn-secondary" value="${index}">${h(recordLabel(field, record, true))}</button>`).join("")}
-          <button type="submit" class="btn-primary" value="create">${h(t("training.createDifferentRecord"))}</button>
+          ${duplicate ? "" : `<button type="submit" class="btn-primary" value="create">${h(t("training.createDifferentRecord"))}</button>`}
           <button type="submit" class="btn-outline" value="cancel">${h(t("common.cancel"))}</button>
         </div>
       </form>
@@ -401,6 +453,10 @@ export function bindWalkInRecords(
       dialog.remove();
       control(field)?.focus();
     });
+    for (const event of ["input", "change"])
+      create.addEventListener(event, () =>
+        create.querySelector("[data-form-save-error]")?.remove(),
+      );
     create.addEventListener("submit", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -408,10 +464,10 @@ export function bindWalkInRecords(
       void withSaveFeedback(
         create,
         async () => {
-          const data = new FormData(create);
           const siteValues =
             field === "siteName" ? newSiteRecordValues(create) : null;
-          const name = siteValues?.name ?? formValue(data, `${field}-name`);
+          const name =
+            siteValues?.name ?? controlValue(create, `${field}-name`);
           const existing = await reviewDuplicateRecords(field, name);
           if (existing === false || !form.isConnected) return;
           if (existing) {
@@ -439,7 +495,16 @@ export function bindWalkInRecords(
             field === "siteName"
               ? { ...result, providerName: selected.provider.name }
               : result;
-          directory[key[field]].push(record);
+          directory[key[field]] = upsertRecord(
+            directory[key[field]],
+            record,
+            {
+              siteName: "siteId",
+              program: "programId",
+              provider: "providerId",
+            }[field],
+          );
+          page.catalog?.invalidate();
           dialog.close();
           if (form.isConnected) choose(field, record);
         },
@@ -450,7 +515,7 @@ export function bindWalkInRecords(
               create,
               field === "siteName"
                 ? siteSaveErrorMessage(error)
-                : t("training.saveError"),
+                : adminErrorMessage(error, t, t("training.saveError")),
             ),
         },
       );
@@ -471,6 +536,7 @@ export function bindWalkInRecords(
         if (field === "siteName") {
           cancelSiteLookup();
           siteLookupFailed = false;
+          affiliationSite = undefined;
           siteStatus().textContent = "";
           if (address)
             address.value =
@@ -490,7 +556,10 @@ export function bindWalkInRecords(
   const syncRequired = () => {
     for (const field of fields) {
       const input = control(field);
-      const required = requiresTrainingSite(role.value);
+      const required =
+        field === "provider"
+          ? Boolean(role.value)
+          : requiresTrainingSite(role.value);
       input.toggleAttribute("required", required);
       input.closest("[data-walk-in-record]").hidden = !required;
       const missing = required && unresolvedField(field);
@@ -504,10 +573,15 @@ export function bindWalkInRecords(
   mismatch.hidden = true;
   mismatch.textContent = t("training.affiliationsInvalid");
   control("siteName").closest("[data-walk-in-record]").append(mismatch);
+  if (selected.siteName && requiresTrainingSite(role.value)) {
+    void fillSiteAffiliations(selected.siteName);
+  }
   return ({ focus = true } = {}) => {
     syncRequired();
+    const needsSite = requiresTrainingSite(role.value);
     const conflict = Boolean(
-      selected.siteName &&
+      needsSite &&
+        selected.siteName &&
         selected.provider &&
         selected.program &&
         ((affiliationSite?.providerId &&
@@ -519,16 +593,29 @@ export function bindWalkInRecords(
     );
     mismatch.hidden = !conflict;
     if (conflict) return null;
-    if (siteLookup || siteLookupFailed) return null;
-    const mandatory = requiresTrainingSite(role.value);
-    const unresolved = fields.find(
-      (field) =>
-        (mandatory || control(field).value.trim()) && unresolvedField(field),
-    );
+    if (
+      needsSite &&
+      siteLookup &&
+      (!affiliationSite?.providerId || !affiliationSite?.leadProgramId)
+    )
+      return null;
+    if (address) address.hidden = !needsSite;
+    const requiredFields = needsSite ? fields : ["provider"];
+    const unresolved = requiredFields.find(unresolvedField);
     if (unresolved) {
       if (focus) control(unresolved).focus();
       return null;
     }
+    if (!needsSite)
+      return {
+        provider: selected.provider.name,
+        providerId: selected.provider.providerId,
+        program: "",
+        programId: "",
+        siteName: "",
+        siteId: "",
+        site: "",
+      };
     return {
       ...Object.fromEntries(
         fields.map((field) => [

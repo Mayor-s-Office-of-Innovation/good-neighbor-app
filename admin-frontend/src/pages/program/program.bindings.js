@@ -11,6 +11,14 @@ import { saveWithFeedback } from "../../save-feedback.js";
 
 /** @type {Record<string, Record<string, ProgramAction>>} */
 export const programEvents = {
+  input: {
+    "[data-new-program-form]": (_page, form) =>
+      form.querySelector("[data-form-save-error]")?.remove(),
+  },
+  change: {
+    "[data-new-program-form]": (_page, form) =>
+      form.querySelector("[data-form-save-error]")?.remove(),
+  },
   click: {
     "[data-add-program-staff]": (page) =>
       page.querySelector("#add-program-staff-dialog")?.showModal(),

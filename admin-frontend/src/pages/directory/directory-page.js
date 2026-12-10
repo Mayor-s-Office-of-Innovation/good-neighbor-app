@@ -151,7 +151,9 @@ export class DirectoryPage extends HTMLElement {
 
   /** directoryView() reads one state object, so pageView() adds the catalog's Site managers to it. */
   view() {
-    return pageView(this, { siteManagers: () => this.catalog.managers });
+    return pageView(this, {
+      directoryProviderManagers: () => this.catalog.directoryProviderManagers,
+    });
   }
 
   render() {

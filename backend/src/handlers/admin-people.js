@@ -1,4 +1,8 @@
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  BatchGetCommand,
+  GetCommand,
+  TransactWriteCommand,
+} from "@aws-sdk/lib-dynamodb";
 import {
   adminOnly,
   adminPrincipal,
@@ -25,10 +29,81 @@ export const listPeople = (event) =>
       ExpressionAttributeValues: { ":pk": "PEOPLE" },
       ConsistentRead: true,
     });
+    const people = Items.filter((row) => row.status !== "inactive");
     return jsonResponse(200, {
-      people: Items.filter((row) => row.status !== "inactive"),
+      people,
+      providerManagerAssignments: await providerManagerAssignments(people),
     });
   });
+/** @param {Record<string, any>[]} people */
+async function providerManagerAssignments(people) {
+  const table = getDynamoTableName();
+  /** @param {{pk: string, sk: string}} source */
+  const sourceKey = ({ pk, sk }) => JSON.stringify([pk, sk]);
+  const keys = [
+    ...new Map(
+      people.flatMap((person) =>
+        (person.sources ?? []).flatMap(
+          (/** @type {{pk: string, sk: string}} */ source) =>
+            source.pk.startsWith("PROVIDER#") &&
+            source.sk.startsWith("PROVIDER_MANAGER#")
+              ? [[sourceKey(source), { pk: source.pk, sk: source.sk }]]
+              : [],
+        ),
+      ),
+    ).values(),
+  ];
+  const memberships = new Map();
+  for (let offset = 0; offset < keys.length; offset += 100) {
+    let pending = keys.slice(offset, offset + 100);
+    for (let attempt = 0; pending.length; attempt++) {
+      const result = await ddb.send(
+        new BatchGetCommand({
+          RequestItems: {
+            [table]: {
+              Keys: pending,
+              ConsistentRead: true,
+              ProjectionExpression: "pk, sk, personId, #status",
+              ExpressionAttributeNames: { "#status": "status" },
+            },
+          },
+        }),
+      );
+      for (const row of result.Responses?.[table] ?? [])
+        memberships.set(sourceKey({ pk: row.pk, sk: row.sk }), row);
+      pending = /** @type {typeof pending} */ (
+        result.UnprocessedKeys?.[table]?.Keys ?? []
+      );
+      if (!pending.length) break;
+      if (attempt === 2)
+        throw new Error("provider_manager_assignments_unavailable");
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+    }
+  }
+  return people.flatMap((person) => {
+    const byProvider = new Map();
+    for (const source of person.sources ?? []) {
+      const record = memberships.get(sourceKey(source));
+      if (
+        !record ||
+        (record.personId && record.personId !== person.personId) ||
+        !["active", "inactive"].includes(record.status)
+      )
+        continue;
+      const providerId = record.pk.slice("PROVIDER#".length);
+      if (byProvider.get(providerId) !== "active")
+        byProvider.set(providerId, record.status);
+    }
+    return [...byProvider].map(([providerId, status]) => ({
+      firstName: person.firstName,
+      lastName: person.lastName,
+      email: person.email,
+      providerId,
+      status,
+    }));
+  });
+}
+
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const createPerson = (event) =>
   adminOnly(event, async (body) => {

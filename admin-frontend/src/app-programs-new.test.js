@@ -137,6 +137,8 @@ test("a duplicate Program name keeps the form and explains it", async () => {
   });
   await createProgram("Example Program");
   assert.equal(saveError(), t("admin.programs.duplicateHelp"));
+  await fill("#program-form wa-input[name='program-name']", "Revised Program");
+  assert.ok(missing("#program-form [data-form-save-error]"));
 });
 
 test("a Program whose staff records changed while saving asks for a refresh", async () => {

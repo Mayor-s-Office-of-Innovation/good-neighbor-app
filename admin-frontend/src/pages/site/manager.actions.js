@@ -91,7 +91,8 @@ export const siteManagerActions = {
           `${b.firstName} ${b.lastName}`,
         ),
       );
-    const { people = [] } = await adminApi.listPeople();
+    const { people = [], providerManagerAssignments = [] } =
+      await adminApi.listPeople();
     if (version !== this.catalog.managersVersion) return;
     this.state.people = people;
     this.catalog.setManagers(
@@ -103,6 +104,7 @@ export const siteManagerActions = {
         legacyManagers,
       ),
     );
+    this.catalog.setDirectoryProviderManagers(providerManagerAssignments);
     this.catalog.markManagersLoaded(version);
     this.state.managerSearchFailed = false;
   },

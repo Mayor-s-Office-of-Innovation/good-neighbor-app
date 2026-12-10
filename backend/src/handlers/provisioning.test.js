@@ -298,6 +298,54 @@ describe("Good Neighbor invitations", () => {
     ).toBe(201);
   });
 
+  it("checks in a Provider manager with only the active Provider", async () => {
+    seedTrainingAffiliations();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const meta = {
+      pk: `TRAINING#${sessionId}`,
+      sk: "#META",
+      id: sessionId,
+      status: "open",
+      revision: 1,
+      groupCount: 1,
+      capacity: 5,
+    };
+    rows.set(key(meta), meta);
+    const details = {
+      firstName: "Sample",
+      lastName: "Provider Manager",
+      email,
+      role: "Provider manager",
+      provider: "Example Provider",
+      providerId: "provider-1",
+    };
+    const body = {
+      action: "checkIn",
+      sessionId,
+      attendeeId,
+      details: [details],
+    };
+    expect(
+      await request("POST /admin/v1/training", {
+        supervisor: true,
+        body: { ...body, details: [{ ...details, providerId: "missing" }] },
+      }),
+    ).toMatchObject({
+      status: 400,
+      body: { error: "training_affiliations_invalid" },
+    });
+    expect(
+      await request("POST /admin/v1/training", {
+        supervisor: true,
+        body,
+      }),
+    ).toMatchObject({
+      status: 201,
+      body: { attendee: { id: attendeeId, details: [details] } },
+    });
+  });
+
   it.each([false, true])(
     "validates and repairs a Training provider phone before sending (legacy: %s)",
     async (legacy) => {
