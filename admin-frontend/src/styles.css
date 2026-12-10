@@ -2474,3 +2474,7 @@ app-toasts {
 [data-manager-search-status]:empty {
   display: none;
 }
+
+.new-record-form [data-public-phone-invalid]::part(input-wrapper) {
+  border-color: var(--wa-color-danger-border-loud);
+}

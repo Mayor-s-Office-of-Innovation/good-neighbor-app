@@ -1,4 +1,3 @@
-/* global AbortSignal */
 /*
   Census Geocoder boundary. Site addresses are geocoded server-side so clients
   cannot choose the coordinates used for 311 filings. The public Census API is

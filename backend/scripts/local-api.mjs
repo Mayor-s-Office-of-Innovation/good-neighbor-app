@@ -1,3 +1,4 @@
+import { trainingSession, trainingSessions } from "../src/handlers/training.js";
 import {
   getPolicyDraft,
   savePolicyDraft,
@@ -324,6 +325,7 @@ function route(method, pattern, handler) {
 /** method+path → handler. Extend alongside Terraform's API Gateway routes. */
 const routes = [
   route("POST", "/v1/support", supportHandler),
+  route("POST", "/admin/v1/support", supportHandler),
   route("GET", "/v1/311-media", get311Media),
   route("POST", "/site-code", siteCodeHandler),
   // Device bootstrap (Option 4 device auth): open routes, no authorizer.
@@ -467,6 +469,9 @@ const routes = [
   // User feedback intake (log-based store; handler always 204s)
   route("POST", "/v1/feedback", feedbackHandler),
   route("GET", "/admin/v1/providers", listProviders),
+  route("GET", "/admin/v1/training", trainingSessions),
+  route("POST", "/admin/v1/training", trainingSessions),
+  route("GET", "/admin/v1/training/{sessionId}", trainingSession),
   route("GET", "/admin/v1/session", getAdminSession),
   route("GET", "/admin/v1/system-controls", getSystemControls),
   route("PUT", "/admin/v1/system-controls", putSystemControls),
@@ -838,7 +843,7 @@ const server = createServer(async (req, res) => {
 
     // Local-only origin stand-in. Live support still requires explicit env
     // enablement, model credentials and a privacy-safe Bedrock configuration.
-    if (path === "/v1/support") {
+    if (path === "/v1/support" || path === "/admin/v1/support") {
       event.headers["x-support-origin"] =
         process.env.SUPPORT_ORIGIN_TOKEN || "";
     }

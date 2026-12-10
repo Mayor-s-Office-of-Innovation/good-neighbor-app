@@ -343,6 +343,30 @@ describe("Compliance administrator lifecycle", () => {
     },
   );
 
+  it.each([
+    ["compliance-manager", "true", true],
+    ["compliance-supervisor", "true", true],
+    ["compliance-supervisor", "false", undefined],
+  ])(
+    "advertises typed dashboard help for %s with rollout %s",
+    async (role, flag, expected) => {
+      const original = process.env.DASHBOARD_SUPPORT_ENABLED;
+      vi.stubEnv("DASHBOARD_SUPPORT_ENABLED", flag);
+      try {
+        cognitoSend.mockResolvedValue(user("caller@example.org", "caller-sub"));
+        const request = event();
+        request.requestContext.authorizer.jwt.claims["cognito:groups"] = role;
+        const response = await call(getAdminSession, request);
+        expect(response.statusCode).toBe(200);
+        expect(
+          JSON.parse(String(response.body)).capabilities.askDashboardHelp,
+        ).toBe(expected);
+      } finally {
+        vi.stubEnv("DASHBOARD_SUPPORT_ENABLED", original);
+      }
+    },
+  );
+
   it("records email verification after an invited administrator authenticates", async () => {
     cognitoSend
       .mockResolvedValueOnce(

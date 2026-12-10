@@ -4,6 +4,7 @@ import {
 } from "./pages/insights/insights-routes.js";
 
 const ROUTES = [
+  ["training", /^\/training(?:\/([0-9a-f-]+))?\/?$/i],
   ["policies", /^\/policies\/?$/],
   ...INSIGHTS_ROUTES,
   ANALYTICS_ROUTE,

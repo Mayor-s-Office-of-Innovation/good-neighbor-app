@@ -21,6 +21,7 @@ import {
   owedSums,
   rangeSums,
   recordById,
+  recordBreakdown,
   recordCount,
   recordList,
   severeIssues,
@@ -977,6 +978,40 @@ async function recordPage(q, snap, kind, { interval, filter, list }) {
     nextCursor:
       next < total ? encodeCursor(query, snap.snapshotId, next) : null,
   };
+}
+
+/**
+ * @param {Snapshot} snap
+ * @param {"issues" | "checks"} kind
+ * @param {string} groupBy
+ * @param {{ interval: Interval, filter: SiteFilter, list: ListQuery, now: number }} req
+ */
+export function summarizeRecords(
+  snap,
+  kind,
+  groupBy,
+  { interval, filter, list, now },
+) {
+  return snap.hold(async (q) => {
+    const ids = idsOf(snap, matchSites(snap, filter));
+    const statement = recordBreakdown(
+      kind,
+      groupBy,
+      ids,
+      interval,
+      list.filters,
+    );
+    const rows = await q(statement.sql, statement.params);
+    return {
+      meta: meta(snap, interval, now),
+      total: rows[0]?.total ?? 0,
+      groups: rows.map(({ label, groupKey, count }) => ({
+        label,
+        groupKey,
+        count,
+      })),
+    };
+  });
 }
 
 // Issues by created day, with their responses up to the snapshot.

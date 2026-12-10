@@ -90,6 +90,9 @@ locals {
     "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}",
     "POST /v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}/reject",
     "GET /admin/v1/providers",
+    "GET /admin/v1/training",
+    "POST /admin/v1/training",
+    "GET /admin/v1/training/{sessionId}",
     "GET /admin/v1/session",
     "GET /admin/v1/system-controls",
     "PUT /admin/v1/system-controls",
@@ -426,6 +429,12 @@ resource "aws_apigatewayv2_stage" "default" {
     throttling_rate_limit  = 2
   }
 
+  route_settings {
+    route_key              = aws_apigatewayv2_route.dashboard_support.route_key
+    throttling_burst_limit = 5
+    throttling_rate_limit  = 2
+  }
+
   # The queue-backed intakes have no Lambda reservation bounding what reaches
   # them, and the per-IP WAF rules only see CloudFront traffic, so the stage
   # bounds ingress for every caller. Sized far above legitimate traffic (a
@@ -445,14 +454,6 @@ resource "aws_apigatewayv2_stage" "default" {
     throttling_rate_limit  = 20
   }
 
-  dynamic "route_settings" {
-    for_each = aws_apigatewayv2_route.provisioning
-    content {
-      route_key              = route_settings.value.route_key
-      throttling_burst_limit = 10
-      throttling_rate_limit  = 5
-    }
-  }
 
   default_route_settings {
     # Match account capacity instead of imposing a lower application ceiling.

@@ -1,3 +1,4 @@
+import { t } from "../../../../frontend/src/i18n/i18n.js";
 // Address fields for both the new Site flow and the Site details editor, so
 // both save the same street, city, state and ZIP parts.
 import { escapeHtml } from "../../dom.js";
@@ -27,13 +28,13 @@ export function addressEditor(address, options = {}) {
   const formatted = formatAddressParts(address);
   return `<div class="address-editor">
     <div class="address-lookup" data-address-lookup>
-      <wa-input class="address-search" type="search" pill with-clear label="Search for an address" name="address-query" value="${escapeHtml(formatted)}" placeholder="Start typing a street address" autocomplete="off" inputmode="search" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="address-suggestions" data-address-query ${required ? "required data-empty" : ""}>
+      <wa-input class="address-search" type="search" pill with-clear label="Search for an address" name="address-query" value="${escapeHtml(formatted)}" placeholder="Start typing a street address" autocomplete="off" inputmode="search" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="address-suggestions" data-address-query ${required ? `required ${formatted ? "" : "data-empty"}` : ""}>
         <wa-icon name="magnifying-glass" slot="start" aria-hidden="true"></wa-icon>
       </wa-input>
       <ul class="address-suggestions" id="address-suggestions" data-address-results></ul>
       <p class="visually-hidden" aria-live="polite" data-address-status></p>
       <button class="btn-neutral-filled address-manual" type="button" aria-controls="manual-address-fields" aria-expanded="false" data-enter-address-manually>Enter address manually</button>
-      <p class="field-help">Address suggestions powered by <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> and © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
+      <p class="field-help">${escapeHtml(t("admin.sites.addressSuggestionsSource"))} <a href="https://data.sf.gov/d/3mea-di5p" target="_blank" rel="noopener noreferrer">DataSF</a>.</p>
     </div>
     <div class="form-grid form-grid--one address-fields" id="manual-address-fields" data-address-fields hidden>
       ${addressField("street-address", "Street address", line, { autocomplete: "street-address", required, disabled: true })}
@@ -52,7 +53,7 @@ export function addressEditor(address, options = {}) {
  */
 function addressField(name, label, value, options = {}) {
   const required = Boolean(options.required);
-  return `<wa-input class="${required ? "required-flow-field" : ""}" name="${escapeHtml(name)}" value="${escapeHtml(value)}" ${options.autocomplete ? `autocomplete="${escapeHtml(options.autocomplete)}"` : ""} ${options.pattern ? `pattern="${escapeHtml(options.pattern)}"` : ""} ${options.maxlength ? `maxlength="${escapeHtml(options.maxlength)}"` : ""} ${required ? "required data-empty" : "required"} ${options.disabled ? "disabled" : ""}><span slot="label">${escapeHtml(label)}${required ? " <em>Required</em>" : ""}</span></wa-input>`;
+  return `<wa-input class="${required ? "required-flow-field" : ""}" name="${escapeHtml(name)}" value="${escapeHtml(value)}" ${options.autocomplete ? `autocomplete="${escapeHtml(options.autocomplete)}"` : ""} ${options.pattern ? `pattern="${escapeHtml(options.pattern)}"` : ""} ${options.maxlength ? `maxlength="${escapeHtml(options.maxlength)}"` : ""} required ${required && !value ? "data-empty" : ""} ${options.disabled ? "disabled" : ""}><span slot="label">${escapeHtml(label)}${required ? " <em>Required</em>" : ""}</span></wa-input>`;
 }
 
 export function addressPartsFromForm(data) {

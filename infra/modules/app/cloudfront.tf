@@ -74,7 +74,6 @@ resource "aws_cloudfront_function" "frontend_spa_rewrite" {
     // it is listed so a request that misses it is never served the SPA.
     if (uri.indexOf("/v1/") === 0 ||
         uri.indexOf("/app/v1/") === 0 ||
-        uri.indexOf("/integrations/v1/") === 0 ||
         uri.indexOf("/site-code") === 0 ||
         uri.indexOf("/health") === 0 ||
         uri.indexOf("/checks/") === 0) {
@@ -224,17 +223,6 @@ resource "aws_cloudfront_distribution" "frontend" {
   }
 
   ordered_cache_behavior {
-    path_pattern               = "/integrations/v1/*"
-    target_origin_id           = "api-gateway"
-    viewer_protocol_policy     = "https-only"
-    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods             = ["GET", "HEAD", "OPTIONS"]
-    cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
-    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
-  }
-
-  ordered_cache_behavior {
     path_pattern               = "/site-code"
     target_origin_id           = "api-gateway"
     viewer_protocol_policy     = "redirect-to-https"
@@ -310,6 +298,11 @@ resource "aws_cloudfront_distribution" "admin" {
   origin {
     domain_name = replace(aws_apigatewayv2_api.http.api_endpoint, "https://", "")
     origin_id   = "api-gateway"
+
+    custom_header {
+      name  = "x-support-origin"
+      value = aws_secretsmanager_secret_version.support_origin.secret_string
+    }
 
     custom_origin_config {
       http_port              = 80

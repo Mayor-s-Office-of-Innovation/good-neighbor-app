@@ -60,6 +60,9 @@ export const getAdminSession = (event) =>
       role: principal.role,
       capabilities: {
         ...principal.capabilities,
+        ...(process.env.DASHBOARD_SUPPORT_ENABLED === "true"
+          ? { askDashboardHelp: true }
+          : {}),
         ...(principal.role === ADMIN_GROUPS.supervisor &&
         isPolicyEditorEnabled()
           ? { managePolicies: true }
