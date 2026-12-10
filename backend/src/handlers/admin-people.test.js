@@ -47,6 +47,8 @@ it("prefers active Provider assignments and combines historical memberships", as
     /** @type {any} */ ({}),
     () => {},
   );
+  if (!result || typeof result !== "object" || typeof result.body !== "string")
+    throw new Error("Expected a JSON API Gateway response");
   expect(result.statusCode).toBe(200);
   expect(JSON.parse(result.body)).toMatchObject({
     people: [person],
