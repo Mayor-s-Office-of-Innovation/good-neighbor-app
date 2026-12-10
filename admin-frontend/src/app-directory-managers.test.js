@@ -42,13 +42,13 @@ test("directory search finds a Provider-only manager", async () => {
     setup: (api) =>
       api.on("GET", /^people$/, () => ({
         json: {
-          people: [
+          providerManagerAssignments: [
             {
-              personId: "person-provider-manager",
               firstName: "Harper",
               lastName: "Morgan",
               email: "harper@example.invalid",
-              sources: [{ pk: "PROVIDER#v1", sk: "PROVIDER_MANAGER#manager" }],
+              providerId: "v1",
+              status: "inactive",
             },
           ],
         },
@@ -59,6 +59,7 @@ test("directory search finds a Provider-only manager", async () => {
     $(`${results} a[href="/providers/v1"]`).textContent,
     /Harper Morgan/,
   );
+  assert.match($(results).textContent, /Previously:/);
 });
 
 test("the new manager form shares a manager read the directory started", async () => {

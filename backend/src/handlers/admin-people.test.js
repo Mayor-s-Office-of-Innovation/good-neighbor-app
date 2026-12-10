@@ -1,12 +1,62 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  BatchGetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+} from "@aws-sdk/lib-dynamodb";
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
-const { updatePerson } = await import("./admin-people.js");
+const { listPeople, updatePerson } = await import("./admin-people.js");
 beforeEach(() => {
   send.mockReset();
   vi.stubEnv("DYNAMO_TABLE", "test");
 });
+it("prefers active Provider assignments and combines historical memberships", async () => {
+  const rows = [
+    { pk: "PROVIDER#one", sk: "PROVIDER_MANAGER#prior", status: "inactive" },
+    { pk: "PROVIDER#one", sk: "PROVIDER_MANAGER#current", status: "active" },
+    { pk: "PROVIDER#two", sk: "PROVIDER_MANAGER#old", status: "inactive" },
+    { pk: "PROVIDER#two", sk: "PROVIDER_MANAGER#older", status: "inactive" },
+  ];
+  const person = {
+    personId: "p",
+    firstName: "Sample",
+    lastName: "Person",
+    email: "person@example.invalid",
+    status: "active",
+    sources: rows.map(({ pk, sk }) => ({ pk, sk })),
+  };
+  send.mockImplementation(async (command) => {
+    if (command instanceof QueryCommand) return { Items: [person] };
+    expect(command).toBeInstanceOf(BatchGetCommand);
+    expect(command.input.RequestItems.test.Keys).toHaveLength(4);
+    return { Responses: { test: [...rows].reverse() } };
+  });
+  const result = await listPeople(
+    /** @type {any} */ ({
+      requestContext: {
+        authorizer: {
+          jwt: {
+            claims: {
+              "cognito:groups": ["compliance-manager"],
+            },
+          },
+        },
+      },
+    }),
+    /** @type {any} */ ({}),
+    () => {},
+  );
+  expect(result.statusCode).toBe(200);
+  expect(JSON.parse(result.body)).toMatchObject({
+    people: [person],
+    providerManagerAssignments: [
+      { providerId: "one", status: "active" },
+      { providerId: "two", status: "inactive" },
+    ],
+  });
+});
+
 it("requires assignment to every site affected by a shared contact edit", async () => {
   send.mockImplementation(async (command) => {
     const key = command.input.Key;

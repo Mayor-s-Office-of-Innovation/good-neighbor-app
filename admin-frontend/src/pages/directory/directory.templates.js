@@ -331,7 +331,14 @@ function globalDirectorySearch(state, query) {
       t("admin.providerManagers.title"),
       providerManagers,
       (manager) => `/providers/${encodeURIComponent(manager.providerId)}`,
-      (manager) => `${manager.name} · ${manager.providerName}`,
+      (manager) =>
+        `${manager.name} · ${
+          manager.status === "inactive"
+            ? t("admin.providerManagers.previousProvider", {
+                name: manager.providerName,
+              })
+            : manager.providerName
+        }`,
     )}
     ${searchResultList(
       t("admin.directory.managers"),
