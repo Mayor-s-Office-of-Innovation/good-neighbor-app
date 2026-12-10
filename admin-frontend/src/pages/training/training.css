@@ -4,7 +4,7 @@
   max-inline-size: 68rem;
 }
 
-.training-page [data-training-status]:empty {
+.training-page :is([data-training-status], [data-check-in-status]):empty {
   display: none;
 }
 

@@ -211,7 +211,12 @@ export const programActions = {
       }
       navigate(`/programs/${encodeURIComponent(result.program.programId)}`);
     } catch (error) {
-      feedback.failure(error);
+      if (error.message === "program_already_exists") {
+        // The conflict may be from a program created after this browser loaded its catalog.
+        this.catalog.invalidate();
+      } else {
+        feedback.failure(error);
+      }
       throw error;
     }
   },

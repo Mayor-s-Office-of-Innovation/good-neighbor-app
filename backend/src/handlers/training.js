@@ -17,6 +17,7 @@ import {
   cleanTrainingValue,
   trainingDetails,
   trainingCheckInRoles,
+  requiresTrainingSite,
   trainingFields,
   trainingGroup,
   trainingIdentity,
@@ -556,21 +557,24 @@ async function hasDirectoryAffiliations(details) {
     ["PROGRAM", details.programId, details.program],
     ["SITE", details.siteId, details.siteName],
   ];
+  if (!requiresTrainingSite(details.role)) records.splice(1);
   if (records.some(([, id, name]) => !id || !name)) return false;
-  const [provider, program, site] = await Promise.all(
+  const affiliations = await Promise.all(
     records.map(([prefix, id]) => trainingGet(`${prefix}#${id}`, "#META")),
   );
+  const [, program, site] = affiliations;
   return (
-    [provider, program, site].every(
+    affiliations.every(
       (record, index) =>
         record &&
         record.status !== "inactive" &&
         normalizeTrainingValue(record.name) ===
           normalizeTrainingValue(records[index][2]),
     ) &&
-    program?.providerId === details.providerId &&
-    site?.providerId === details.providerId &&
-    site?.leadProgramId === details.programId
+    (!requiresTrainingSite(details.role) ||
+      (program?.providerId === details.providerId &&
+        site?.providerId === details.providerId &&
+        site?.leadProgramId === details.programId))
   );
 }
 

@@ -13,11 +13,7 @@ export const trainingCheckInRoles = trainingRoles.filter(
 
 /** @param {string} role */
 export function requiresTrainingSite(role) {
-  return (
-    role === "Site manager" ||
-    role === "Team member" ||
-    role === "Provider manager"
-  );
+  return role === "Site manager" || role === "Team member";
 }
 
 export const trainingFields = [
