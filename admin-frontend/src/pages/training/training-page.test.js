@@ -126,17 +126,16 @@ test("walk-in searches use existing records and keep the address inside Site cre
       ?.textContent,
   ).toBe(t("admin.programs.createNew"));
   await fill("[data-walk-in-browse-dialog] wa-input", "Other Program");
-  expect($("[data-walk-in-browse-dialog] .btn-training-row").textContent).toBe(
-    otherProgram.name,
-  );
+  expect(
+    document.querySelector("[data-walk-in-browse-dialog] .btn-training-row"),
+  ).toBeNull();
+  await fill("[data-walk-in-browse-dialog] wa-input", program.name);
   await click("[data-walk-in-browse-dialog] li button");
   await waitFor(() => !document.querySelector("[data-walk-in-browse-dialog]"));
   expect($("[data-walk-in-record=provider] wa-input").value).toBe(
     provider.name,
   );
-  expect($("[data-walk-in-record=program] wa-input").value).toBe(
-    otherProgram.name,
-  );
+  expect($("[data-walk-in-record=program] wa-input").value).toBe(program.name);
   expect($("[data-walk-in-record=siteName] wa-input").required).toBe(true);
   await click("[data-walk-in-record=siteName] [data-record-browse]");
   expect(
@@ -163,7 +162,7 @@ test("walk-in searches use existing records and keep the address inside Site cre
   await fill("[data-walk-in-record=provider] wa-input", "");
   expect(document.querySelector(createProgram)).toBeNull();
   await choose("provider", "sample prov");
-  await choose("program", "Other Program");
+  await choose("program", program.name);
   await choose("siteName", "Synthetic Walk-in Site");
   expect($("training-page dialog[open] h2").textContent).toBe(
     t("training.createSite"),
@@ -176,6 +175,105 @@ test("walk-in searches use existing records and keep the address inside Site cre
   ).toBeTruthy();
   expect(api.calls("POST", /^providers/)).toHaveLength(0);
 });
+
+test.each(["existing", "new program", "new provider and program"])(
+  "creates and selects a walk-in Site with %s parents",
+  async (parents) => {
+    const provider = { providerId: "v1", name: "Existing Provider" };
+    const program = {
+      programId: "p1",
+      providerId: "v1",
+      name: "Existing Program",
+    };
+    const createProvider = parents === "new provider and program";
+    const createProgram = parents !== "existing";
+    const currentProvider = createProvider
+      ? { providerId: "new-provider", name: "New Provider" }
+      : provider;
+    const currentProgram = createProgram
+      ? {
+          programId: "new-program",
+          providerId: currentProvider.providerId,
+          name: "New Program",
+        }
+      : program;
+    const { api } = await mountAdmin(`/training/${session.id}`, {
+      setup: (mock) => {
+        mock.on("GET", /^training\/.*\?managers=1$/, () => ({
+          json: { managers: [] },
+        }));
+        mock.on("GET", /^training\/.*\?targets=1$/, () => ({
+          json: { providers: [provider], sites: [] },
+        }));
+        mock.on("GET", /^training\/[^?]+(?:\?roster=1)?$/, ({ search }) => ({
+          json: search ? { roster: [] } : { session, attendees: [], notes: [] },
+        }));
+        mock.on("GET", /^programs$/, () => ({ json: { programs: [program] } }));
+        mock.on("POST", /^providers$/, () => ({
+          json: { provider: currentProvider },
+        }));
+        mock.on("POST", /^programs$/, () => ({
+          json: { program: currentProgram },
+        }));
+        mock.on("POST", /^providers\/[^/]+\/sites$/, ({ body }) => ({
+          json: {
+            site: {
+              ...body,
+              siteId: "new-site",
+              providerId: currentProvider.providerId,
+            },
+          },
+        }));
+      },
+    });
+    await waitFor(() => document.querySelector("[data-action=walkIn]"));
+    await fill("[data-form=search] wa-input", "Synthetic");
+    await click("[data-action=walkIn]");
+    await waitFor(() => document.querySelector("[data-form=checkIn]"));
+    await fill('wa-select[name="role"]', "Team member");
+    const site = "[data-walk-in-record=siteName]";
+    expect($("[data-walk-in-record]").matches(site)).toBe(true);
+    await fill(`${site} wa-input`, "New Walk-in Location");
+    for (const [field, record, create] of [
+      ["provider", currentProvider, createProvider],
+      ["program", currentProgram, createProgram],
+    ]) {
+      const control = `[data-walk-in-record=${field}]`;
+      await fill(`${control} wa-input`, record.name);
+      if (create) {
+        await click(`${control} [data-record-create] button`);
+        await submit("training-page dialog[open] form");
+        await waitFor(
+          () => !document.querySelector("training-page dialog[open]"),
+        );
+      } else await click(`${control} .btn-training-row`);
+    }
+    await click(`${site} [data-record-create] button`);
+    const dialog = "training-page dialog[open]";
+    await fill(`${dialog} [name=site-type]`, "shelter");
+    await click(`${dialog} [data-enter-address-manually]`);
+    for (const [field, value] of Object.entries({
+      "street-address": "200 Example Ave",
+      city: "San Francisco",
+      state: "CA",
+      zip: "94103",
+    }))
+      await fill(`${dialog} [name=${field}]`, value);
+    await submit(`${dialog} form`);
+    await waitFor(() => !document.querySelector(dialog));
+    expect(
+      api.calls(
+        "POST",
+        new RegExp(`^providers/${currentProvider.providerId}/sites$`),
+      )[0].body,
+    ).toMatchObject({
+      name: "New Walk-in Location",
+      leadProgramId: currentProgram.programId,
+      siteType: "shelter",
+    });
+    expect($(`${site} wa-input`).value).toBe("New Walk-in Location");
+  },
+);
 
 test("a new invitation defaults to the exact Site selected at check-in", async () => {
   const sites = [
@@ -208,7 +306,11 @@ test("a new invitation defaults to the exact Site selected at check-in", async (
     invitedAt: "2026-12-08T20:00:00Z",
   };
   const provider = { providerId: "sample-provider", name: "Sample Provider" };
-  const program = { programId: "sample-program", name: "Sample Program" };
+  const program = {
+    programId: "sample-program",
+    name: "Sample Program",
+    providerId: provider.providerId,
+  };
   let saved = false;
   const { api } = await mountAdmin(`/training/${session.id}`, {
     setup: (mock) => {
@@ -408,6 +510,11 @@ test("choosing a Site first fills its Provider and its recorded lead Program", a
   const role = $('wa-select[name="role"]');
   role.value = "Provider manager";
   role.dispatchEvent(new Event("change", { bubbles: true }));
+  expect($("[data-walk-in-record=provider] wa-input").required).toBe(true);
+  expect($("[data-walk-in-record=program]").hidden).toBe(true);
+  expect($("[data-walk-in-record=siteName]").hidden).toBe(true);
+  role.value = "Site manager";
+  role.dispatchEvent(new Event("change", { bubbles: true }));
   expect($("[data-walk-in-record=siteName] wa-input").required).toBe(true);
   await click("[data-walk-in-record=siteName] [data-record-browse]");
   await click("[data-walk-in-browse-dialog] .btn-training-row");
@@ -508,9 +615,13 @@ test("shows roster attendance beside the total and asks before closing check-in"
   expect($(toggle).getAttribute("aria-checked")).toBe("true");
 });
 
-test.each(["200 Example Street, San Francisco, CA 94102", ""])(
-  "saves the selected attendee with the site address on file (%s)",
-  async (address) => {
+test.each([
+  ["200 Example Street, San Francisco, CA 94102", false],
+  ["", false],
+  ["", true],
+])(
+  "saves the selected attendee with address %j (lookup fails: %s)",
+  async (address, lookupFailed) => {
     const roster = ["Example", "Selected", "Other"].map((lastName) => {
       const details = {
         firstName: "James",
@@ -527,11 +638,21 @@ test.each(["200 Example Street, San Francisco, CA 94102", ""])(
       };
     });
     const provider = { providerId: "new-provider", name: "New Provider" };
-    const program = { programId: "new-program", name: "New Program" };
+    const program = {
+      programId: "new-program",
+      name: "New Program",
+      providerId: provider.providerId,
+    };
     const site = {
       siteId: "new-site",
       name: "730 Polk",
       providerName: provider.name,
+      ...(lookupFailed
+        ? {
+            providerId: provider.providerId,
+            leadProgramId: program.programId,
+          }
+        : {}),
     };
     let attendees = [];
     const { api } = await mountAdmin(`/training/${session.id}?view=checkIn`, {
@@ -546,18 +667,22 @@ test.each(["200 Example Street, San Francisco, CA 94102", ""])(
           json: { providers: [provider], sites: [site] },
         }));
         mock.on("GET", /^programs$/, () => ({ json: { programs: [program] } }));
-        mock.on("GET", /^sites\/new-site\?view=settings$/, () => ({
-          json: {
-            items: [
-              {
-                sk: "#META",
-                address,
-                providerId: provider.providerId,
-                leadProgramId: program.programId,
+        mock.on("GET", /^sites\/new-site\?view=settings$/, () =>
+          lookupFailed
+            ? { status: 503, json: { error: "unavailable" } }
+            : {
+                json: {
+                  items: [
+                    {
+                      sk: "#META",
+                      address,
+                      providerId: provider.providerId,
+                      leadProgramId: program.programId,
+                    },
+                  ],
+                },
               },
-            ],
-          },
-        }));
+        );
         mock.on("GET", /^training\/[^?]+$/, () => ({
           json: { session, attendees, notes: [] },
         }));
@@ -624,9 +749,16 @@ test.each(["200 Example Street, San Francisco, CA 94102", ""])(
       () => !$('[data-form="checkIn"] button[type="submit"]').disabled,
     );
     expect($('wa-input[name="site"]').value).toBe(address);
-    expect(
-      $('[data-walk-in-record="siteName"] [data-record-status]').textContent,
-    ).toBe(address ? "" : t("training.siteAddressMissing"));
+    await waitFor(
+      () =>
+        $('[data-walk-in-record="siteName"] [data-record-status]')
+          .textContent ===
+        (lookupFailed
+          ? t("training.siteDetailsUnavailable")
+          : address
+            ? ""
+            : t("training.siteAddressMissing")),
+    );
     await submit('[data-form="checkIn"]');
     await waitFor(() => location.search === "?view=attendance");
     const saves = api.calls("POST", /^training$/);
@@ -648,116 +780,133 @@ test.each(["200 Example Street, San Francisco, CA 94102", ""])(
   },
 );
 
-test("search includes managers and a misspelled walk-in can check in the roster identity", async () => {
-  const provider = { providerId: "v1", name: "Synthetic Provider" };
-  const program = {
-    programId: "p1",
-    providerId: "v1",
-    name: "Synthetic Program",
-  };
-  const site = {
-    siteId: "s1",
-    providerName: provider.name,
-    name: "Synthetic Site",
-  };
-  const affiliation = {
-    provider: provider.name,
-    program: program.name,
-    siteName: site.name,
-    role: "Site manager",
-  };
-  const roster = [
-    {
-      id: "roster-person",
-      details: [
-        {
-          ...affiliation,
-          firstName: "Sample",
-          lastName: "Rivera",
-          email: "sample@example.invalid",
-        },
-      ],
-    },
-  ];
-  const managers = [
-    {
-      id: "manager-person",
-      details: [
-        {
-          firstName: "Directory",
-          lastName: "Manager",
-          email: "manager@example.invalid",
-          role: "Provider manager",
-        },
-      ],
-    },
-  ];
-  const attendees = [];
-  const { api } = await mountAdmin(`/training/${session.id}`, {
-    setup: (mock) => {
-      mock.on("GET", /^training\/[^?]+(?:\?revision=\d+)?$/, () => ({
-        json: { session, attendees, notes: [] },
-      }));
-      mock.on("GET", /^training\/.*\?roster=1$/, () => ({ json: { roster } }));
-      mock.on("GET", /^training\/.*\?managers=1$/, () => ({
-        json: { managers },
-      }));
-      mock.on("GET", /^training\/.*\?targets=1$/, () => ({
-        json: { providers: [provider], sites: [site] },
-      }));
-      mock.on("GET", /^programs$/, () => ({ json: { programs: [program] } }));
-      mock.on("GET", /^sites\/s1\?view=settings$/, () => ({
-        json: {
-          items: [{ sk: "#META", providerId: "v1", leadProgramId: "p1" }],
-        },
-      }));
-      mock.on("POST", /^training$/, ({ body }) => {
-        attendees.push({
-          id: body.attendeeId,
-          details: body.details,
-          originals: [],
-          group: 1,
+test.each([false, true])(
+  "search includes managers and a misspelled walk-in retains affiliations for the matched roster identity (Eventbrite: %s)",
+  async (eventbrite) => {
+    const provider = { providerId: "v1", name: "Synthetic Provider" };
+    const program = {
+      programId: "p1",
+      providerId: "v1",
+      name: "Synthetic Program",
+    };
+    const site = {
+      siteId: "s1",
+      providerName: provider.name,
+      name: "Synthetic Site",
+    };
+    const affiliation = {
+      provider: provider.name,
+      program: program.name,
+      siteName: site.name,
+      role: "Site manager",
+    };
+    const roster = [
+      {
+        id: "roster-person",
+        eventbrite,
+        details: [
+          {
+            ...(eventbrite
+              ? { provider: "", program: "", siteName: "", role: "" }
+              : affiliation),
+            firstName: "Sample",
+            lastName: "Rivera",
+            email: "sample@example.invalid",
+          },
+        ],
+      },
+    ];
+    const managers = [
+      {
+        id: "manager-person",
+        details: [
+          {
+            firstName: "Directory",
+            lastName: "Manager",
+            email: "manager@example.invalid",
+            role: "Provider manager",
+          },
+        ],
+      },
+    ];
+    const attendees = [];
+    const { api } = await mountAdmin(`/training/${session.id}`, {
+      setup: (mock) => {
+        mock.on("GET", /^training\/[^?]+(?:\?revision=\d+)?$/, () => ({
+          json: { session, attendees, notes: [] },
+        }));
+        mock.on("GET", /^training\/.*\?roster=1$/, () => ({
+          json: { roster },
+        }));
+        mock.on("GET", /^training\/.*\?managers=1$/, () => ({
+          json: { managers },
+        }));
+        mock.on("GET", /^training\/.*\?targets=1$/, () => ({
+          json: { providers: [provider], sites: [site] },
+        }));
+        mock.on("GET", /^programs$/, () => ({ json: { programs: [program] } }));
+        mock.on("GET", /^sites\/s1\?view=settings$/, () => ({
+          json: {
+            items: [{ sk: "#META", providerId: "v1", leadProgramId: "p1" }],
+          },
+        }));
+        mock.on("POST", /^training$/, ({ body }) => {
+          attendees.push({
+            id: body.attendeeId,
+            details: body.details,
+            originals: [],
+            group: 1,
+          });
+          return { json: { attendee: attendees[0] } };
         });
-        return { json: { attendee: attendees[0] } };
-      });
-    },
-  });
-  await waitFor(() => document.querySelector('wa-input[name="search"]'));
-  await fill('wa-input[name="search"]', "Directory Manger");
-  await waitFor(() => document.querySelector("[data-action=reviewManager]"));
-  await click("[data-action=walkIn]");
-  await fill('wa-input[name="firstName"]', "Sample");
-  await fill('wa-input[name="lastName"]', "Riverra");
-  await fill('wa-input[name="email"]', "sample@example.invalid");
-  await fill('wa-select[name="role"]', "Site manager");
-  await fill("[data-walk-in-record=siteName] wa-input", "Synthetic Site");
-  await click("[data-walk-in-record=siteName] .btn-training-row");
-  await waitFor(
-    () =>
-      document.querySelector("[data-walk-in-record=program] wa-input")
-        ?.value === program.name,
-  );
-  expect($(".training-check-in-footer p").textContent).toBe(
-    t("training.checkInInvitationGuidance"),
-  );
-  await submit('[data-form="checkIn"]');
-  await waitFor(() => document.querySelector("[data-training-match-dialog]"));
-  expect(api.calls("POST", /^training$/)).toHaveLength(0);
-  expect($("[data-training-match-dialog] h2").textContent).toBe(
-    t("training.didYouMean"),
-  );
-  expect(
-    document.querySelector("[data-training-match-dialog] input"),
-  ).toBeNull();
-  $("[data-training-match-dialog]").close("existing");
-  await waitFor(() => api.calls("POST", /^training$/).length === 1);
-  expect(api.calls("POST", /^training$/)[0].body).toMatchObject({
-    attendeeId: "roster-person",
-    details: [{ lastName: "Rivera" }],
-  });
-  await waitFor(() => location.search === "?view=attendance");
-  expect(document.querySelector("#site-unsaved-dialog[open]")).toBeNull();
-});
+      },
+    });
+    await waitFor(() => document.querySelector('wa-input[name="search"]'));
+    await fill('wa-input[name="search"]', "Directory Manger");
+    await waitFor(() => document.querySelector("[data-action=reviewManager]"));
+    await click("[data-action=walkIn]");
+    await fill('wa-input[name="firstName"]', "Sample");
+    await fill('wa-input[name="lastName"]', "Riverra");
+    await fill('wa-input[name="email"]', "sample@example.invalid");
+    await fill('wa-select[name="role"]', "Site manager");
+    await fill("[data-walk-in-record=siteName] wa-input", "Synthetic Site");
+    await click("[data-walk-in-record=siteName] .btn-training-row");
+    await waitFor(
+      () =>
+        document.querySelector("[data-walk-in-record=program] wa-input")
+          ?.value === program.name,
+    );
+    expect($(".training-check-in-footer p").textContent).toBe(
+      t("training.checkInInvitationGuidance"),
+    );
+    await submit('[data-form="checkIn"]');
+    await waitFor(() => document.querySelector("[data-training-match-dialog]"));
+    expect(api.calls("POST", /^training$/)).toHaveLength(0);
+    expect($("[data-training-match-dialog] h2").textContent).toBe(
+      t("training.didYouMean"),
+    );
+    expect(
+      document.querySelector("[data-training-match-dialog] input"),
+    ).toBeNull();
+    $("[data-training-match-dialog]").close("existing");
+    await waitFor(() => api.calls("POST", /^training$/).length === 1);
+    expect(api.calls("POST", /^training$/)[0].body).toMatchObject({
+      attendeeId: "roster-person",
+      details: [
+        {
+          lastName: "Rivera",
+          role: "Site manager",
+          providerId: provider.providerId,
+          programId: program.programId,
+          siteId: site.siteId,
+          siteName: site.name,
+        },
+      ],
+    });
+    await waitFor(() => location.search === "?view=attendance");
+    expect(document.querySelector("#site-unsaved-dialog[open]")).toBeNull();
+  },
+);
 
 test("a closed session shows the closed notice without check-in controls", async () => {
   await mountAdmin(`/training/${session.id}?view=checkIn`, {
@@ -841,7 +990,11 @@ test.each(["xlsx", "csv"])(
       details: [contact],
     };
     const provider = { providerId: "provider-id", name: "Sample Provider" };
-    const program = { programId: "program-id", name: "Sample Program" };
+    const program = {
+      programId: "program-id",
+      name: "Sample Program",
+      providerId: provider.providerId,
+    };
     const site = { siteId: "site-id", name: "Sample Site" };
     let checkedIn;
     const { api } = await mountAdmin("/training", {
@@ -1086,12 +1239,22 @@ test("check-in validates contact details and protects a draft on cancel and tab 
               siteId: "site-1",
               name: details.siteName,
               providerName: details.provider,
+              providerId: "provider-1",
+              leadProgramId: "program-1",
             },
           ],
         },
       }));
       mock.on("GET", /^programs$/, () => ({
-        json: { programs: [{ programId: "program-1", name: details.program }] },
+        json: {
+          programs: [
+            {
+              programId: "program-1",
+              name: details.program,
+              providerId: "provider-1",
+            },
+          ],
+        },
       }));
       mock.on("GET", /^training\/[^?]+$/, () => ({
         json: { session, attendees: [], notes: [] },

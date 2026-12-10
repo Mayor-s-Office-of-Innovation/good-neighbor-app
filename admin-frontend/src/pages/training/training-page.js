@@ -12,6 +12,7 @@ import {
   trainingRoles,
   trainingCheckInRoles,
   isTrainingEmailValid,
+  requiresTrainingSite,
 } from "../../../../backend/src/lib/training-details.js";
 import { isUsPhoneValid } from "../../../../backend/src/lib/us-phone.js";
 import { escapeHtml as h } from "../../dom.js";
@@ -29,6 +30,13 @@ import "./training.css";
 
 const tr = (key, values) => h(t(`training.${key}`, values));
 const name = ({ firstName, lastName }) => `${firstName} ${lastName}`.trim();
+const attendeeContactKey = (details) =>
+  details.email?.trim()
+    ? JSON.stringify([
+        normalizeTrainingValue(name(details)),
+        details.email.trim().toLowerCase(),
+      ])
+    : "";
 const action = (label, value, attrs = "") =>
   `<button type="button" class="btn-secondary" data-action="${value}" ${attrs}>${tr(label)}</button>`;
 const submit = (label, disabled = false) =>
@@ -50,6 +58,7 @@ const errorKeys = {
   training_invalid_session: "invalidSession",
   training_roster_limit: "rosterLimit",
   training_invalid_details: "invalidDetails",
+  training_manager_search_unavailable: "managerSearchUnavailable",
   training_eventbrite_invalid_details: "eventbriteInvalidDetails",
   training_eventbrite_missing_sheet: "eventbriteMissingSheet",
   training_invalid_note: "invalidNote",
@@ -137,7 +146,10 @@ class TrainingPage extends HTMLElement {
     });
     const onCheckInEdit = (event) => {
       const form = event.target.closest?.('form[data-form="checkIn"]');
-      if (form) this.syncCheckInValidation(form);
+      if (form) {
+        if (!this.busy) this.feedback("");
+        this.syncCheckInValidation(form);
+      }
     };
     this.addEventListener("input", onCheckInEdit);
     this.addEventListener("input", (event) => {
@@ -312,13 +324,17 @@ class TrainingPage extends HTMLElement {
       this.renderMatches();
     const form = this.querySelector('form[data-form="checkIn"]');
     const walkIn = form && this.selection?.directory;
+    this.readWalkInRecords = null;
     this.readWalkInRecords = walkIn
       ? bindWalkInRecords(
           this,
           form,
           walkIn,
           this.selection.records,
-          () => this.syncCheckInValidation(form),
+          () => {
+            if (!this.busy) this.feedback("");
+            this.syncCheckInValidation(form);
+          },
           this.selection.rostered && !this.selection.eventbrite
             ? this.selection.details[0]
             : {},
@@ -338,8 +354,11 @@ class TrainingPage extends HTMLElement {
   }
 
   checkInDraftSnapshot(form) {
+    const values = new FormData(form);
+    // The read-only address can arrive after the form is ready.
+    values.delete("site");
     return JSON.stringify([
-      ...new FormData(form),
+      ...values,
       ...[...form.querySelectorAll("[data-record-search]")].map(
         (control) => control.value ?? "",
       ),
@@ -393,7 +412,8 @@ class TrainingPage extends HTMLElement {
       ? this.readWalkInRecords({ focus: false })
       : true;
     const ready = Boolean(
-      this.data?.session.status === "open" &&
+      !this.busy &&
+        this.data?.session.status === "open" &&
         value("firstName") &&
         value("lastName") &&
         emailValid &&
@@ -712,11 +732,9 @@ class TrainingPage extends HTMLElement {
       (record) => !rosterIds.has(record.id),
     );
     const existing = [...roster, ...checkedIn];
-    const emails = new Set(
+    const contactKeys = new Set(
       existing.flatMap((record) =>
-        record.details
-          .map((details) => details.email?.trim().toLowerCase())
-          .filter(Boolean),
+        record.details.map(attendeeContactKey).filter(Boolean),
       ),
     );
     const linkedPeople = new Set(checkedIn.map((record) => record.personId));
@@ -727,7 +745,7 @@ class TrainingPage extends HTMLElement {
           (record) =>
             !linkedPeople.has(record.id) &&
             !record.details.some((details) =>
-              emails.has(details.email?.trim().toLowerCase()),
+              contactKeys.has(attendeeContactKey(details)),
             ),
         )
         .map((record) => ({ ...record, manager: true })),
@@ -823,6 +841,7 @@ class TrainingPage extends HTMLElement {
       ${showSiteAddress ? input("site", current.site, "readonly") : ""}
       <div class="training-check-in-footer">
         ${!this.selection.rostered && !this.selection.personId ? `<p>${tr("checkInInvitationGuidance")}</p>` : ""}
+        <p data-check-in-status role="status"></p>
         <div class="training-actions">${submit("saveCheckIn", true)}${action("cancel", "cancel")}</div>
       </div>
     </form>`;
@@ -1112,7 +1131,9 @@ class TrainingPage extends HTMLElement {
         if (selection.rostered || selection.personId)
           return this.finishCheckIn(selection);
         const visit = this.visit;
-        await this.loadManagers();
+        await this.loadManagers().catch(() => {
+          throw new Error("training_manager_search_unavailable");
+        });
         if (visit !== this.visit) return;
         const candidates = possibleAttendeeMatches(
           this.searchRecords(),
@@ -1145,13 +1166,20 @@ class TrainingPage extends HTMLElement {
           (record) => record.id === candidate.id,
         );
         if (!baseline) return;
+        const [original] = baseline.details;
         if (baseline.eventbrite) {
           return this.finishCheckIn({
             id: baseline.id,
-            details: [{ ...selection.details[0], ...baseline.details[0] }],
+            details: [
+              {
+                ...confirmed,
+                firstName: original.firstName || confirmed.firstName,
+                lastName: original.lastName || confirmed.lastName,
+                email: original.email || confirmed.email,
+              },
+            ],
           });
         }
-        const [original] = baseline.details;
         const details = {
           ...original,
           firstName: original.firstName || confirmed.firstName,
@@ -1160,12 +1188,14 @@ class TrainingPage extends HTMLElement {
         };
         const records = this.checkInRecords(details, selection.directory);
         if (
+          details.role === confirmed.role &&
           records.provider &&
-          records.program &&
-          records.siteName &&
           records.provider.providerId === confirmed.providerId &&
-          records.program?.programId === confirmed.programId &&
-          records.siteName?.siteId === confirmed.siteId
+          (!requiresTrainingSite(details.role) ||
+            (records.program &&
+              records.siteName &&
+              records.program.programId === confirmed.programId &&
+              records.siteName.siteId === confirmed.siteId))
         ) {
           return this.finishCheckIn({
             id: baseline.id,
@@ -1174,9 +1204,9 @@ class TrainingPage extends HTMLElement {
                 ...details,
                 provider: records.provider.name,
                 providerId: confirmed.providerId,
-                program: records.program.name,
+                program: records.program?.name ?? "",
                 programId: confirmed.programId,
-                siteName: records.siteName.name,
+                siteName: records.siteName?.name ?? "",
                 siteId: confirmed.siteId,
               },
             ],
@@ -1321,11 +1351,26 @@ class TrainingPage extends HTMLElement {
               normalizeTrainingValue(details[nameField]),
         ),
       );
-    return {
-      provider: byIdOrName(directory.providers, "providerId", "provider"),
-      program: byIdOrName(directory.programs, "programId", "program"),
-      siteName: findTrainingSite(directory.sites, details),
-    };
+    const siteName = requiresTrainingSite(details.role)
+      ? findTrainingSite(directory.sites, details)
+      : undefined;
+    const provider = siteName?.providerId
+      ? directory.providers.find(
+          (record) => record.providerId === siteName.providerId,
+        )
+      : byIdOrName(directory.providers, "providerId", "provider");
+    const program = siteName?.leadProgramId
+      ? directory.programs.find(
+          (record) => record.programId === siteName.leadProgramId,
+        )
+      : byIdOrName(
+          directory.programs.filter(
+            (record) => !provider || record.providerId === provider.providerId,
+          ),
+          "programId",
+          "program",
+        );
+    return { provider, program, siteName };
   }
 
   handleAction({ action: kind, id, index }) {
@@ -1529,6 +1574,7 @@ class TrainingPage extends HTMLElement {
   statusMessage() {
     return (
       this.querySelector("dialog[open] [data-training-create-status]") ??
+      this.querySelector("[data-check-in-status]") ??
       this.querySelector("[data-training-status]")
     );
   }
@@ -1544,6 +1590,8 @@ class TrainingPage extends HTMLElement {
     this.busy = true;
     this.setAttribute("aria-busy", "true");
     this.feedback("working");
+    const checkInForm = this.querySelector('form[data-form="checkIn"]');
+    if (checkInForm) this.syncCheckInValidation(checkInForm);
     try {
       await work();
       if (
@@ -1589,6 +1637,8 @@ class TrainingPage extends HTMLElement {
       if (this.visit === visit) {
         this.busy = false;
         this.removeAttribute("aria-busy");
+        const form = this.querySelector('form[data-form="checkIn"]');
+        if (form) this.syncCheckInValidation(form);
       }
     }
   }

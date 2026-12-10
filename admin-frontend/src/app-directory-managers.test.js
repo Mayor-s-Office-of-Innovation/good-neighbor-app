@@ -37,6 +37,30 @@ function holdPeople(api) {
   return held;
 }
 
+test("directory search finds a Provider-only manager", async () => {
+  await mountAdmin("/providers?q=Harper%20Morgan", {
+    setup: (api) =>
+      api.on("GET", /^people$/, () => ({
+        json: {
+          people: [
+            {
+              personId: "person-provider-manager",
+              firstName: "Harper",
+              lastName: "Morgan",
+              email: "harper@example.invalid",
+              sources: [{ pk: "PROVIDER#v1", sk: "PROVIDER_MANAGER#manager" }],
+            },
+          ],
+        },
+      })),
+  });
+  await settle();
+  assert.match(
+    $(`${results} a[href="/providers/v1"]`).textContent,
+    /Harper Morgan/,
+  );
+});
+
 test("the new manager form shares a manager read the directory started", async () => {
   /** @type {any} */
   let held;
