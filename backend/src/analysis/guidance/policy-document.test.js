@@ -114,7 +114,7 @@ describe("policy editor validation", () => {
       ]),
     );
   });
-  it("allows explicit partial exceptions while requiring every rule to remain reachable", () => {
+  it("rejects overlaps even with explicit precedence and accepts disjoint ranges", () => {
     const d = examplePolicy();
     d.rules[0].order = 2;
     d.rules.push({
@@ -124,11 +124,15 @@ describe("policy editor validation", () => {
       severityMin: 5,
       overrides: ["EXAMPLE-1"],
     });
-    expect(validatePolicy(d).valid).toBe(true);
-    d.rules[1].severityMin = 1;
     expect(validatePolicy(d).issues).toContainEqual(
-      expect.objectContaining({ code: "unreachable", ruleId: "EXAMPLE-1" }),
+      expect.objectContaining({
+        code: "overlap",
+        ruleId: "EXAMPLE-1",
+        relatedRuleIds: ["EXAMPLE-2"],
+      }),
     );
+    d.rules[0].severityMax = 4;
+    expect(validatePolicy(d).valid).toBe(true);
   });
   it("finds a one-minute weekly gap and accepts complementary overnight schedules", () => {
     const d = examplePolicy();

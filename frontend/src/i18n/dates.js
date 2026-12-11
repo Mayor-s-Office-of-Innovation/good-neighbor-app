@@ -136,3 +136,31 @@ export function pacificDateKey(value) {
   const date = toDate(value);
   return date ? new Date(pacificDayStamp(date)).toISOString().slice(0, 10) : "";
 }
+
+/** Machine-readable value for a native date and time picker in the device timezone. @param {Date} date */
+export function localDateTimeInputValue(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
+}
+
+/** Find the instants represented by a device-local date and time picker value.
+ * @param {string} value
+ * @returns {string[]}
+ */
+export function localDateTimeInstants(value) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return [];
+  const wallTime = Date.parse(`${value}Z`);
+  if (!Number.isFinite(wallTime)) return [];
+  const day = 24 * 60 * 60 * 1000;
+  const offsets = new Set(
+    [wallTime - day, wallTime, wallTime + day].map((time) =>
+      new Date(time).getTimezoneOffset(),
+    ),
+  );
+  return [...offsets]
+    .map((offset) => new Date(wallTime + offset * 60_000))
+    .filter((date) => localDateTimeInputValue(date) === value)
+    .map((date) => date.toISOString())
+    .sort();
+}

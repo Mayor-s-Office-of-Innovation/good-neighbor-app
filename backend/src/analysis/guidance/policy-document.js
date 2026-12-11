@@ -436,15 +436,18 @@ export function validatePolicy(d, { translations = false } = {}) {
                 });
               else {
                 witnesses[result.rule.ruleId] ??= scenario;
-                const winner = d.rules.find((r) => r.id === result.rule.ruleId);
-                const others = matches.filter((r) => r.ruleId !== winner?.id);
-                for (const other of others)
-                  if (!winner?.overrides.includes(other.ruleId))
-                    once("overlap", `rules.${winner?.id}`, {
-                      ruleId: winner?.id,
-                      relatedRuleIds: [other.ruleId],
-                      scenario,
-                    });
+                for (const other of matches) {
+                  if (other.ruleId === result.rule.ruleId) continue;
+                  const [ruleId, relatedRuleId] = [
+                    result.rule.ruleId,
+                    other.ruleId,
+                  ].sort();
+                  once("overlap", `rules.${ruleId}`, {
+                    ruleId,
+                    relatedRuleIds: [relatedRuleId],
+                    scenario,
+                  });
+                }
               }
               if (coverage.length < 1000)
                 coverage.push({

@@ -440,6 +440,7 @@ describe("dashboard support", () => {
     [{ outcome: "live", query: "checks", siteId: "synthetic-site" }, "unknown"],
     [answered, "unknown"],
     [{ ...answered, sourceIds: ["WORKFLOW-01"] }, "answered"],
+    [{ ...answered, sourceIds: ["DASH-25", "WORKFLOW-05"] }, "answered"],
   ])(
     "accepts only known dashboard queries and sources: %j",
     async (value, outcome) => {
