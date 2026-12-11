@@ -60,7 +60,9 @@ export const createProgram = (event) =>
     if (!name) return jsonResponse(400, { error: "name_required" });
     if (!providerId) return jsonResponse(400, { error: "provider_required" });
     let firstStaff =
-      body.firstStaff === undefined ? null : normalizeContact(body.firstStaff);
+      body.firstStaff === undefined
+        ? null
+        : normalizeContact(body.firstStaff, { preserveEmail: true });
     if (firstStaff) {
       if (!firstStaff.firstName || !firstStaff.lastName)
         return jsonResponse(400, { error: "name_required" });
@@ -149,7 +151,7 @@ export const createProgram = (event) =>
       );
       if (source.Item?.status !== "active")
         return jsonResponse(400, { error: "invalid_staff_source" });
-      firstStaff = normalizeContact(source.Item);
+      firstStaff = normalizeContact(source.Item, { preserveEmail: true });
       if (
         !firstStaff.firstName ||
         !firstStaff.lastName ||
@@ -190,7 +192,10 @@ export const createProgram = (event) =>
       name,
       providerId,
       providerName: provider.Item.name,
-      contact: normalizeContact(body.contact ?? firstStaff),
+      contact:
+        body.contact == null && firstStaff
+          ? firstStaff
+          : normalizeContact(body.contact),
       status: "active",
       migrationPlaceholder: body.migrationPlaceholder === true,
       needsReview: body.needsReview === true,
@@ -461,7 +466,7 @@ export const createProgramUser = (event) =>
       : null;
     if (body.personId && selected?.status !== "active")
       return jsonResponse(404, { error: "person_not_found" });
-    const contact = normalizeContact(selected || body);
+    const contact = normalizeContact(selected || body, { preserveEmail: true });
     if (!contact.firstName || !contact.lastName) {
       return jsonResponse(400, { error: "name_required" });
     }
@@ -560,7 +565,7 @@ export const updateProgramUser = (event) =>
   adminOnly(event, async (body) => {
     const programId = event.pathParameters?.programId ?? "";
     const userId = event.pathParameters?.userId ?? "";
-    const contact = normalizeContact(body);
+    const contact = normalizeContact(body, { preserveEmail: true });
     if (!contact.firstName || !contact.lastName) {
       return jsonResponse(400, { error: "name_required" });
     }
@@ -1216,8 +1221,8 @@ function clean(value) {
     .slice(0, 200);
 }
 
-/** @param {unknown} value */
-function normalizeContact(value) {
+/** @param {unknown} value @param {{preserveEmail?: boolean}} [options] */
+function normalizeContact(value, { preserveEmail = false } = {}) {
   const contact = /** @type {Record<string, unknown>} */ (
     value && typeof value === "object" ? value : {}
   );
@@ -1226,13 +1231,15 @@ function normalizeContact(value) {
     lastName: clean(contact.lastName),
     phone: clean(contact.phone),
     phoneExtension: clean(contact.phoneExtension),
-    email: clean(contact.email).toLocaleLowerCase("en-US"),
+    email: preserveEmail
+      ? normalizeEmail(String(contact.email ?? ""))
+      : clean(contact.email).toLocaleLowerCase("en-US"),
   };
 }
 
 /** @param {string} value @returns {boolean} */
 function isEmail(value) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  return value.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 /** @param {unknown} provided @param {string} fallback */

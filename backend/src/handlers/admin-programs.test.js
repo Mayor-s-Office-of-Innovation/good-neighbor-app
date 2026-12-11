@@ -43,6 +43,8 @@ beforeEach(() => {
   vi.stubEnv("SETUP_CODE_VERIFIER_SECRET", "test-verifier-secret");
 });
 
+const longStaffEmail = `sam@${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(25)}.test`;
+
 describe("program administration", () => {
   it.each([0, 1, 2])(
     "reports a duplicate program after %s staff source guards",
@@ -270,7 +272,7 @@ describe("program administration", () => {
           Item: {
             firstName: "Sam",
             lastName: "Lee",
-            email: "sam@example.org",
+            email: longStaffEmail,
             status: "active",
             updatedAt: "version",
           },
@@ -287,9 +289,10 @@ describe("program administration", () => {
         event({ name: "New", providerId: "provider-1", existingStaff }),
       );
       expect(response.statusCode).toBe(201);
-      const user = JSON.parse(String(response.body)).user;
+      const { program, user } = JSON.parse(String(response.body));
       expect(user.staffSource).toMatchObject(existingStaff);
-      expect(user.email).toBe("sam@example.org");
+      expect(user.email).toBe(longStaffEmail);
+      expect(program.contact.email).toBe(longStaffEmail);
       /** @type {any[]} */
       const items =
         send.mock.calls[send.mock.calls.length - 1][0].input.TransactItems;
@@ -652,6 +655,63 @@ describe("program administration", () => {
       status: "active",
       siteAssignmentCount: 0,
     });
+  });
+
+  it("preserves a long email when assigning and editing an existing person", async () => {
+    const email = longStaffEmail;
+    const person = {
+      pk: "PEOPLE",
+      sk: "PERSON#person-1",
+      personId: "person-1",
+      firstName: "Sam",
+      lastName: "Lee",
+      email,
+      phone: "",
+      phoneExtension: "",
+      status: "active",
+      revision: "person-revision",
+      sources: [],
+    };
+    send
+      .mockResolvedValueOnce({ Item: person })
+      .mockResolvedValueOnce({
+        Item: { programId: "program-1", status: "active" },
+      })
+      .mockResolvedValueOnce({});
+    const created = await call(
+      createProgramUser,
+      event({ personId: person.personId }, { programId: "program-1" }),
+    );
+    expect(created.statusCode).toBe(201);
+    const { user } = JSON.parse(String(created.body));
+    expect(user.email).toBe(email);
+    const initialWrites = send.mock.calls[2][0].input.TransactItems;
+    expect(initialWrites[0].Put.Item.email).toBe(email);
+    const linked = initialWrites[1].Put.Item;
+
+    send
+      .mockResolvedValueOnce({ Item: user })
+      .mockResolvedValueOnce({ Item: linked })
+      .mockResolvedValueOnce({ Item: user })
+      .mockResolvedValueOnce({});
+    const updated = await call(
+      updateProgramUser,
+      event(
+        { firstName: "Sam", lastName: "Lee", email, phone: "415-555-0100" },
+        { programId: "program-1", userId: user.userId },
+      ),
+    );
+    expect(updated.statusCode).toBe(200);
+    expect(JSON.parse(String(updated.body)).user.email).toBe(email);
+    /** @type {any[]} */
+    const updatedWrites = send.mock.calls[6][0].input.TransactItems;
+    expect(
+      updatedWrites.find(({ Put }) => Put?.Item.sk === person.sk).Put.Item
+        .email,
+    ).toBe(email);
+    expect(
+      updatedWrites.find(({ Put }) => Put?.Item.sk === user.sk).Put.Item.email,
+    ).toBe(email);
   });
 
   it("rejects a program contact without a valid email", async () => {
