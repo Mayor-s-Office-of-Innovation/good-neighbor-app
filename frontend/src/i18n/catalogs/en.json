@@ -1138,6 +1138,7 @@
   "admin.policy.ruleNumberLabel": "Rule {number}",
   "admin.policy.ruleSummary.answer": ", and the user answers “{answer}” to the question “{question}”",
   "admin.policy.ruleSummary.inProgress": "When the user marks the action complete, the issue moves to In progress. The user can mark it resolved later.",
+  "admin.policy.ruleSummary.instructionPeriod": ".",
   "admin.policy.ruleSummary.range": "If the app detects {category} at severity {min}–{max}{answerCondition}, the user is told “{instruction}{instructionEnd}” This is a “{action}” action type.",
   "admin.policy.ruleSummary.resolved": "When the user marks the action complete, the issue moves to History as resolved.",
   "admin.policy.ruleSummary.schedule": "This rule applies on {days}, from {start} to {end} Pacific time.",

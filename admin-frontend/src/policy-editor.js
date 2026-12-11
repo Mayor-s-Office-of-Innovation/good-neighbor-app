@@ -1368,7 +1368,9 @@ class PolicyEditor extends HTMLElement {
               min: rule.severityMin,
               max: rule.severityMax,
               instruction,
-              instructionEnd: /[.!?…]$/.test(instruction) ? "" : ".",
+              instructionEnd: /[.!?…。！？]$/.test(instruction)
+                ? ""
+                : t("admin.policy.ruleSummary.instructionPeriod"),
               answerCondition,
               action: t(`admin.policy.action.${rule.actionType}`).toLowerCase(),
             },
