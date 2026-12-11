@@ -298,15 +298,54 @@ test("category and rule tables lead to stacked saved edits", async ({
   );
   await page.locator('[data-category-rules="litter"]').click();
   await expect(page.locator("#policy-rules-table tbody tr")).toHaveCount(2);
+  const breadcrumb = page.locator("#policy-progress + .policy-breadcrumb");
+  await expect(breadcrumb.locator("#policy-back")).toHaveText(
+    t("admin.policy.title"),
+  );
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText(
+    "Example category name",
+  );
+  const summaries = page.locator(".policy-rule-summary li");
+  await expect(summaries).toHaveCount(2);
+  await expect(summaries.first()).toContainText(
+    t("admin.policy.ruleSummary.range", {
+      category: "Example category name",
+      min: 1,
+      max: 2,
+      instruction: "Clean up the litter.",
+      instructionEnd: "",
+      answerCondition: "",
+      action: t("admin.policy.action.site").toLowerCase(),
+    }),
+  );
+  await expect(summaries.first()).toContainText(
+    t("admin.policy.ruleSummary.resolved"),
+  );
+  await expect(summaries.last()).toContainText(
+    t("admin.policy.ruleSummary.inProgress"),
+  );
+
   await page.locator('[data-edit-rule="LITTER-1"]').click();
   await expect(page.locator('[data-path="rules/0/label"]')).toBeVisible();
   await page.locator("#policy-cancel").click();
   await expect(page.locator("#policy-rules-table")).toBeVisible();
+  const observation = page.locator('wa-input[type="datetime-local"] input');
+  await observation.fill("");
+  await expect(page.locator("#policy-preview")).toBeDisabled();
+  const selectedTime = "2026-07-08T09:30";
+  await observation.fill(selectedTime);
+  const preview = page.waitForRequest((request) =>
+    request.url().endsWith("/policy/preview"),
+  );
   await page.locator("#policy-preview").click();
+  expect((await preview).postDataJSON().scenario.reportedAt).toBe(
+    await page.evaluate((value) => new Date(value).toISOString(), selectedTime),
+  );
   await expect(
     page.getByRole("heading", { name: t("admin.policy.result.outcome") }),
   ).toBeVisible();
-  await page.locator("#policy-back").click();
+  await breadcrumb.locator("#policy-back").focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator('[data-policy-stage="validate"]')).toBeDisabled();
   await expect(page.locator('[data-policy-stage="publish"]')).toBeDisabled();
 });
@@ -316,6 +355,27 @@ test("Cancel and Back guard edits and restore shared question changes", async ({
 }) => {
   await setup(page);
   await page.locator('[data-category-rules="bulky-items"]').click();
+  const summaries = page.locator(".policy-rule-summary li > p:first-child");
+  await expect(summaries.first()).toHaveText(
+    t("admin.policy.ruleSummary.range", {
+      category: "Bulky items",
+      min: 1,
+      max: 5,
+      instruction: "Call Recology for pickup.",
+      instructionEnd: "",
+      answerCondition: t("admin.policy.ruleSummary.answer", {
+        answer: t("common.yes"),
+        question: "Are these items from your site?",
+      }),
+      action: t("admin.policy.action.phone").toLowerCase(),
+    }),
+  );
+  await expect(summaries.last()).toContainText(
+    t("admin.policy.ruleSummary.answer", {
+      answer: t("common.no"),
+      question: "Are these items from your site?",
+    }),
+  );
   await page.locator('[data-edit-rule="BULKY-1"]').click();
   const prompt = page.locator('[data-path$="/prompt"] textarea');
   const before = await prompt.inputValue();
@@ -483,6 +543,35 @@ test("new records save to their tables and browser Back protects an in-progress 
   );
 });
 
+test("draft rules show conflicts while editing and in the table", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.locator('[data-category-rules="bulky-items"]').click();
+  await expect(page.locator("[data-conflicting-rule]")).toHaveCount(0);
+  await page.locator("#policy-back").click();
+  await page.locator('[data-category-rules="litter"]').click();
+  await page.locator("#policy-add-rule").click();
+  await page
+    .locator('[data-path$="/label"] textarea')
+    .fill("Ask the City to clean the street.");
+  const conflicts = page.locator("#policy-rule-conflicts");
+  const ruleNumber = (number) => t("admin.policy.ruleNumberLabel", { number });
+  await expect(conflicts).toContainText(ruleNumber(1));
+  await expect(conflicts).toContainText(ruleNumber(2));
+  await page.locator('[data-path$="/severityMin"] input').fill("5");
+  await expect(conflicts).not.toContainText(ruleNumber(1));
+  await expect(conflicts).toContainText(ruleNumber(2));
+  await page.locator("#policy-done").click();
+  await expect(
+    page.locator("#policy-rules-table [data-rule-number]"),
+  ).toHaveText(["1", "2", "3"]);
+  await expect(page.locator("[data-conflicting-rule]")).toHaveCount(2);
+  await expect(page.locator('[data-conflicting-rule="LITTER-2"]')).toHaveText(
+    t("admin.policy.ruleConflictsWith", { rules: ruleNumber(3) }),
+  );
+});
+
 test("copied live translations do not unlock the translation stage", async ({
   page,
 }) => {
@@ -577,6 +666,53 @@ test("translations opens the map and lets supervisors review suggestions", async
   }
 });
 
+test("explains action types and sets the filing agency when an action changes", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.locator('[data-category-rules="litter"]').click();
+  const help = page.locator("#policy-action-type-help");
+  await help.press("Enter");
+  const dialog = page.getByRole("dialog", {
+    name: t("admin.policy.actionTypeHelpTitle"),
+  });
+  for (const type of ["site", "phone", "ticket"])
+    await expect(dialog).toContainText(
+      t(`admin.policy.actionTypeHelp.${type}`),
+    );
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(help).toBeFocused();
+
+  await page.locator('[data-edit-rule="LITTER-1"]').click();
+  await expect(
+    page.getByText(t("admin.policy.severityRangeHelp")),
+  ).toBeVisible();
+  await expect(
+    page.locator(
+      '[data-path$="/agencyCode"], [data-path$="/order"], [data-path$="/overrides"]',
+    ),
+  ).toHaveCount(0);
+  const saved = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/policy/draft") &&
+      request.method() === "PUT" &&
+      request.postDataJSON().document.rules[0].actionType === "ticket",
+  );
+  await page
+    .locator('[data-path="rules/0/actionType"]')
+    .getByRole("combobox")
+    .click();
+  await page
+    .getByRole("option", { name: t("admin.policy.action.ticket"), exact: true })
+    .click();
+  expect((await saved).postDataJSON().document.rules[0]).toMatchObject({
+    actionType: "ticket",
+    agencyCode: "",
+    order: 1,
+  });
+});
+
 test("changing the agency preset clears translations for the old agency", async ({
   page,
 }) => {
@@ -589,6 +725,16 @@ test("changing the agency preset clears translations for the old agency", async 
 
   await page.locator('[data-category-rules="litter"]').click();
   await page.locator('[data-edit-rule="LITTER-1"]').click();
+  await page
+    .getByRole("button", {
+      name: t("admin.policy.fieldInformation", {
+        field: t("admin.policy.routingPreset"),
+      }),
+    })
+    .click();
+  await expect(
+    page.getByText(t("admin.policy.help.routingPreset"), { exact: true }),
+  ).toBeVisible();
   await page
     .locator("summary")
     .filter({ hasText: t("admin.policy.translations") })
@@ -603,9 +749,16 @@ test("changing the agency preset clears translations for the old agency", async 
     .filter(Boolean)
     .join(" ");
   await preset.getByRole("combobox").click();
-  await page
-    .getByRole("option", { name: replacementLabel, exact: true })
-    .click();
+  const option = preset.getByRole("option", {
+    name: replacementLabel,
+    exact: true,
+  });
+  const presetValue = await option.getAttribute("value");
+  await option.click();
+  await expect(preset).toHaveJSProperty("value", presetValue);
+  await expect(page.locator('[data-path$="/agency"] input')).toHaveValue(
+    replacement?.agency ?? "",
+  );
 
   const saved = page.waitForRequest(
     (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
@@ -617,6 +770,9 @@ test("changing the agency preset clears translations for the old agency", async 
     );
   expect(edited.rules.find((r) => r.id === "LITTER-1")?.agency).toBe(
     replacement?.agency,
+  );
+  expect(edited.rules.find((r) => r.id === "LITTER-1")?.phone).toBe(
+    replacement?.phone,
   );
   expect(edited.translations.es["rule.LITTER-1.agency"]).not.toBe(
     "Synthetic reviewed translation for the old agency",
@@ -850,13 +1006,51 @@ test("keyboard publication and rollback update release history", async ({
   );
 });
 
+test.describe("Pacific scenario times", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  test("rejects a DST gap and requires a choice in a repeated hour", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.locator('[data-category-rules="litter"]').click();
+    const time = page.locator("#scenario-time input");
+    const preview = page.locator("#policy-preview");
+    await time.fill("2026-03-08T02:30");
+    await expect(page.locator("#scenario-time-options")).toContainText(
+      t("admin.policy.scenarioTimeInvalid"),
+    );
+    await expect(preview).toBeDisabled();
+    await time.fill("2026-11-01T01:30");
+    await expect(preview).toBeDisabled();
+    await page.locator("#scenario-occurrence").selectOption({
+      label: t("admin.policy.scenarioTimeSecond"),
+    });
+    const request = page.waitForRequest((entry) =>
+      entry.url().endsWith("/policy/preview"),
+    );
+    await preview.click();
+    expect((await request).postDataJSON().scenario.reportedAt).toBe(
+      "2026-11-01T09:30:00.000Z",
+    );
+  });
+});
+
 test("a validation issue opens its category for editing", async ({ page }) => {
   await setup(page);
   await page.route("**/policy/validate", async (route) => {
     await route.fulfill({
       json: {
         valid: false,
-        issues: [{ code: "required", path: "categories.litter.definition" }],
+        issues: [
+          { code: "required", path: "categories.litter.definition" },
+          {
+            code: "overlap",
+            path: "rules.LITTER-1",
+            ruleId: "LITTER-1",
+            relatedRuleIds: ["LITTER-2"],
+          },
+        ],
         witnesses: {},
         coverage: [],
       },
@@ -871,7 +1065,15 @@ test("a validation issue opens its category for editing", async ({ page }) => {
   await expect(page.locator("#policy-validation-title")).toHaveText(
     t("admin.policy.problems"),
   );
-  await page.locator('[data-issue-category="litter"]').click();
+  await expect(page.locator("#policy-validation")).toContainText(
+    t("admin.policy.issue.overlap", {
+      first: t("admin.policy.ruleNumberLabel", { number: 1 }),
+      second: t("admin.policy.ruleNumberLabel", { number: 2 }),
+    }),
+  );
+  await page
+    .locator('[data-issue-category="litter"][data-issue-rule=""]')
+    .click();
   await expect(
     page.locator('#policy-progress [aria-current="step"]'),
   ).toHaveText(t("admin.policy.edit"));
@@ -898,6 +1100,28 @@ test("resets a stale shared draft after confirmation", async ({ page }) => {
   await expect(page.locator("#policy-categories-table")).not.toContainText(
     "Stale draft title",
   );
+});
+
+test("removing a rule requires confirmation", async ({ page }) => {
+  await setup(page);
+  await page.locator('[data-category-rules="litter"]').click();
+  await page.locator('[data-edit-rule="LITTER-1"]').click();
+  const remove = page.locator("#policy-remove-rule");
+  const dialog = page.getByRole("dialog", {
+    name: t("admin.policy.retireRule"),
+  });
+  await remove.click();
+  const cancel = dialog.getByRole("button", { name: t("admin.policy.cancel") });
+  await expect(cancel).toBeFocused();
+  await cancel.click();
+  await expect(remove).toBeFocused();
+  await remove.click();
+  await dialog
+    .getByRole("button", { name: t("admin.policy.retireRule") })
+    .click();
+  await page.locator("#policy-done").click();
+  await expect(page.locator('[data-edit-rule="LITTER-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-edit-rule="LITTER-2"]')).toBeVisible();
 });
 
 test("restore pauses autosave and deletion returns to the live rubric", async ({

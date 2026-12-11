@@ -122,8 +122,8 @@ export const dashboardSources = [
   ],
   [
     "25",
-    "How do I work on guidance policies?",
-    "Compliance supervisors open Policies under System. Work in a draft, review the rules and translations, preview scenarios and validate before preparing a release. Review release history and the activation controls separately from editing a draft.",
+    "What is the rubric and who can edit it?",
+    "The Good Neighbor rubric guides which street conditions the app identifies and what actions it recommends. Categories describe what the app looks for. Response rules use factors such as severity, time of observation, and answers to Yes/No questions to select a task instruction and action type. Compliance supervisors can open System → Categories and rules where the editor is enabled. The Live tab shows the rubric in use, Draft is for editing, and Releases shows publication history.",
   ],
   [
     "26",
