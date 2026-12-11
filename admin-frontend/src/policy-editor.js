@@ -274,13 +274,22 @@ class PolicyEditor extends HTMLElement {
     )?.[1];
     if (liveSource !== source || liveSource === undefined) {
       invalidatePolicyTranslations(this.document, field);
-      return;
+    } else {
+      for (const [locale, translations] of Object.entries(live.translations)) {
+        if (translations[field])
+          (this.document.translations[locale] ??= {})[field] ??=
+            translations[field];
+      }
     }
-    for (const [locale, translations] of Object.entries(live.translations)) {
-      if (translations[field])
-        (this.document.translations[locale] ??= {})[field] ??=
-          translations[field];
-    }
+    const editor = this.querySelector(
+      `[data-translation-field="${CSS.escape(field)}"]`,
+    );
+    if (!editor) return;
+    editor.querySelector("legend").textContent = source || field;
+    editor.querySelectorAll("wa-textarea[data-locale]").forEach((control) => {
+      control.value =
+        this.document.translations[control.dataset.locale]?.[field] ?? "";
+    });
   }
 
   scheduleAutosave() {
@@ -1842,7 +1851,7 @@ class PolicyEditor extends HTMLElement {
     return `<div id="policy-inline-suggestions">${this.inlineSuggestions(fields)}</div>${fields
       .map(
         ([key, source]) =>
-          `<fieldset><legend>${e(source || key)}</legend>${POLICY_LOCALES.map((locale) => `<wa-textarea label="${text(`locale.${locale}`)}" data-translation="${e(key)}" data-locale="${locale}" value="${e(this.document.translations[locale]?.[key] ?? "")}"></wa-textarea>`).join("")}</fieldset>`,
+          `<fieldset data-translation-field="${e(key)}"><legend>${e(source || key)}</legend>${POLICY_LOCALES.map((locale) => `<wa-textarea label="${text(`locale.${locale}`)}" data-translation="${e(key)}" data-locale="${locale}" value="${e(this.document.translations[locale]?.[key] ?? "")}"></wa-textarea>`).join("")}</fieldset>`,
       )
       .join("")}`;
   }

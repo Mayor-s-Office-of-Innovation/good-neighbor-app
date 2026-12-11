@@ -556,6 +556,7 @@ test("draft rules show conflicts while editing and in the table", async ({
     .locator('[data-path$="/label"] textarea')
     .fill("Ask the City to clean the street.");
   const conflicts = page.locator("#policy-rule-conflicts");
+  /** @param {number} number */
   const ruleNumber = (number) => t("admin.policy.ruleNumberLabel", { number });
   await expect(conflicts).toContainText(ruleNumber(1));
   await expect(conflicts).toContainText(ruleNumber(2));
@@ -739,11 +740,14 @@ test("changing the agency preset clears translations for the old agency", async 
     .locator("summary")
     .filter({ hasText: t("admin.policy.translations") })
     .click();
-  await page
-    .locator(
-      '[data-translation="rule.LITTER-1.agency"][data-locale="es"] textarea',
-    )
-    .fill("Synthetic reviewed translation for the old agency");
+  const agencyTranslations = page.locator(
+    '[data-translation-field="rule.LITTER-1.agency"]',
+  );
+  const spanish = agencyTranslations.locator('[data-locale="es"] textarea');
+  await spanish.fill("Synthetic reviewed translation for the old agency");
+  await expect(agencyTranslations.locator("legend")).toHaveText(
+    rule?.agency ?? "",
+  );
   const preset = page.locator("#policy-agency-preset");
   const replacementLabel = [replacement?.agency, replacement?.phone]
     .filter(Boolean)
@@ -759,6 +763,10 @@ test("changing the agency preset clears translations for the old agency", async 
   await expect(page.locator('[data-path$="/agency"] input')).toHaveValue(
     replacement?.agency ?? "",
   );
+  await expect(agencyTranslations.locator("legend")).toHaveText(
+    replacement?.agency ?? "",
+  );
+  await expect(spanish).toHaveValue("");
 
   const saved = page.waitForRequest(
     (r) => r.url().endsWith("/policy/draft") && r.method() === "PUT",
