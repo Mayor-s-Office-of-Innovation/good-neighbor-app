@@ -168,7 +168,8 @@
   border-radius: inherit;
   background: color-mix(in srgb, #fff 92%, transparent);
   font-weight: 650;
-  color: var(--text, #171717);
+  /* The same success green as the app's Updated ✓ confirmation. */
+  color: var(--wa-color-success-on-quiet, var(--c-ok, #0a5027));
 }
 
 .cl-sheet {
