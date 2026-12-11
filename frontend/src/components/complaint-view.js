@@ -28,6 +28,7 @@ import {
   createComplaint,
   deleteComplaint,
   deleteComplaintArtifact,
+  fetchHome,
   getComplaint,
   getComplaintMediaUrl,
   listComplaints,
@@ -36,6 +37,12 @@ import {
   registerComplaintArtifact,
   retryComplaint,
 } from "../services/api.js";
+import { showToast } from "../state/toasts.js";
+import {
+  complaintLinkSection,
+  bindComplaintLink,
+  flashLinked,
+} from "./complaint-link.js";
 
 const ACCEPT = ".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.txt";
 const DESCRIPTION_MAX = 4000;
@@ -739,6 +746,7 @@ ${escapeHtml(draft.description)}</textarea
       });
       if (draft !== activeDraft) return;
       draft = null;
+      showToast({ title: t("complaints.toast.logged"), message: "" });
       if (this.isConnected) backOrNavigate("/complaints");
     } catch {
       activeDraft.submitError = "complaints.submitError";
@@ -746,8 +754,33 @@ ${escapeHtml(draft.description)}</textarea
     }
   }
 
-  async _renderDetail(id) {
-    this.innerHTML = `<div class="flow complaints"><p>${escapeHtml(t("common.loading"))}</p></div>`;
+  // The four home worklists, flattened: the pool the link block offers.
+  async _linkableTasks() {
+    try {
+      const { tasks = {} } = await fetchHome({
+        sections: ["open", "in_progress", "completing", "completed"],
+      });
+      const seen = new Set();
+      const pool = [];
+      for (const key of ["open", "in_progress", "completing", "completed"]) {
+        for (const item of tasks[key]?.items || []) {
+          if (!item?.taskId || seen.has(item.taskId)) continue;
+          seen.add(item.taskId);
+          pool.push(item);
+        }
+      }
+      return pool;
+    } catch {
+      // The complaint still renders; the link block simply stays away.
+      return [];
+    }
+  }
+
+  async _renderDetail(id, { justLinked = false, quiet = false } = {}) {
+    // Quiet re-renders keep the current screen (the slot's own "Linking…"
+    // state) until the fresh data is ready, instead of flashing a loader.
+    if (!quiet)
+      this.innerHTML = `<div class="flow complaints"><p>${escapeHtml(t("common.loading"))}</p></div>`;
     let response;
     try {
       response = await getComplaint(id);
@@ -767,10 +800,16 @@ ${escapeHtml(draft.description)}</textarea
       return;
     }
     const { complaint, artifacts } = response;
+    const tasks = await this._linkableTasks();
+    if (!this.isConnected) return;
     this.innerHTML = html`<div class="flow complaints">
       ${this._topbar(complaint.label)}
       <p class="complaint-detail__time">
-        ${escapeHtml(formatMonthDayTime(complaint.createdAt))}
+        ${escapeHtml(
+          t("complaints.loggedAt", {
+            time: formatMonthDayTime(complaint.createdAt),
+          }),
+        )}
       </p>
       <p class="complaint-detail__copy">
         ${escapeHtml(complaint.detail || "")}
@@ -784,6 +823,7 @@ ${escapeHtml(draft.description)}</textarea
           )
           .join("")}
       </ul>
+      ${complaintLinkSection({ complaint, tasks })}
       <p
         class="complaint-compose__error"
         data-media-error
@@ -792,6 +832,13 @@ ${escapeHtml(draft.description)}</textarea
       ></p>
     </div>`;
     this._bindBack("/complaints");
+    bindComplaintLink(this, {
+      complaint,
+      tasks,
+      onChange: (linked) =>
+        void this._renderDetail(id, { justLinked: linked, quiet: true }),
+    });
+    if (justLinked) flashLinked(this);
     this.querySelectorAll("[data-media]").forEach((button) =>
       button.addEventListener("click", async () => {
         button.disabled = true;
