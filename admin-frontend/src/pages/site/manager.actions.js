@@ -13,7 +13,7 @@ import {
 } from "../../admin-error-messages.js";
 import { attachCreatedEnrollmentUrl } from "../../enrollment-links.js";
 import { beginEnrollmentRequest } from "../../enrollment-request.js";
-import { createAndAssignManager } from "./pending-manager.js";
+import { personRequestId } from "./person-create-request.js";
 import { navigate } from "../../router.js";
 import { copyEnrollmentLink } from "../enrollment-code.actions.js";
 import { formValue, showFormSaveError } from "../../form-state.js";
@@ -66,13 +66,14 @@ export const siteManagerActions = {
       .flatMap((detail) =>
         (detail.users || []).flatMap((user) => {
           if (user.status === "inactive") return [];
-          const assignedSites = memberships.filter(
-            (membership) =>
-              membership.userId === user.userId ||
-              (!membership.userId &&
-                membership.leadProgramId === detail.program.programId &&
-                String(membership.email || "").toLowerCase() ===
-                  String(user.email || "").toLowerCase()),
+          const assignedSites = memberships.filter((membership) =>
+            membership.personId
+              ? membership.personId === user.personId
+              : membership.userId === user.userId ||
+                (!membership.userId &&
+                  membership.leadProgramId === detail.program.programId &&
+                  String(membership.email || "").toLowerCase() ===
+                    String(user.email || "").toLowerCase()),
           );
           if (user.siteManager !== true && !assignedSites.length) return [];
           return [
@@ -338,18 +339,43 @@ export const siteManagerRecordActions = {
           }
         : {}),
     };
-    const id = current?.personId || form.dataset.createdPersonId;
-    const { person } = id
-      ? await adminApi.updatePerson(id, values)
-      : await adminApi.createPerson(values);
-    form.dataset.createdPersonId = person.personId;
-    feedback.changed();
     const selected = supervisor
       ? data.getAll("manager-site-id").map(String)
       : (current?.assignedSites || []).map((s) => s.siteId);
     const existing = (form.confirmedAssignments ||= new Map(
       (current?.assignedSites || []).map((s) => [s.siteId, s]),
     ));
+    const id = current?.personId || form.dataset.createdPersonId;
+    const firstSite = selected[0];
+    const createValues = {
+      ...values,
+      ...(data.has("allow-shared-person-email")
+        ? { allowSharedEmail: true }
+        : {}),
+    };
+    const saved = id
+      ? await adminApi.updatePerson(id, values)
+      : firstSite
+        ? await adminApi.createPersonAtSite(
+            firstSite,
+            createValues,
+            personRequestId(form, firstSite, createValues),
+          )
+        : await adminApi.createPerson({
+            ...createValues,
+            requestId: personRequestId(form, "", createValues),
+          });
+    const { person } = saved;
+    if (saved.membership) {
+      const site = this.state.sites.find((s) => s.siteId === firstSite);
+      existing.set(firstSite, {
+        ...saved.membership,
+        siteName: site?.name,
+        leadProgramId: site?.leadProgramId,
+      });
+    }
+    form.dataset.createdPersonId = person.personId;
+    feedback.changed();
     for (const siteId of selected) {
       if (existing.has(siteId)) continue;
       // Reconcile a prior uncertain write before retrying; never create twice.
@@ -535,7 +561,6 @@ export const siteManagerAccessActions = {
       save.disabled = true;
       cancel.disabled = true;
       const siteId = this.state.site.siteId;
-      const programId = this.state.site.leadProgramId;
       const visit = this.visit;
       let assignedMembership;
       let emailRequested = false;
@@ -550,56 +575,22 @@ export const siteManagerAccessActions = {
           email: formValue(data, "new-manager-email"),
           siteManager: true,
         };
-        this.pendingManagerCreations ||= new Map();
-        const pendingUser = this.pendingManagerCreations.get(
-          JSON.stringify([siteId, programId, values]),
+        if (data.has("allow-shared-person-email"))
+          values.allowSharedEmail = true;
+        const result = await adminApi.createPersonAtSite(
+          siteId,
+          values,
+          personRequestId(form, siteId, values),
         );
-        if (pendingUser) {
-          feedback.changed();
-          form.dataset.createdUser = JSON.stringify(pendingUser);
-        }
-        await createAndAssignManager(
-          this.pendingManagerCreations,
-          { siteId, programId, values },
-          {
-            createProgramUser: async (...args) => {
-              const created = await adminApi.createPerson({
-                ...args[1],
-                siteId,
-              });
-              const result = {
-                user: { ...created.person, userId: created.person.personId },
-              };
-              feedback.changed();
-              form.dataset.createdUser = JSON.stringify(result.user);
-              return result;
-            },
-            createManagerMembership: async (
-              siteId,
-              name,
-              email,
-              programId,
-              userId,
-            ) => {
-              const assigned = await adminApi.assignPersonToSite(siteId, {
-                personId: userId,
-                name,
-                email,
-              });
-              assignedMembership = assigned?.membership;
-              return assigned;
-            },
-          },
-        );
+        assignedMembership = result.membership;
+        feedback.changed();
         feedback.success();
         this.catalog.invalidate("managers");
       } catch (error) {
         feedback.failure(error);
         showFormSaveError(
           form,
-          form.dataset.createdUser
-            ? t("admin.siteManagers.assignmentError")
-            : adminErrorMessage(error, t, t("admin.programs.staffSaveError")),
+          adminErrorMessage(error, t, t("admin.programs.staffSaveError")),
         );
         delete form.dataset.saving;
         save.disabled = false;

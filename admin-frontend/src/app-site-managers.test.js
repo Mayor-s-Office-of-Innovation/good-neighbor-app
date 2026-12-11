@@ -224,7 +224,8 @@ test("adding a manager creates the person and opens the new record", async () =>
   await click(saveButton());
   assert.equal(window.location.pathname, "/managers/person-4");
   assert.equal(title(), "Riley New");
-  const body = api.calls("POST", /^people$/)[0].body;
+  const body = api.calls("POST", /^sites\/s3\/manager-memberships$/)[0].body
+    .newPerson;
   assert.equal(body.firstName, "Riley");
   assert.equal(body.primaryProgramId, "");
 });
@@ -249,10 +250,13 @@ test("a new manager whose second Site fails retries only that Site, as the same 
   assert.equal(saveError(), t("admin.toast.requestFailed"));
   await click(saveButton());
   assert.equal(saveError(), "");
-  assert.equal(api.calls("POST", /^people$/).length, 1);
-  assert.equal(api.calls("GET", /^sites\/s1\/manager-memberships$/).length, 1);
-  assert.equal(api.calls("POST", /^sites\/s1\/manager-memberships$/).length, 1);
-  assert.equal(api.calls("POST", /^sites\/s3\/manager-memberships$/).length, 2);
+  assert.equal(api.calls("POST", /^people$/).length, 0);
+  const initial = api.calls("POST", /^sites\/s1\/manager-memberships$/);
+  assert.equal(initial.length, 1);
+  assert.ok(initial[0].body.newPerson);
+  const additional = api.calls("POST", /^sites\/s3\/manager-memberships$/);
+  assert.equal(additional.length, 2);
+  assert.equal(additional[0].body.personId, additional[1].body.personId);
 });
 
 test("renaming a person manager keeps their Sites without rereading them", async () => {

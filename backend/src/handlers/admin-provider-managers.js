@@ -8,6 +8,7 @@ import { provisioningVerifier } from "./setup-codes.js";
 import {
   getPerson,
   personKey,
+  personEmailChange,
   personRecord,
   personPut,
   updatePersonRecord,
@@ -187,6 +188,9 @@ export const createProviderManager = (event) =>
           });
       }
     }
+    const emailChange = existingPerson ? null : await personEmailChange(email);
+    if (emailChange?.matches.length)
+      return jsonResponse(409, { error: "person_email_in_use" });
     const person = existingPerson
       ? {
           ...existingPerson,
@@ -213,6 +217,7 @@ export const createProviderManager = (event) =>
         new TransactWriteCommand({
           TransactItems: [
             personPut(person, existingPerson?.revision),
+            ...(emailChange ? [emailChange.write] : []),
             put(item),
             put(emailDirectory(item, now)),
             ...(emailGuard
@@ -274,7 +279,15 @@ export const updateProviderManager = (event) =>
       const person = await getPerson(manager.personId);
       if (!person || person.status === "inactive")
         return jsonResponse(409, { error: "person_not_found" });
-      await updatePersonRecord(person, input.value || {}, actorId(event));
+      try {
+        await updatePersonRecord(person, input.value || {}, actorId(event));
+      } catch (error) {
+        if (error instanceof Error && error.message === "person_email_in_use")
+          return jsonResponse(409, { error: "person_email_in_use" });
+        if (isConflict(error))
+          return jsonResponse(409, { error: "provider_manager_conflict" });
+        throw error;
+      }
       return jsonResponse(200, {
         manager: publicManager({ ...manager, ...input.value }),
       });

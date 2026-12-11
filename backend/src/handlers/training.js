@@ -307,6 +307,7 @@ export const trainingSession = (event) =>
         return jsonResponse(200, { unchanged: true });
       if (cursor && !/^LIVE#(?:ATTENDEE|NOTE)#[0-9a-f-]{36}$/i.test(cursor))
         return problem(400, "training_invalid_action");
+      /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandOutput} */
       const { Items: records = [], LastEvaluatedKey } = await ddb.send(
         new QueryCommand({
           TableName: getDynamoTableName(),

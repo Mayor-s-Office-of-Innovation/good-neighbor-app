@@ -130,14 +130,72 @@ export const programActions = {
       const data = new FormData(form);
       const programId = this.state.program.programId;
       try {
-        await adminApi.createProgramUser(programId, {
+        const values = {
           firstName: formValue(data, "staff-first-name"),
           lastName: formValue(data, "staff-last-name"),
           phone: formValue(data, "staff-phone"),
           phoneExtension: formValue(data, "staff-extension"),
           email: formValue(data, "staff-email"),
           siteManager: false,
-        });
+        };
+        const select = form.querySelector('[name="staff-existing-person"]');
+        const email = values.email.trim().toLowerCase();
+        const personId =
+          select?.dataset.matchEmail === email
+            ? formValue(data, "staff-existing-person")
+            : "";
+        try {
+          await adminApi.createProgramUser(
+            programId,
+            personId ? { personId } : values,
+          );
+        } catch (error) {
+          if (
+            error?.message !== "person_email_in_use" ||
+            !this.session.capabilities.createEntities ||
+            !select
+          )
+            throw error;
+          const { people = [] } = await adminApi.listPeople();
+          if (
+            !form.isConnected ||
+            formValue(new FormData(form), "staff-email")
+              .trim()
+              .toLowerCase() !== email
+          )
+            throw error;
+          const matches = people.filter(
+            (person) =>
+              String(person.email ?? "")
+                .trim()
+                .toLowerCase() === email,
+          );
+          select.replaceChildren(
+            ...matches.map((person) => {
+              const option = document.createElement("wa-option");
+              option.value = person.personId;
+              const program = this.catalog.programs.find(
+                (record) => record.programId === person.primaryProgramId,
+              );
+              const provider = this.catalog.providers.find(
+                (record) => record.providerId === person.primaryProviderId,
+              );
+              option.textContent = [
+                person.name || `${person.firstName} ${person.lastName}`.trim(),
+                program?.name,
+                provider?.name,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return option;
+            }),
+          );
+          select.value = "";
+          select.dataset.matchEmail = email;
+          select.hidden = !matches.length;
+          if (matches.length) select.focus();
+          throw error;
+        }
         feedback.success();
         this.catalog.invalidate("managers");
       } catch (error) {

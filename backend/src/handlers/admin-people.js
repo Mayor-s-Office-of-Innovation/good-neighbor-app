@@ -13,9 +13,12 @@ import {
 import { queryAllItems } from "../lib/query-all-items.js";
 import {
   getPerson,
+  personCreateRequest,
+  personEmailChange,
   personPut,
   personRecord,
   updatePersonRecord,
+  validPersonContact,
 } from "../lib/people.js";
 import { getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
@@ -110,7 +113,9 @@ async function providerManagerAssignments(people) {
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const createPerson = (event) =>
   adminOnly(event, async (body) => {
-    if (adminPrincipal(event).role !== "compliance-supervisor") {
+    const principal = adminPrincipal(event);
+    const supervisor = principal.role === "compliance-supervisor";
+    if (!supervisor) {
       const denied = await authorizeSiteChanges(event, [
         String(body.siteId || ""),
       ]);
@@ -119,17 +124,43 @@ export const createPerson = (event) =>
         return jsonResponse(403, { error: "supervisor_required" });
     }
     const person = personRecord({ ...body, siteManager: true });
-    if (
-      !person.firstName ||
-      !person.lastName ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(person.email) ||
-      person.firstName.length > 100 ||
-      person.lastName.length > 100 ||
-      person.email.length > 320 ||
-      person.phone.length > 40 ||
-      person.phoneExtension.length > 20
-    )
+    if (!validPersonContact(person))
       return jsonResponse(400, { error: "invalid_person_contact" });
+    const requestId = String(body.requestId ?? "");
+    if (
+      body.requestId !== undefined &&
+      !/^[a-zA-Z0-9_-]{16,128}$/.test(requestId)
+    )
+      return jsonResponse(400, { error: "invalid_request_id" });
+    const request = requestId
+      ? await personCreateRequest(
+          principal.subject,
+          `people:${body.siteId ?? ""}`,
+          requestId,
+          person,
+          supervisor && body.allowSharedEmail === true,
+        )
+      : null;
+    const replay = async () => {
+      const prior = await request?.read();
+      if (!prior) return null;
+      if (prior.fingerprint !== request?.fingerprint)
+        return jsonResponse(409, { error: "idempotency_key_conflict" });
+      const existing = await getPerson(prior.personId);
+      return existing?.status === "active"
+        ? jsonResponse(200, { person: existing })
+        : jsonResponse(409, { error: "person_update_conflict" });
+    };
+    const prior = request ? await replay() : null;
+    if (prior) return prior;
+    const emailChange = await personEmailChange(person.email);
+    if (
+      emailChange.matches.length &&
+      !(supervisor && body.allowSharedEmail === true)
+    )
+      return (
+        (await replay()) || jsonResponse(409, { error: "person_email_in_use" })
+      );
     const affiliationChecks = [];
     for (const [id, prefix] of [
       [person.primaryProviderId, "PROVIDER"],
@@ -157,11 +188,28 @@ export const createPerson = (event) =>
       });
     }
     // Creation has no assignments and grants no app access.
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [personPut(person), ...affiliationChecks],
-      }),
-    );
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            personPut(person),
+            emailChange.write,
+            ...affiliationChecks,
+            ...(request ? [request.write(person.personId)] : []),
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.name !== "TransactionCanceledException"
+      )
+        throw error;
+      return (
+        (await replay()) ||
+        jsonResponse(409, { error: "person_create_conflict" })
+      );
+    }
     return jsonResponse(201, { person });
   });
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -189,6 +237,7 @@ export const updatePerson = (event) =>
       if (
         [
           "invalid_person_contact",
+          "person_email_in_use",
           "affiliation_not_found",
           "person_source_conflict",
           "person_update_limit_exceeded",

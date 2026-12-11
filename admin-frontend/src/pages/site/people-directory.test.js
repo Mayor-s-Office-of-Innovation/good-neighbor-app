@@ -38,3 +38,32 @@ test("keeps same-email people separate and site assignments independent of prima
   assert.deepEqual(rows[0].assignedSites, [membership]);
   assert.deepEqual(rows[1].assignedSites, []);
 });
+
+test("uses one directory row when a legacy alias is missing from the person's sources", () => {
+  const [row, ...others] = peopleDirectory(
+    [
+      {
+        personId: "profile",
+        siteManager: true,
+        sources: [{ pk: "PROGRAM#old", sk: "USER#known" }],
+      },
+    ],
+    [{ siteId: "wrong-primary", personId: "different", userId: "known" }],
+    [],
+    [],
+    [
+      {
+        userId: "alias",
+        personId: "profile",
+        assignedSites: [
+          { siteId: "site", userId: "alias" },
+          { siteId: "wrong-person", personId: "different", userId: "alias" },
+          { siteId: "email-only" },
+        ],
+      },
+    ],
+  );
+  assert.deepEqual(others, []);
+  assert.deepEqual(row.legacyUserIds, ["known", "alias"]);
+  assert.deepEqual(row.assignedSites, [{ siteId: "site", userId: "alias" }]);
+});

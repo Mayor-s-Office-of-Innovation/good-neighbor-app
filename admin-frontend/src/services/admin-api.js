@@ -348,6 +348,11 @@ export const adminApi = {
         }),
       },
     ),
+  createPersonAtSite: (siteId, newPerson, requestId) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/manager-memberships`,
+      { method: "POST", body: JSON.stringify({ newPerson, requestId }) },
+    ),
   listPrograms: () => adminFetch("/admin/v1/programs"),
   listCityProgramManagers: () => adminFetch("/admin/v1/program-managers"),
   createCityProgramManager: (values) =>

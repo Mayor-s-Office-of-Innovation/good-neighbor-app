@@ -26,8 +26,11 @@ test("adding a manager creates the person and opens the new record", async ({
   await saveButton(page).click();
   await expect(page).toHaveURL(/\/managers\/person-4$/);
   await expect(page.locator("#manager-record-title")).toHaveText("Riley New");
-  expect(api.calls("POST", /^people$/)[0].body).toMatchObject({
-    firstName: "Riley",
+  expect(api.calls("POST", /^people$/)).toHaveLength(0);
+  expect(
+    api.calls("POST", /^sites\/s3\/manager-memberships$/)[0].body,
+  ).toMatchObject({
+    newPerson: { firstName: "Riley" },
   });
 });
 

@@ -89,13 +89,13 @@ export function siteManagersEditorView(state) {
     </form>`
         : ""
     }
-    ${canEditSite(state) ? newSiteManagerDialog() : ""}
+    ${canEditSite(state) ? newSiteManagerDialog(state.capabilities.createEntities === true) : ""}
 
     ${removeManagerMembershipDialog(state.managerMembershipRemovalTarget, state.site.name)}
   </section>`;
 }
 
-function newSiteManagerDialog() {
+function newSiteManagerDialog(supervisor) {
   return `<dialog id="new-site-manager-dialog" class="places-modal" aria-labelledby="new-site-manager-title">
     <form id="new-site-manager-form" class="places-modal__card site-details-form">
       <h2 id="new-site-manager-title">${escapeHtml(t("admin.siteManagers.newTitle"))}</h2>
@@ -103,6 +103,7 @@ function newSiteManagerDialog() {
       ${formInput("new-manager-last-name", t("admin.programs.lastName"), "", { required: true, autocomplete: "family-name" })}
       ${phoneInput("new-manager-phone", t("admin.programs.phone"), "", { required: true, type: "tel", autocomplete: "tel" })}
       ${formInput("new-manager-email", t("admin.programs.email"), "", { required: true, type: "email", autocomplete: "email" })}
+      ${supervisor ? sharedPersonEmailOption() : ""}
       <wa-checkbox name="email-enrollment-link">${escapeHtml(t("admin.enrollment.emailOnCreation"))}</wa-checkbox>
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit">${escapeHtml(t("common.save"))}</button>
@@ -110,6 +111,10 @@ function newSiteManagerDialog() {
       </div>
     </form>
   </dialog>`;
+}
+
+function sharedPersonEmailOption() {
+  return `<wa-checkbox name="allow-shared-person-email">${escapeHtml(t("admin.managers.allowSharedEmail"))}</wa-checkbox>`;
 }
 
 /** @param {any[]} memberships @param {string} siteId @param {boolean} [editing] @param {boolean} [canManage] */
@@ -213,6 +218,7 @@ export function siteManagerEditorView(state, manager) {
           ${formInput("manager-last-name", "Last name", manager?.lastName || "", { required: true, autocomplete: "family-name" })}
           ${phoneInput("manager-phone", "Contact phone", manager?.phone || "", { extension: manager?.phoneExtension, extensionName: "manager-phone-extension", required: !manager || Boolean(manager.phone), type: "tel", autocomplete: "tel" })}
           ${formInput("manager-email", "Contact email", manager?.email || "", { required: true, type: "email", autocomplete: "email", disabled: !canManageAssignments })}
+          ${isNew && canManageAssignments ? sharedPersonEmailOption() : ""}
         </div>
       </fieldset>
       <fieldset>

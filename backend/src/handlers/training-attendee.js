@@ -349,6 +349,7 @@ export async function trainingAttendeeAction(event, meta, body) {
             "invalid_person_contact",
             "affiliation_not_found",
             "person_source_conflict",
+            "person_email_in_use",
           ].includes(error.message)
         )
           return problem(409, error.message);

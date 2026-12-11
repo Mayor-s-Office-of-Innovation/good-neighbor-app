@@ -154,6 +154,8 @@ describe("program administration", () => {
       .mockResolvedValueOnce({
         Item: { providerId: "provider-1", name: "Provider", status: "active" },
       })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({});
     const firstStaff = {
       firstName: " Sam ",
@@ -187,8 +189,8 @@ describe("program administration", () => {
     });
     expect(user.userId).toBeTruthy();
     /** @type {any[]} */
-    const items = send.mock.calls[1][0].input.TransactItems;
-    expect(items).toHaveLength(5);
+    const items = send.mock.calls[3][0].input.TransactItems;
+    expect(items).toHaveLength(6);
     expect(items.map((item) => item.Put.Item)).toEqual(
       expect.arrayContaining([program, user]),
     );
@@ -234,6 +236,8 @@ describe("program administration", () => {
   it("allows first staff without a phone", async () => {
     send
       .mockResolvedValueOnce({ Item: { name: "Provider", status: "active" } })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({});
     const response = await call(
       createProgram,
@@ -271,6 +275,8 @@ describe("program administration", () => {
             updatedAt: "version",
           },
         })
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({ Items: [] })
         .mockResolvedValueOnce({});
       const existingStaff =
         kind === "provider"
@@ -615,6 +621,8 @@ describe("program administration", () => {
       .mockResolvedValueOnce({
         Item: { programId: "program-1", status: "active" },
       })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] })
       .mockResolvedValueOnce({});
     const response = await call(
       createProgramUser,
@@ -631,7 +639,7 @@ describe("program administration", () => {
       ),
     );
     expect(response.statusCode).toBe(201);
-    const transaction = send.mock.calls[1][0];
+    const transaction = send.mock.calls[3][0];
     expect(transaction).toBeInstanceOf(TransactWriteCommand);
     expect(transaction.input.TransactItems[0].Put.Item).toMatchObject({
       pk: "PROGRAM#program-1",
@@ -1145,6 +1153,8 @@ it.each([true, false])(
         },
       })
       .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] })
       .mockRejectedValueOnce(failure);
     const request = call(
       createProgram,
