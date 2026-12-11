@@ -161,9 +161,21 @@ export function bindComplaintLink(root, { complaint, tasks, onChange }) {
   if (!section) return;
   const dialog = section.querySelector(".cl-sheet");
   const link = (taskId) => {
-    setLinkedTaskId(complaint.complaintId, taskId);
     if (dialog?.open) dialog.close();
-    onChange(true);
+    // The slot itself holds the moment: "Linking…" in place, then the card.
+    const slot = section.querySelector(".cl-slot");
+    if (slot) {
+      slot.innerHTML = html`<p class="cl-linking" role="status">
+        ${escapeHtml(t("complaintLink.linking"))}<span
+          class="cl-linking__dot"
+        ></span
+        ><span class="cl-linking__dot"></span
+        ><span class="cl-linking__dot"></span>
+      </p>`;
+    }
+    setLinkedTaskId(complaint.complaintId, taskId);
+    // A floor on the beat, so a fast response doesn't flicker the state.
+    setTimeout(() => onChange(true), 500);
   };
   section
     .querySelectorAll("[data-link-task]")

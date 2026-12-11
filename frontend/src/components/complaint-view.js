@@ -776,8 +776,11 @@ ${escapeHtml(draft.description)}</textarea
     }
   }
 
-  async _renderDetail(id, { justLinked = false } = {}) {
-    this.innerHTML = `<div class="flow complaints"><p>${escapeHtml(t("common.loading"))}</p></div>`;
+  async _renderDetail(id, { justLinked = false, quiet = false } = {}) {
+    // Quiet re-renders keep the current screen (the slot's own "Linking…"
+    // state) until the fresh data is ready, instead of flashing a loader.
+    if (!quiet)
+      this.innerHTML = `<div class="flow complaints"><p>${escapeHtml(t("common.loading"))}</p></div>`;
     let response;
     try {
       response = await getComplaint(id);
@@ -832,7 +835,8 @@ ${escapeHtml(draft.description)}</textarea
     bindComplaintLink(this, {
       complaint,
       tasks,
-      onChange: (linked) => void this._renderDetail(id, { justLinked: linked }),
+      onChange: (linked) =>
+        void this._renderDetail(id, { justLinked: linked, quiet: true }),
     });
     if (justLinked) flashLinked(this);
     this.querySelectorAll("[data-media]").forEach((button) =>

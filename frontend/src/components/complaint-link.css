@@ -102,6 +102,45 @@
   cursor: pointer;
 }
 
+.cl-linking {
+  margin: 0;
+  min-height: 5.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  font-weight: 650;
+  color: var(--text-secondary, #4a4a4a);
+}
+
+.cl-linking__dot {
+  width: 0.25rem;
+  height: 0.25rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.25;
+  animation: cl-linking-dot 1.2s infinite;
+}
+
+.cl-linking__dot:nth-of-type(2) {
+  animation-delay: 0.2s;
+}
+
+.cl-linking__dot:nth-of-type(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes cl-linking-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
 .cl-card {
   position: relative;
   width: 100%;
