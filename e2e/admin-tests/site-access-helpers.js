@@ -24,6 +24,7 @@ export function managerData() {
   });
   data.people.push({
     personId: "u3",
+    revision: "profile-revision",
     firstName: "Morgan",
     lastName: "Person",
     email: "morgan@example.org",

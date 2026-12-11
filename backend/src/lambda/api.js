@@ -32,6 +32,7 @@ import {
   getRecordPhotos,
 } from "../handlers/record-photos.js";
 import {
+  archivePerson,
   listPeople,
   createPerson,
   updatePerson,
@@ -408,6 +409,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/people/{personId}/devices:revoke": revokeManagerDevices,
   "GET /admin/v1/people": listPeople,
   "POST /admin/v1/people": createPerson,
+  "POST /admin/v1/people/{personId}/archive": archivePerson,
   "PATCH /admin/v1/people/{personId}": updatePerson,
   "GET /admin/v1/programs/{programId}": getProgram,
   "PATCH /admin/v1/programs/{programId}": updateProgram,

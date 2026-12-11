@@ -9,7 +9,8 @@ vi.mock("../../src/db.js", () => ({ ddb: { send } }));
 vi.mock("../../src/handlers/admin-oversight.js", () => ({
   createOversightOption: create,
 }));
-vi.mock("../../src/handlers/admin-site-imports.js", () => ({
+vi.mock("../../src/handlers/admin-site-imports.js", async (importOriginal) => ({
+  ...(await importOriginal()),
   previewSiteImport: preview,
   applySiteImport: apply,
 }));

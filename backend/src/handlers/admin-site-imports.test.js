@@ -22,7 +22,7 @@ vi.mock("../integrations/census-geocoder.js", () => ({
   geocodeAddress,
 }));
 
-const { applySiteImport, getSiteImportConflicts, previewSiteImport } =
+const { applySiteImport, getSiteImportConflicts, parseCsv, previewSiteImport } =
   await import("./admin-site-imports.js");
 
 const headers = [
@@ -74,9 +74,76 @@ const baseValues = [
   "priya@provider.org",
 ];
 
+/** @param {Record<string, string>[]} rows */
+function profilesForRows(rows) {
+  const profiles = new Map();
+  for (const row of rows) {
+    for (const role of ["Site manager", "Provider manager"]) {
+      const email = row[`${role} email`];
+      const personId = email;
+      profiles.set(email, {
+        pk: "PEOPLE",
+        sk: `PERSON#${personId}`,
+        personId,
+        email,
+        firstName: row[`${role} first name`],
+        lastName: row[`${role} last name`],
+        phone: row[`${role} phone`],
+        phoneExtension: row[`${role} extension`],
+        revision: "profile-revision",
+        status: "active",
+        sources: [],
+      });
+    }
+  }
+  return [...profiles.values()];
+}
+
+const defaultPeople = profilesForRows(
+  parseCsv(
+    makeCsv([
+      baseValues,
+      ...[
+        [
+          "Taylor",
+          "Jones",
+          "taylor@example.org",
+          "Quinn",
+          "quinn@provider.org",
+        ],
+        ["Morgan", "Diaz", "morgan@example.org", "Casey", "casey@provider.org"],
+      ].map(([first, last, email, providerFirst, providerEmail]) => {
+        const row = [...baseValues];
+        row[6] = first;
+        row[7] = last;
+        row[10] = email;
+        row[17] = providerFirst;
+        row[21] = providerEmail;
+        return row;
+      }),
+    ]),
+  ).rows,
+);
+
+/** @param {(command: any) => any} fallback @param {typeof defaultPeople} [people] */
+function mockDatabase(fallback, people = defaultPeople) {
+  send.mockImplementation(async (command) => {
+    if (
+      command instanceof QueryCommand &&
+      command.input.ExpressionAttributeValues?.[":pk"] === "PEOPLE"
+    )
+      return { Items: people };
+    if (command instanceof GetCommand && command.input.Key?.pk === "PEOPLE")
+      return {
+        Item: people.find((person) => person.sk === command.input.Key?.sk),
+      };
+    return fallback(command);
+  });
+}
+
 beforeEach(() => {
   send.mockReset();
-  send.mockResolvedValue({ Items: [] });
+  mockDatabase(() => ({ Items: [] }));
   geocodeAddress.mockReset();
   vi.stubEnv("DYNAMO_TABLE", "gnp-test-app");
   vi.stubEnv("SETUP_CODE_VERIFIER_SECRET", "test-verifier-secret");
@@ -279,8 +346,26 @@ describe("Site CSV import", () => {
     });
   });
 
+  it.each([
+    ["missing_site_manager_person", []],
+    [
+      "ambiguous_site_manager_person",
+      [defaultPeople[0], { ...defaultPeople[0], personId: "other-person" }],
+    ],
+  ])("blocks preview for %s", async (reasonCode, people) => {
+    mockDatabase(() => ({ Items: [] }), people);
+    const response = await call(
+      previewSiteImport,
+      event({ csv: makeCsv([baseValues]) }),
+    );
+    expect(JSON.parse(String(response.body)).rows[0]).toMatchObject({
+      classification: "conflict",
+      reasonCode,
+    });
+  });
+
   it("requires manual resolution when an imported manager conflicts by email", async () => {
-    send.mockImplementation(async (command) => {
+    mockDatabase(async (command) => {
       if (
         command instanceof QueryCommand &&
         command.input.ExpressionAttributeValues?.[":pk"] ===
@@ -350,6 +435,7 @@ describe("Site CSV import", () => {
             sk: "PROVIDER_MANAGER#provider-manager-1",
             providerId: "provider-one",
             managerId: "provider-manager-1",
+            personId: "priya@provider.org",
             membershipId,
             email: "priya@provider.org",
             firstName: "Priya",
@@ -386,6 +472,7 @@ describe("Site CSV import", () => {
           sk: "PROVIDER_MANAGER#provider-manager-1",
           providerId: "provider-one",
           managerId: "provider-manager-1",
+          personId: "priya@provider.org",
           email: "priya@provider.org",
           firstName: "Priya",
           lastName: "Provider",
@@ -414,6 +501,7 @@ describe("Site CSV import", () => {
           sk: "PROVIDER_MANAGER#provider-manager-1",
           providerId: "provider-one",
           managerId: "provider-manager-1",
+          personId: "priya@provider.org",
           email: "priya@provider.org",
           firstName: "Different",
           lastName: "Person",
@@ -471,7 +559,7 @@ describe("Site CSV import", () => {
       const row = /** @type {any} */ (importRow());
       row.plan.site.siteType = siteType;
       let rowQueryCount = 0;
-      send.mockImplementation(async (command) => {
+      mockDatabase(async (command) => {
         if (command instanceof GetCommand)
           return {
             Item: {
@@ -529,6 +617,17 @@ describe("Site CSV import", () => {
               `USER_SITE#${assignment?.userId}#${assignment?.siteId}`,
           ),
         ).toBe(true);
+      const peopleWrites = items.filter(
+        (item) => item.Put?.Item?.pk === "PEOPLE",
+      );
+      expect(
+        peopleWrites.map((item) => item.Put?.Item?.personId).sort(),
+      ).toEqual(["priya@provider.org", "sam@example.org"]);
+      expect(
+        peopleWrites.every(
+          (item) => item.Put?.ConditionExpression === "revision = :revision",
+        ),
+      ).toBe(true);
       const providerMembership = items.find(
         (item) => item.Put?.Item?.type === "providerManagerMembership",
       )?.Put?.Item;
@@ -580,7 +679,7 @@ describe("Site CSV import", () => {
       };
       row.plan.assignment = { action: "reuse" };
       let rowQueryCount = 0;
-      send.mockImplementation(async (command) => {
+      mockDatabase(async (command) => {
         if (
           command instanceof GetCommand &&
           command.input.Key?.sk?.startsWith("USER#")
@@ -729,7 +828,14 @@ function importRow() {
         siteType: "shelter",
         department,
       },
-      contact: { id: "contact-1", action: "create", email: "sam@example.org" },
+      contact: {
+        id: "contact-1",
+        action: "create",
+        email: "sam@example.org",
+        personId: "sam@example.org",
+        phone: "415-555-0100",
+        phoneExtension: "123",
+      },
       assignment: { action: "create" },
       manager: { id: "membership-1", action: "create" },
       complianceManager: {
@@ -743,6 +849,9 @@ function importRow() {
         id: "provider-manager-1",
         action: "create",
         email: "priya@provider.org",
+        personId: "priya@provider.org",
+        phone: "415-555-0120",
+        phoneExtension: "",
       },
       departments: [department],
     },
@@ -757,7 +866,7 @@ function mockCatalog({
   complianceManagers = [],
   providerManagers = [],
 } = {}) {
-  send.mockImplementation(async (command) => {
+  mockDatabase(async (command) => {
     if (command instanceof QueryCommand) {
       const pk = command.input.ExpressionAttributeValues?.[":pk"];
       if (pk === "PROVIDER_SEARCH#ACTIVE") return { Items: providers };
@@ -804,7 +913,7 @@ it("records failed contact reads and continues applying subsequent import rows",
     matchedAddress: "1 MAIN ST",
   });
   let queries = 0;
-  send.mockImplementation(async (command) => {
+  mockDatabase(async (command) => {
     if (command instanceof GetCommand) {
       if (String(command.input.Key?.pk).startsWith("SITE#"))
         throw Object.assign(new Error("temporary read failure"), {
@@ -848,32 +957,35 @@ it("records failed contact reads and continues applying subsequent import rows",
 });
 
 it("imports the synthetic site-admin fixture with only fictional contact details", async () => {
-  // seedLocalSiteAdmin creates these catalog entries before previewing the CSV.
-  send.mockImplementation(async (command) => {
-    if (
-      command instanceof QueryCommand &&
-      command.input.ExpressionAttributeValues?.[":pk"] ===
-        "ADMIN_DIRECTORY#OVERSIGHT"
-    )
-      return {
-        Items: [
-          {
-            sk: "DEPARTMENT#hsh",
-            optionType: "department",
-            name: "Department of Homelessness and Supportive Housing (HSH)",
-          },
-          {
-            sk: "DEPARTMENT#dph",
-            optionType: "department",
-            name: "Department of Public Health (DPH)",
-          },
-        ],
-      };
-    return { Items: [] };
-  });
   const csv = await readFile(
     new URL("../../fixtures/synthetic/site-admin-demo.csv", import.meta.url),
     "utf8",
+  );
+  // seedLocalSiteAdmin creates these catalog entries before previewing the CSV.
+  mockDatabase(
+    async (command) => {
+      if (
+        command instanceof QueryCommand &&
+        command.input.ExpressionAttributeValues?.[":pk"] ===
+          "ADMIN_DIRECTORY#OVERSIGHT"
+      )
+        return {
+          Items: [
+            {
+              sk: "DEPARTMENT#hsh",
+              optionType: "department",
+              name: "Department of Homelessness and Supportive Housing (HSH)",
+            },
+            {
+              sk: "DEPARTMENT#dph",
+              optionType: "department",
+              name: "Department of Public Health (DPH)",
+            },
+          ],
+        };
+      return { Items: [] };
+    },
+    profilesForRows(parseCsv(csv).rows),
   );
   const response = await call(
     previewSiteImport,

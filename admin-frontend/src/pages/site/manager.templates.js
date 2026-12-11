@@ -154,12 +154,26 @@ function removeManagerMembershipDialog(membership, siteName) {
   </dialog>`;
 }
 
+function archivePersonDialog() {
+  return `<dialog id="archive-person-dialog" class="places-modal" aria-labelledby="archive-person-title" aria-describedby="archive-person-copy">
+    <form method="dialog" class="places-modal__body">
+      <h2 class="places-modal__title" id="archive-person-title">${escapeHtml(t("admin.managers.archivePerson"))}</h2>
+      <p class="places-modal__text" id="archive-person-copy">${escapeHtml(t("admin.managers.archiveHelp"))}</p>
+      <div class="row">
+        <button class="btn-secondary" value="cancel" autofocus>${escapeHtml(t("common.cancel"))}</button>
+        <button class="btn-danger" value="confirm">${escapeHtml(t("admin.managers.archivePerson"))}</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
 /** @param {AdminState} state @param {any | null} manager */
 export function siteManagerEditorView(state, manager) {
   const isNew = !manager;
   const returnSite =
     new URLSearchParams(window.location.search).get("returnSite") || "";
   const canManageAssignments = state.capabilities.createEntities === true;
+  const canArchive = canManageAssignments && Boolean(manager?.personId);
   const assignmentDisabled = canManageAssignments ? "" : "disabled";
   const programId = manager?.primaryProgramId ?? manager?.programId ?? "";
   const assigned = new Set(
@@ -179,6 +193,7 @@ export function siteManagerEditorView(state, manager) {
     ${entityBreadcrumb("manager", manager || {}, state.programs, state.providers)}
     <div class="panel__head">
       <h1 id="manager-record-title" tabindex="-1">${escapeHtml(title)}</h1>
+      ${canArchive ? `<button class="btn-danger" type="button" data-archive-person>${escapeHtml(t("admin.managers.archivePerson"))}</button>` : ""}
       ${isNew || manager?.personId ? "" : `<button class="btn-danger" type="button" data-remove-site-manager>${escapeHtml(t("admin.managers.deleteRecord"))}</button>`}
     </div>
     <form id="site-manager-record-form" class="site-details-form" data-read-only="${!canEditSiteManager(state)}" data-dirty-form data-return-site="${escapeHtml(returnSite)}">
@@ -233,6 +248,7 @@ export function siteManagerEditorView(state, manager) {
     </section>`
     }
     ${isNew ? "" : `${managerProgramChangeDialog()}${removeSiteManagerDialog(title)}`}
+    ${canArchive ? archivePersonDialog() : ""}
     ${discardChangesDialog()}
   </section>`;
 }

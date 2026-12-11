@@ -18,7 +18,7 @@ import { navigate } from "../../router.js";
 import { copyEnrollmentLink } from "../enrollment-code.actions.js";
 import { formValue, showFormSaveError } from "../../form-state.js";
 import { managerSaveErrorMessage } from "./save-error-messages.js";
-import { peopleDirectory } from "./people-directory.js";
+import { peopleDirectory, personDirectoryRow } from "./people-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { saveWithFeedback, upsertRecord } from "../../save-feedback.js";
 
@@ -141,6 +141,19 @@ export const siteManagerRecordActions = {
         (manager) =>
           manager.userId === userId || manager.legacyUserIds?.includes(userId),
       ) || null;
+    if (!this.state.siteManager && this.state.capabilities.createEntities) {
+      const { people = [] } = await adminApi.listPeople();
+      if (visit !== this.visit) return false;
+      const person = people.find((candidate) => candidate.personId === userId);
+      if (person) {
+        this.state.siteManager = personDirectoryRow(
+          person,
+          [],
+          this.state.programs,
+          this.state.providers,
+        );
+      }
+    }
     // focusOnOpen() shows the not-found error once <admin-app>, which draws it, holds the page.
     this.managerMissing = !this.state.siteManager;
     if (this.state.siteManager && this.state.siteManager.userId !== userId)
@@ -421,6 +434,40 @@ export const siteManagerRecordActions = {
     this.state.siteManager = manager;
     this.render();
     return true;
+  },
+  async archivePerson() {
+    const manager = this.state.siteManager;
+    const button = this.querySelector("[data-archive-person]");
+    if (
+      !manager?.personId ||
+      !(button instanceof HTMLButtonElement) ||
+      button.disabled
+    )
+      return;
+    const visit = this.visit;
+    button.disabled = true;
+    try {
+      await adminApi.archivePerson(manager.personId, manager.revision);
+      this.catalog.invalidate("managers");
+      if (visit !== this.visit) return;
+      const form = this.querySelector("#site-manager-record-form");
+      if (form) form.dataset.isDirty = "false";
+      navigate("/managers");
+    } catch (error) {
+      if (visit !== this.visit) return;
+      this.reportError(
+        appMessageError(
+          t(
+            error instanceof Error &&
+              error.message === "person_has_active_assignments"
+              ? "admin.managers.archiveActiveAssignments"
+              : "admin.managers.archiveFailed",
+          ),
+        ),
+      );
+    } finally {
+      button.disabled = false;
+    }
   },
   async removeSiteManager() {
     const feedback = actionFeedback("admin.toast.managerDeleted");

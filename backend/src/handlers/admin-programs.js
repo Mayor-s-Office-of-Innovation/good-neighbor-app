@@ -536,7 +536,8 @@ export const updateProgramUser = (event) =>
     }
     if (current.Item.personId) {
       const person = await getPerson(current.Item.personId);
-      if (!person) return jsonResponse(409, { error: "person_not_found" });
+      if (!person || person.status === "inactive")
+        return jsonResponse(409, { error: "person_not_found" });
       if (
         principal.role !== ADMIN_GROUPS.supervisor &&
         person.sources.some((/** @type {{pk:string,sk:string}} */ source) =>

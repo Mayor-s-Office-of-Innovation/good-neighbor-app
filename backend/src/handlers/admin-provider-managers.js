@@ -7,6 +7,7 @@ import {
 import { provisioningVerifier } from "./setup-codes.js";
 import {
   getPerson,
+  personKey,
   personRecord,
   personPut,
   updatePersonRecord,
@@ -271,7 +272,8 @@ export const updateProviderManager = (event) =>
     }
     if (manager.personId) {
       const person = await getPerson(manager.personId);
-      if (!person) return jsonResponse(409, { error: "person_not_found" });
+      if (!person || person.status === "inactive")
+        return jsonResponse(409, { error: "person_not_found" });
       await updatePersonRecord(person, input.value || {}, actorId(event));
       return jsonResponse(200, {
         manager: publicManager({ ...manager, ...input.value }),
@@ -801,6 +803,17 @@ async function setProviderManagerStatus(event, status) {
     });
   } else {
     items.push(put(emailDirectory({ ...manager, status }, now)));
+    if (manager.personId) {
+      items.push({
+        ConditionCheck: {
+          TableName: getDynamoTableName(),
+          Key: personKey(manager.personId),
+          ConditionExpression: "#status = :active",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":active": "active" },
+        },
+      });
+    }
   }
   try {
     await ddb.send(new TransactWriteCommand({ TransactItems: items }));

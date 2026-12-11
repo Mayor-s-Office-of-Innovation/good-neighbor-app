@@ -321,6 +321,11 @@ export const adminApi = {
       method: "PATCH",
       body: JSON.stringify(values),
     }),
+  archivePerson: (id, expectedRevision) =>
+    adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ expectedRevision }),
+    }),
   revokePersonDevices: (id, confirmation) =>
     adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/devices:revoke`, {
       method: "POST",

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   BatchGetCommand,
   GetCommand,
@@ -7,6 +8,7 @@ import {
   adminOnly,
   adminPrincipal,
   authorizeSiteChanges,
+  supervisorOnly,
 } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import {
@@ -18,6 +20,7 @@ import {
 import { getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
 import { assignedSiteIds } from "../lib/assignment-pointers.js";
+import { staffRemovalContactGuard } from "../lib/staff-contact-guard.js";
 import { jsonResponse } from "../http.js";
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -286,3 +289,143 @@ export async function authorizePersonUpdate(event, person, body) {
   }
   return null;
 }
+
+/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+export const archivePerson = (event) =>
+  supervisorOnly(event, async (body) => {
+    const person = await getPerson(event.pathParameters?.personId);
+    if (!person) return jsonResponse(404, { error: "person_not_found" });
+    if (person.status === "inactive")
+      return jsonResponse(200, { archived: true });
+    if (body.expectedRevision !== person.revision || !person.revision)
+      return jsonResponse(409, { error: "person_update_conflict" });
+
+    const table = getDynamoTableName();
+    const now = new Date().toISOString();
+    const actor = adminPrincipal(event).subject;
+    const sources = /** @type {{pk: string, sk: string}[]} */ (
+      person.sources ?? []
+    );
+    if (sources.length > 98)
+      return jsonResponse(409, { error: "person_archive_source_limit" });
+
+    const programChanges = new Map();
+    const guards = await Promise.all(
+      sources.map(async (Key) => {
+        const { Item } = await ddb.send(
+          new GetCommand({
+            TableName: table,
+            Key,
+            ConsistentRead: true,
+          }),
+        );
+        if (Item?.personId !== undefined && Item.personId !== person.personId)
+          return null;
+        const names = { "#status": "status" };
+        const values = {
+          ":personId": person.personId,
+          ":inactive": "inactive",
+        };
+        if (Key.sk.startsWith("USER#") && Item && Item.status !== "inactive") {
+          if (
+            Item.status !== "active" ||
+            Number(Item.siteAssignmentCount || 0) !== 0
+          )
+            return null;
+          const programId = Key.pk.slice("PROGRAM#".length);
+          const { change } = await staffRemovalContactGuard(
+            table,
+            programId,
+            { ...Item, userId: Key.sk.slice("USER#".length) },
+            false,
+          );
+          if (!change) return null;
+          const previousChange = programChanges.get(programId);
+          if (previousChange) {
+            const observed = change.Update.ExpressionAttributeValues;
+            const previous = previousChange.Update.ExpressionAttributeValues;
+            if (
+              observed[":previous"] !== previous[":previous"] ||
+              observed[":version"] !== previous[":version"]
+            )
+              return null;
+          } else {
+            programChanges.set(programId, change);
+          }
+          return {
+            Update: {
+              TableName: table,
+              Key,
+              UpdateExpression: "SET #status = :inactive, updatedAt = :now",
+              ConditionExpression:
+                "personId = :personId AND #status = :active AND (attribute_not_exists(siteAssignmentCount) OR siteAssignmentCount = :zero)",
+              ExpressionAttributeNames: names,
+              ExpressionAttributeValues: {
+                ...values,
+                ":active": "active",
+                ":zero": 0,
+                ":now": now,
+              },
+            },
+          };
+        }
+        if (Item && Item.status !== "inactive") return null;
+        return {
+          ConditionCheck: {
+            TableName: table,
+            Key,
+            ConditionExpression:
+              "attribute_not_exists(pk) OR (#status = :inactive AND (attribute_not_exists(personId) OR personId = :personId))",
+            ExpressionAttributeNames: names,
+            ExpressionAttributeValues: values,
+          },
+        };
+      }),
+    );
+    if (guards.some((guard) => guard === null))
+      return jsonResponse(409, { error: "person_has_active_assignments" });
+    if (sources.length + programChanges.size > 98)
+      return jsonResponse(409, { error: "person_archive_source_limit" });
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            personPut(
+              {
+                ...person,
+                status: "inactive",
+                revision: randomUUID(),
+                archivedAt: now,
+                archivedBy: actor,
+                updatedAt: now,
+                updatedBy: actor,
+              },
+              person.revision,
+            ),
+            {
+              Put: {
+                TableName: table,
+                Item: {
+                  pk: `PERSON#${person.personId}`,
+                  sk: `AUDIT#${now}#${randomUUID()}`,
+                  type: "personAudit",
+                  eventType: "person_archived",
+                  actor,
+                },
+              },
+            },
+            ...programChanges.values(),
+            ...guards.filter((guard) => guard !== null),
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.name === "TransactionCanceledException"
+      )
+        return jsonResponse(409, { error: "person_update_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, { archived: true });
+  });
