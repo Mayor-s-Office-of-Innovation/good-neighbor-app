@@ -446,7 +446,7 @@ it("returns a duplicate-email conflict without retrying the transaction", async 
   const response = await issue("manager", {
     firstName: "New",
     lastName: "Manager",
-    email: "existing@example.org",
+    email: "concurrent@example.test",
   });
   expect(response.statusCode).toBe(409);
   expect(data(response).error).toBe("manager_email_already_assigned");
@@ -495,3 +495,98 @@ it.each(["membership", "generation", "ownership", "expiry"])(
     });
   },
 );
+
+it.each([true, false])(
+  "reuses a profile from another Site only within the Provider (%s)",
+  async (sameProvider) => {
+    save({
+      pk: "PEOPLE",
+      sk: "PERSON#known",
+      personId: "known",
+      revision: "person-revision",
+      firstName: "Riley",
+      lastName: "Test",
+      name: "Riley Test",
+      email: "riley@example.test",
+      status: "active",
+      sources: [{ pk: "SITE#previous", sk: "MANAGER_MEMBERSHIP#known" }],
+    });
+    save({
+      pk: "SITE#previous",
+      sk: "#META",
+      status: "active",
+      providerId: sameProvider ? "provider-1" : "other",
+    });
+    save({
+      pk: "SITE#previous",
+      sk: "MANAGER_MEMBERSHIP#known",
+      personId: "known",
+      status: "active",
+    });
+    const response = await issue("manager", {
+      firstName: "Riley",
+      lastName: "Test",
+      email: "riley@example.test",
+    });
+    expect(response.statusCode).toBe(sameProvider ? 201 : 409);
+    expect(
+      [...rows.values()].filter((row) => row.pk === "PEOPLE"),
+    ).toHaveLength(1);
+    if (sameProvider) {
+      const newMembership = [...rows.values()].find(
+        (row) =>
+          row.pk === "SITE#site-1" &&
+          row.sk.startsWith("MANAGER_MEMBERSHIP#") &&
+          row.personId === "known",
+      );
+      expect(newMembership).toBeDefined();
+    } else {
+      expect(data(response)).toEqual({
+        error: "manager_identity_review_required",
+      });
+    }
+  },
+);
+
+it("combines identity and authority checks when a Provider Manager invites their own profile", async () => {
+  save({ ...providerMember(), personId: "issuer-person" });
+  save({
+    pk: "PEOPLE",
+    sk: "PERSON#issuer-person",
+    personId: "issuer-person",
+    revision: "revision",
+    firstName: "Riley",
+    lastName: "Manager",
+    name: "Riley Manager",
+    email: "riley@example.test",
+    status: "active",
+    sources: [
+      { pk: "PROVIDER#provider-1", sk: "PROVIDER_MANAGER#provider-member-1" },
+    ],
+  });
+  const response = await issue("manager", {
+    firstName: "Riley",
+    lastName: "Manager",
+    email: "riley@example.test",
+  });
+  expect(response.statusCode).toBe(201);
+  const authority = transactions[0]
+    .map((write) => write.ConditionCheck)
+    .filter((check) => check?.Key.sk === "PROVIDER_MANAGER#provider-member-1");
+  expect(authority).toHaveLength(1);
+  expect(authority[0].ConditionExpression).toContain(
+    "generation = :authGeneration",
+  );
+  expect(authority[0].ConditionExpression).toContain("personId = :person");
+});
+
+it("does not create a second membership over an unlinked legacy email", async () => {
+  const response = await issue("manager", {
+    firstName: "Existing",
+    lastName: "Manager",
+    email: "existing@example.org",
+  });
+  expect(response.statusCode).toBe(409);
+  expect(data(response)).toEqual({ error: "manager_email_already_assigned" });
+  expect(transactions).toHaveLength(0);
+});

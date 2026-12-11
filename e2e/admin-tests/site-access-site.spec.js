@@ -1,4 +1,5 @@
 import { test, expect } from "./admin-mock.js";
+import { fill } from "./providers-helpers.js";
 import { accessData, mockManagers } from "./site-access-helpers.js";
 
 import { t } from "../helpers/i18n.js";
@@ -29,6 +30,35 @@ test("assigning a person adds a Site manager membership", async ({ page }) => {
   expect(
     api.calls("POST", /^sites\/s1\/manager-memberships$/)[0].body,
   ).toMatchObject({ personId: "u2", email: "blair@example.org" });
+});
+
+test("retrying Site Manager creation keeps one atomic request ID", async ({
+  page,
+}) => {
+  const api = await mockManagers(page);
+  const route = /^sites\/s1\/manager-memberships$/;
+  let attempts = 0;
+  api.on("POST", route, () =>
+    ++attempts === 1
+      ? { status: 503, json: { error: "unavailable" } }
+      : undefined,
+  );
+  await page.goto("/sites/s1");
+  await page.locator("#create-site-manager").click();
+  const dialog = page.locator("#new-site-manager-dialog");
+  const form = page.locator("#new-site-manager-form");
+  await fill(form, "new-manager-first-name", "Riley");
+  await fill(form, "new-manager-last-name", "Test");
+  await fill(form, "new-manager-phone", "4155550103");
+  await fill(form, "new-manager-email", "riley@example.test");
+  await form.locator("button[type='submit']").click();
+  await expect(form.locator("[data-form-save-error]")).toBeVisible();
+  await form.locator("button[type='submit']").click();
+  await expect(dialog).not.toBeVisible();
+  const [first, retry] = api.calls("POST", route);
+  expect(first.body.requestId).toBeTruthy();
+  expect(retry.body).toEqual(first.body);
+  expect(api.calls("POST", /^people$/)).toHaveLength(0);
 });
 
 test.describe("Site access tab", () => {

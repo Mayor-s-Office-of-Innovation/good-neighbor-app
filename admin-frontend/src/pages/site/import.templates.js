@@ -130,6 +130,7 @@ function siteImportHelpDialog() {
           <p>Upload a UTF-8 CSV no larger than 1 MB or 500 data rows.</p>
           <p>The first row must contain these columns in this exact order:</p>
           <p class="column-list"><code>Provider</code>, <code>Program</code>, <code>Site name</code>, <code>Site address</code>, <code>Site type</code>, <code>Department</code>, <code>Site manager first name</code>, <code>Site manager last name</code>, <code>Site manager phone</code>, <code>Site manager extension</code>, <code>Site manager email</code>, <code>Program manager first name</code>, <code>Program manager last name</code>, <code>Program manager phone</code>, <code>Program manager extension</code>, <code>Program manager department</code>, <code>Program manager email</code>, <code>Provider manager first name</code>, <code>Provider manager last name</code>, <code>Provider manager phone</code>, <code>Provider manager extension</code>, <code>Provider manager email</code>.</p>
+          <p>${escapeHtml(t("admin.import.existingPeopleRequired"))}</p>
           <p>Program manager phone is required. Other phone and all extension columns may be blank. All remaining fields are required.</p>
           <p>Use another row with the same Site to add another Site manager, Program manager, or Provider manager. Put values containing commas in double quotes.</p>
           <p>Department names must match an existing department or one of the supported DPH and HSH names. Unknown names are held for manual resolution.</p>
@@ -195,6 +196,33 @@ function importRowReason(row) {
   }
   if (row.reasonCode === "import_dependency_failed")
     return t("admin.import.dependencyFailed");
+  if (
+    ["missing_site_manager_person", "missing_provider_manager_person"].includes(
+      row.reasonCode,
+    )
+  )
+    return t("admin.import.personMissing", {
+      email:
+        row.source?.[
+          row.reasonCode === "missing_site_manager_person"
+            ? "Site manager email"
+            : "Provider manager email"
+        ],
+    });
+  if (
+    [
+      "ambiguous_site_manager_person",
+      "ambiguous_provider_manager_person",
+    ].includes(row.reasonCode)
+  )
+    return t("admin.import.personAmbiguous", {
+      email:
+        row.source?.[
+          row.reasonCode === "ambiguous_site_manager_person"
+            ? "Site manager email"
+            : "Provider manager email"
+        ],
+    });
   const applyFailureMessages = {
     invalid_apply_transaction:
       "The importer could not construct a valid database transaction.",

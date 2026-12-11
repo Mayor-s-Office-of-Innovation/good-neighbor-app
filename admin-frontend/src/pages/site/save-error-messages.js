@@ -77,6 +77,13 @@ export function compliancePeriodErrorMessage(error) {
 
 export function managerSaveErrorMessage(error) {
   const code = error instanceof Error ? error.message : "";
+  if (
+    code === "person_email_in_use" ||
+    code === "person_create_conflict" ||
+    code === "invalid_person_contact" ||
+    code === "affiliation_not_found"
+  )
+    return adminErrorMessage(error, t);
   if (code === "first_name_required") return "Enter the manager's first name.";
   if (code === "last_name_required") return "Enter the manager's last name.";
   if (code === "valid_email_required" || code === "invalid_manager_email")

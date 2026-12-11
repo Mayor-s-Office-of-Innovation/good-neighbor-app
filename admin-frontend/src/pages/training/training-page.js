@@ -69,6 +69,8 @@ const errorKeys = {
   training_invite_pending: "invitePending",
   training_invite_screen_pending: "inviteScreenPending",
   invitation_creation_conflict: "inviteConflict",
+  manager_identity_review_required: "inviteConflict",
+  person_email_in_use: "inviteConflict",
   training_choose_site: "chooseSite",
   training_invite_conflict: "conflict",
   training_manual_role: "manualRole",

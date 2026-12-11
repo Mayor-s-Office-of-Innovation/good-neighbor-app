@@ -1,4 +1,11 @@
-import { getPerson, personPut } from "../lib/people.js";
+import {
+  getPerson,
+  personCreateRequest,
+  personEmailChange,
+  personPut,
+  personRecord,
+  validPersonContact,
+} from "../lib/people.js";
 import { assignmentsMatchingEmail } from "../lib/manager-identity.js";
 import { sitePrimaryContactChange } from "../lib/site-primary-contact.js";
 import { queryAllItems } from "../lib/query-all-items.js";
@@ -74,23 +81,53 @@ export const createManagerMembership = (event) =>
     let email = normalizeEmail(String(body.email ?? ""));
     const programId = clean(body.programId);
     let personId = clean(body.personId);
+    const userId = clean(body.userId);
+    const isSupervisor = adminPrincipal(event).role === ADMIN_GROUPS.supervisor;
+    const tableName = getDynamoTableName();
+    const actor = actorId(event);
+    const creatingPerson = body.newPerson !== undefined;
+    const input =
+      typeof body.newPerson === "object" &&
+      body.newPerson !== null &&
+      !Array.isArray(body.newPerson)
+        ? /** @type {Record<string, unknown>} */ (body.newPerson)
+        : null;
+    if (
+      creatingPerson &&
+      (!input ||
+        personId ||
+        userId ||
+        programId ||
+        !/^[a-zA-Z0-9_-]{16,128}$/.test(clean(body.requestId)))
+    )
+      return jsonResponse(400, { error: "invalid_request_id" });
+    if (
+      input &&
+      !isSupervisor &&
+      (input.primaryProviderId || input.primaryProgramId)
+    )
+      return jsonResponse(403, { error: "supervisor_required" });
+    const newPerson = input
+      ? personRecord({ ...input, siteManager: true })
+      : null;
+    if (newPerson && !validPersonContact(newPerson))
+      return jsonResponse(400, { error: "invalid_person_contact" });
     if (personId && (body.userId || body.programId))
       return jsonResponse(400, { error: "invalid_program_staff" });
-    let person = personId ? await getPerson(personId) : null;
+    let person = newPerson || (personId ? await getPerson(personId) : null);
     if (personId && (!person || person.status !== "active"))
       return jsonResponse(404, { error: "person_not_found" });
     if (person) {
+      personId = person.personId;
       name = person.name;
       email = person.email;
     }
-    const userId = clean(body.userId);
     if (!name || name.length > 200) {
       return jsonResponse(400, { error: "invalid_manager_name" });
     }
     if (!isPlausibleEmail(email) || email.length > 320) {
       return jsonResponse(400, { error: "invalid_manager_email" });
     }
-    const tableName = getDynamoTableName();
     const siteResult = await ddb.send(
       new GetCommand({
         TableName: tableName,
@@ -103,7 +140,6 @@ export const createManagerMembership = (event) =>
     if ((userId && !programId) || (programId && !userId)) {
       return jsonResponse(400, { error: "invalid_program_staff" });
     }
-    const isSupervisor = adminPrincipal(event).role === ADMIN_GROUPS.supervisor;
     if (!isSupervisor) {
       const leadProgramId = String(siteResult.Item.leadProgramId || "");
       if (programId && programId !== leadProgramId) {
@@ -139,10 +175,69 @@ export const createManagerMembership = (event) =>
         }
       }
     }
+    const request = newPerson
+      ? await personCreateRequest(
+          actor,
+          siteId,
+          clean(body.requestId),
+          newPerson,
+          isSupervisor && input?.allowSharedEmail === true,
+        )
+      : null;
+    const replay = async () => {
+      const prior = await request?.read();
+      if (!prior) return null;
+      if (prior.fingerprint !== request?.fingerprint)
+        return jsonResponse(409, { error: "idempotency_key_conflict" });
+      const [profile, { Item: membership }] = await Promise.all([
+        getPerson(prior.personId),
+        ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: {
+              pk: `SITE#${siteId}`,
+              sk: `MANAGER_MEMBERSHIP#${prior.membershipId}`,
+            },
+            ConsistentRead: true,
+          }),
+        ),
+      ]);
+      return profile?.status === "active" &&
+        membership?.status === "active" &&
+        membership.personId === profile.personId
+        ? jsonResponse(200, { person: profile, membership })
+        : jsonResponse(409, { error: "manager_membership_conflict" });
+    };
+    const prior = request ? await replay() : null;
+    if (prior) return prior;
+    const emailChange = newPerson ? await personEmailChange(email) : null;
+    if (
+      emailChange?.matches.length &&
+      !(isSupervisor && input?.allowSharedEmail === true)
+    )
+      return (
+        (await replay()) || jsonResponse(409, { error: "person_email_in_use" })
+      );
+    /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
+    const affiliationChecks = [];
+    for (const [id, prefix] of [
+      [newPerson?.primaryProviderId, "PROVIDER"],
+      [newPerson?.primaryProgramId, "PROGRAM"],
+    ]) {
+      if (!id) continue;
+      affiliationChecks.push({
+        ConditionCheck: {
+          TableName: tableName,
+          Key: { pk: `${prefix}#${id}`, sk: "#META" },
+          ConditionExpression: "#status = :active",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":active": "active" },
+        },
+      });
+    }
     const now = new Date().toISOString();
     const membershipId = randomUUID();
 
-    const actor = actorId(event);
     let assignmentChanges;
     try {
       assignmentChanges = await managerAssignmentChanges(
@@ -217,25 +312,30 @@ export const createManagerMembership = (event) =>
       now,
       { add: membership },
     );
+    const updatedPerson = person && {
+      ...person,
+      siteManager: true,
+      sources: [...personSources, { pk: membership.pk, sk: membership.sk }],
+      revision: randomUUID(),
+    };
     try {
       await ddb.send(
         new TransactWriteCommand({
           TransactItems: [
             ...assignmentChanges,
-            ...(person
+            ...(updatedPerson
               ? [
                   personPut(
-                    {
-                      ...person,
-                      siteManager: true,
-                      sources: [
-                        ...personSources,
-                        { pk: membership.pk, sk: membership.sk },
-                      ],
-                      revision: randomUUID(),
-                    },
-                    person.revision,
+                    updatedPerson,
+                    newPerson ? undefined : person?.revision,
                   ),
+                ]
+              : []),
+            ...(request && emailChange
+              ? [
+                  request.write(personId, membershipId),
+                  emailChange.write,
+                  ...affiliationChecks,
                 ]
               : []),
             ...(userId
@@ -292,11 +392,23 @@ export const createManagerMembership = (event) =>
       );
     } catch (error) {
       if (isTransactionConflict(error)) {
+        if (request) {
+          const completed = await replay();
+          if (completed) return completed;
+          if (
+            (await personEmailChange(email)).matches.length &&
+            !(isSupervisor && input?.allowSharedEmail === true)
+          )
+            return jsonResponse(409, { error: "person_email_in_use" });
+        }
         return jsonResponse(409, { error: "manager_membership_exists" });
       }
       throw error;
     }
-    return jsonResponse(201, { membership });
+    return jsonResponse(201, {
+      membership,
+      ...(newPerson ? { person: updatedPerson } : {}),
+    });
   });
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */

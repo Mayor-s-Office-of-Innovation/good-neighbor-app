@@ -123,6 +123,7 @@ function programStaffDialog() {
       ${formInput("staff-last-name", t("admin.programs.lastName"), "", { required: true, autocomplete: "family-name" })}
       ${phoneInput("staff-phone", t("admin.programs.phone"), "", { required: true, type: "tel", autocomplete: "tel" })}
       ${formInput("staff-email", t("admin.programs.email"), "", { required: true, type: "email", autocomplete: "email" })}
+      <wa-select hidden name="staff-existing-person" label="${escapeHtml(t("admin.relationships.assignExistingPerson"))}" placeholder="${escapeHtml(t("admin.relationships.choosePerson"))}"></wa-select>
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit">${escapeHtml(t("admin.programs.addStaffMember"))}</button>
         <button class="btn-outline" id="cancel-program-staff" data-cancel-program-staff type="button">${escapeHtml(t("admin.programs.cancel"))}</button>

@@ -142,6 +142,7 @@ locals {
     "GET /admin/v1/people",
     "POST /admin/v1/people",
     "PATCH /admin/v1/people/{personId}",
+    "POST /admin/v1/people/{personId}/archive",
     "POST /admin/v1/people/{personId}/devices:revoke",
     "POST /admin/v1/providers/{providerId}/manager-memberships/{membershipId}/transfer",
     "GET /admin/v1/programs/{programId}",
