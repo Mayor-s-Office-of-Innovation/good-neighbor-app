@@ -14,6 +14,7 @@ import {
   clearCheckCard,
   historicalCheckTitle,
   recentCheckTitle,
+  waitingTray,
 } from "./analysis-results.templates.js";
 import { analysisDialogs } from "./analysis-results.templates.js";
 
@@ -591,6 +592,8 @@ export function summaryBlock({ outsideRadius, label }) {
  *   newTaskCards: Array<{ markup: string }>,
  *   newTaskCardsMarkup: string,
  *   newTaskCount: number,
+ *   waitingCards?: string,
+ *   waitingCount?: number,
  *   counts?: {newCount:number,duplicateCount:number},
  *   tabCounts?: Record<string, number>,
  *   activeClearCheck: { submittedAt?: string, startedAt?: string, flowType?: string } | null,
@@ -617,6 +620,8 @@ export function homeResults({
   newTaskCards,
   newTaskCardsMarkup,
   newTaskCount,
+  waitingCards = "",
+  waitingCount = 0,
   counts = { newCount: newTaskCount, duplicateCount: 0 },
   tabCounts = {},
   activeClearCheck,
@@ -632,6 +637,7 @@ export function homeResults({
   const hasVisibleCards =
     recentItems.length ||
     newTaskCount ||
+    waitingCount ||
     Boolean(pendingClearCheck) ||
     Boolean(showActiveClearTray && activeClearCheck) ||
     historyGroups.length;
@@ -642,6 +648,9 @@ export function homeResults({
   const awaitingRemaining =
     homeFilter !== "todo" && remainingStatus !== "loaded";
   const trayOptions = {
+    questionsTray: true,
+    waitingExtra: waitingCards,
+    waitingExtraCount: waitingCount,
     id: "home-analysis-results",
     flowType: pendingFlowType,
     title: "",
@@ -705,6 +714,9 @@ export function homeResults({
                 .join("")}</wa-select
             >
           </div>`
+        : ""}
+      ${waitingCount && !recentItems.length
+        ? waitingTray({ cards: waitingCards })
         : ""}
       ${recentItems.length
         ? analysisResultsTray(recentItems, pendingSessionId, trayOptions)

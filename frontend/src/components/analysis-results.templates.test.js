@@ -122,6 +122,36 @@ describe("analysis result summaries", () => {
     expect(cards[0].markup).toBe("older action");
   });
 
+  it("leaves questions unpinned for the home list, and holds a just-answered card on top of its tray", () => {
+    const cards = [
+      { markup: "older action", createdAt: "2026-09-22T09:00:00Z" },
+      { markup: "newer action", createdAt: "2026-09-22T11:00:00Z" },
+      {
+        markup: "question",
+        createdAt: "2026-09-22T10:00:00Z",
+        needsAnswer: true,
+      },
+    ];
+    expect(
+      sortAnalysisCards(cards, { pinQuestions: false }).map(
+        (card) => card.markup,
+      ),
+    ).toEqual(["newer action", "question", "older action"]);
+    expect(
+      sortAnalysisCards(
+        [
+          ...cards.filter((card) => !card.needsAnswer),
+          {
+            markup: "just answered",
+            createdAt: "2026-09-22T08:00:00Z",
+            justAnswered: true,
+          },
+        ],
+        { pinQuestions: false },
+      ).map((card) => card.markup),
+    ).toEqual(["just answered", "newer action", "older action"]);
+  });
+
   it("orders live result cards and persisted cards together within one check", () => {
     const markup = analysisResultsTray(
       [
@@ -178,6 +208,71 @@ describe("analysis result summaries", () => {
     );
     expect(markup.indexOf("Newer live issue")).toBeLessThan(
       markup.indexOf("Persisted issue"),
+    );
+  });
+
+  it("gathers question cards into the waiting tray when the home list asks for it", () => {
+    const items = [
+      {
+        id: "question-item",
+        uploadedAt: "2026-09-22T08:00:00Z",
+        analysis: {
+          status: "analyzed",
+          tasks: [],
+          conditions: [
+            {
+              conditionId: "needs-answer",
+              description: "Question from the older photo.",
+              needsAnswer: {
+                key: "onsite",
+                prompt: "Is this yours?",
+                options: [{ label: "Yes", value: true }],
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "newer-photo",
+        uploadedAt: "2026-09-22T11:00:00Z",
+        analysis: {
+          status: "analyzed",
+          tasks: [
+            {
+              taskId: "live-task",
+              userFriendlyLabel: "Newer live issue",
+              guidance: "Review it.",
+              kind: "action",
+            },
+          ],
+          conditions: [],
+        },
+      },
+    ];
+    const markup = analysisResultsTray(items, "check-1", {
+      questionsTray: true,
+      waitingExtra:
+        '<article data-testid="task-question">Task question</article>',
+      waitingExtraCount: 1,
+    });
+    const waitingAt = markup.indexOf("analysis-tray--waiting");
+    expect(waitingAt).toBeGreaterThan(-1);
+    expect(markup).toContain(escapeHtml(t("today.waiting.aria")));
+    // Both question cards sit in the waiting tray, before the check tray,
+    // showing their question but not their description.
+    expect(markup.indexOf("Is this yours?")).toBeGreaterThan(waitingAt);
+    expect(markup.indexOf("Is this yours?")).toBeLessThan(
+      markup.indexOf("analysis-tray--new"),
+    );
+    expect(markup).not.toContain("<p>Question from the older photo.</p>");
+    // Without a user-friendly label, the question card's title carries the
+    // descriptive line instead of the bare category.
+    expect(markup).toContain("<h3>Question from the older photo</h3>");
+    expect(markup.indexOf("Task question")).toBeLessThan(
+      markup.indexOf("analysis-tray--new"),
+    );
+    expect(markup.indexOf("Newer live issue")).toBeGreaterThan(
+      markup.indexOf("analysis-tray--new"),
     );
   });
 
@@ -365,7 +460,7 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("Blocking access");
+    expect(cards[0]).toContain("<h3>A couch is blocking the sidewalk</h3>");
     expect(cards[0]).toContain(`>${t("card.meta.new")}</span>`);
     expect(cards[0].replace(/data-assessment-id="[^"]*"/g, "")).not.toContain(
       "long-assessment-id",
@@ -418,7 +513,7 @@ describe("analysis result summaries", () => {
 
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain("Litter");
-    expect(cards[1]).toContain("Dangerous animals");
+    expect(cards[1]).toContain("<h3>Dogs are off-leash</h3>");
     expect(cards[1]).toContain(
       "Is this animal owned by a site client or resident?",
     );
@@ -502,8 +597,7 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("Dangerous animals");
-    expect(cards[0]).toContain("Dogs are off-leash near traffic.");
+    expect(cards[0]).toContain("<h3>Dogs are off-leash near traffic</h3>");
     expect(cards[0]).toContain(
       "Is this animal owned by a site client or resident?",
     );

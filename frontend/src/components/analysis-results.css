@@ -398,6 +398,11 @@ html.wa-dark .analysis-card__clear-copy a {
   display: grid;
   gap: 0.625rem;
   margin-top: 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.875rem;
+  border-radius: 0.75rem;
+  background: var(--surface-2);
 }
 
 .analysis-card__question-prompt {
@@ -791,6 +796,14 @@ artifact-photo img {
 
   .analysis-card__media {
     order: 2;
+  }
+
+  /* The question band runs the card's full width on phones. */
+  .analysis-card__question {
+    margin-inline: -1.5rem;
+    width: calc(100% + 3rem);
+    padding-inline: 1.5rem;
+    border-radius: 0;
   }
 
   .analysis-card__actions {
@@ -1397,4 +1410,18 @@ html.wa-dark .analysis-error__illustration {
 }
 .history-card__copy [data-status-ticker="awaitingProof"] > wa-icon {
   margin-top: 0.25rem;
+}
+
+/* "Waiting on you" — open questions gathered above the check trays. The tint
+   is the existing flag amber, paired with the ticker's warning text color. */
+.analysis-tray--waiting .analysis-tray__cards {
+  background: var(--c-flag-bg);
+}
+
+/* "You answered X" — the session's receipt on a card that just left Waiting. */
+.analysis-card__answered {
+  margin: 0.75rem 0 0;
+  color: var(--text-secondary);
+  font-size: var(--wa-font-size-s, 0.875rem);
+  line-height: 1.6;
 }

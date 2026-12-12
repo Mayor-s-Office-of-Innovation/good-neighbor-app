@@ -304,6 +304,8 @@ class TodayView extends HTMLElement {
   _wiredCards = new WeakSet();
   _wiredTabs = new WeakSet();
   _savedActionReceipts = new Set();
+  /** @type {Map<string, string>} */
+  _answerReceipts = new Map();
   constructor() {
     super();
     this._cardDeletedHandler = (event) => {
@@ -2163,7 +2165,34 @@ class TodayView extends HTMLElement {
     pendingClearCheck,
     showActiveClearTray,
   }) {
-    const newTaskCards = this._newTaskCardEntries(newTaskEntries);
+    // Open questions leave the check trays for their own "Waiting on you"
+    // tray, so answering never reshuffles a tray under the user's finger.
+    const awaitsAnswer = (/** @type {any} */ entry) =>
+      Boolean(
+        entry.task.status !== "completed" &&
+          (entry.task.needsAnswer || entry.task.status === "needs_answer"),
+      );
+    const waitingIds = new Set();
+    const waitingEntries =
+      this._homeFilter === "todo"
+        ? [...newTaskEntries, ...visibleTasks].filter((entry) => {
+            if (!awaitsAnswer(entry)) return false;
+            const id = entry.task.conditionId || entry.task.taskId;
+            if (waitingIds.has(id)) return false;
+            waitingIds.add(id);
+            return true;
+          })
+        : [];
+    const inWaiting = (/** @type {any} */ entry) =>
+      waitingIds.has(entry.task.conditionId || entry.task.taskId);
+    const shownNewTaskEntries = newTaskEntries.filter(
+      (entry) => !inWaiting(entry),
+    );
+    const shownVisibleTasks = visibleTasks.filter((entry) => !inWaiting(entry));
+    const waitingCards = newestTaskEntriesFirst(waitingEntries)
+      .map((entry) => this._taskCardEntry(entry, true).markup)
+      .join("");
+    const newTaskCards = this._newTaskCardEntries(shownNewTaskEntries);
     const remainingStatus = /** @type {"pending" | "loaded" | "error"} */ (
       this._remainingStatus || "loaded"
     );
@@ -2205,15 +2234,19 @@ class TodayView extends HTMLElement {
       recentCheckTime,
       recentItems,
       newTaskCards,
-      newTaskCardsMarkup: sortAnalysisCards([...newTaskCards])
+      newTaskCardsMarkup: sortAnalysisCards([...newTaskCards], {
+        pinQuestions: false,
+      })
         .map((card) => card.markup)
         .join(""),
-      newTaskCount: newTaskEntries.length,
-      counts: duplicateCounts(newTaskEntries.map((e) => e.task)),
+      newTaskCount: shownNewTaskEntries.length,
+      counts: duplicateCounts(shownNewTaskEntries.map((e) => e.task)),
+      waitingCards,
+      waitingCount: waitingEntries.length,
       activeClearCheck,
       pendingClearCheck,
       showActiveClearTray,
-      historyGroups: this._historyGroups(visibleTasks, checks),
+      historyGroups: this._historyGroups(shownVisibleTasks, checks),
     });
   }
 
@@ -2222,11 +2255,16 @@ class TodayView extends HTMLElement {
   }
 
   _taskCardEntry(entry, isNew) {
+    const answeredReceipt =
+      this._answerReceipts.get(entry.task.conditionId || "") || "";
     return {
       markup: taskAnalysisCard({
         history: ["resolved", "archived"].includes(entry.homeStatus),
         task: this._taskWith311CardStatus({
           ...entry.task,
+          ...(answeredReceipt && !entry.task.needsAnswer
+            ? { answeredReceipt }
+            : {}),
           createdAt: entry.createdAt,
           siteAddress: entry.task.siteAddress || this._site?.address || "",
         }),
@@ -2257,6 +2295,7 @@ class TodayView extends HTMLElement {
       createdAt: entry.createdAt,
       isDuplicate: Boolean(entry.task.duplicate),
       needsAnswer: Boolean(entry.task.needsAnswer),
+      justAnswered: Boolean(answeredReceipt && !entry.task.needsAnswer),
       actionPriority: analysisActionPriority(entry.task),
     };
   }
@@ -2302,6 +2341,7 @@ class TodayView extends HTMLElement {
         counts: duplicateCounts(group.map((e) => e.task)),
         cards: sortAnalysisCards(
           group.map((entry) => this._taskCardEntry(entry, false)),
+          { pinQuestions: false },
         )
           .map((card) => card.markup)
           .join(""),
@@ -3179,6 +3219,7 @@ class TodayView extends HTMLElement {
     if (!(button instanceof HTMLButtonElement)) return;
     const answerKey = button.getAttribute("data-answer-key") || "";
     const answerValue = button.getAttribute("data-answer-value") === "true";
+    const answerLabel = button.textContent?.trim() || "";
     if (!problem.itemId || !problem.conditionId || !answerKey) {
       showAnswerSaveErrorToast();
       return;
@@ -3326,6 +3367,9 @@ class TodayView extends HTMLElement {
         answerSiteId === this._siteId &&
         answerGeneration === this._homeRefreshGeneration
       ) {
+        // The receipt line and the card's hold at the top of its tray last
+        // for this visit only; the next load uses the regular order.
+        this._answerReceipts.set(problem.conditionId, answerLabel);
         showQuestionAnswerUpdated(this, problem.conditionId, {
           itemId: problem.itemId,
           onComplete: () =>
