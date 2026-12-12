@@ -96,7 +96,7 @@ test.describe("site manager reports", () => {
     const card311 = page.locator('.analysis-card[data-task-id="t1"]');
     await expect(card311).toContainText("GUB-STJ-041");
     await expect(card311).toContainText("15th St");
-    await expect(card311.locator("img")).toHaveCount(1);
+    await expect(card311.locator("[data-photo-lightbox] img")).toHaveCount(1);
     await expect(card311.locator("[data-analysis-action]")).toHaveCount(0);
 
     // Filed tickets use the same read-only timeline as other report issues.
