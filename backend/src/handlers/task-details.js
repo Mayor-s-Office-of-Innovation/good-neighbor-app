@@ -16,12 +16,19 @@ import {
 import { sf311Job } from "../analysis/guidance/sf311-job.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
-import { catalogForPolicyVersion } from "../analysis/guidance/catalog-registry.js";
+import {
+  catalogForPolicyVersion,
+  categoryPolicyTranslations,
+  loadPolicyCatalog,
+  withPolicyText,
+  policyTextForRecord,
+  withoutPolicyText,
+} from "../analysis/guidance/catalog-registry.js";
 import { summarizeAppActionResults } from "../analysis/guidance/app-actions.js";
 import { sharedActionTarget } from "../analysis/duplicates/links.js";
 import { getConfig } from "../config.js";
 import { ddb } from "../db.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { policyJsonResponse as jsonResponse, readJsonBody } from "../http.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
 import {
   taskKey,
@@ -30,9 +37,13 @@ import {
   taskWorklistDateGsi,
 } from "./keys.js";
 
-/** @param {Record<string, any>} task */
-export function actionOptions(task) {
-  const catalog = catalogForPolicyVersion(String(task.policyVersion ?? ""));
+/** @param {Record<string, any>} task
+ * @param {import("../analysis/guidance/rule-catalog.js").GuidanceCatalog} [catalog]
+ */
+export function actionOptions(
+  task,
+  catalog = catalogForPolicyVersion(String(task.policyVersion ?? "")),
+) {
   const seen = new Set();
   const rules = catalog.rules.filter(
     (rule) => rule.category === task.category && rule.outcome.buttons[0],
@@ -59,6 +70,9 @@ export function actionOptions(task) {
     .map((rule) => ({
       ruleId: rule.ruleId,
       label: rule.outcome.buttons[0],
+      ...(rule.policyTranslations
+        ? { policyTranslations: rule.policyTranslations }
+        : {}),
       files311: rule.outcome.appActions.some(
         (action) =>
           action.code === "create_311_ticket" &&
@@ -108,9 +122,12 @@ function editableActionResults(results) {
 
 /** Category/action choices contain no guidance; guidance is published on Save.
  * @param {Record<string, any>} task
+ * @param {import("../analysis/guidance/rule-catalog.js").GuidanceCatalog} [catalog]
  */
-export function categoryOptions(task) {
-  const catalog = catalogForPolicyVersion(String(task.policyVersion || ""));
+export function categoryOptions(
+  task,
+  catalog = catalogForPolicyVersion(String(task.policyVersion || "")),
+) {
   return [
     ...new Set(
       catalog.rules
@@ -119,7 +136,8 @@ export function categoryOptions(task) {
     ),
   ].map((category) => ({
     category,
-    actions: actionOptions({ ...task, category }).options,
+    ...categoryPolicyTranslations(catalog, category),
+    actions: actionOptions({ ...task, category }, catalog).options,
   }));
 }
 
@@ -158,17 +176,21 @@ export const getTaskDetails = async (event) => {
   }
   const group = await groupForTask(dynamoTable, siteId, clicked);
   if (!group.root) return jsonResponse(409, { error: "Issue group changed" });
-  const selection = actionOptions(group.root);
+  const catalog = await loadPolicyCatalog(
+    dynamoTable,
+    group.root.policyVersion,
+  );
+  const selection = actionOptions(group.root, catalog);
   return jsonResponse(200, {
-    clicked,
+    clicked: (await withPolicyText(dynamoTable, [clicked]))[0],
     editable:
       group.root.status === "open" &&
       clicked.status === "open" &&
       editableActionResults(group.root.appActionResults || []),
     category: group.root.category,
-    categories: categoryOptions(group.root),
+    categories: categoryOptions(group.root, catalog),
     rootTaskId: group.rootTaskId,
-    members: group.members,
+    members: await withPolicyText(dynamoTable, group.members),
     actions: selection.options,
     selectedRuleId:
       group.root.actionOverride?.type === "custom"
@@ -277,7 +299,7 @@ export const updateTaskAction = async (event) => {
     }
     return jsonResponse(200, {
       task: {
-        ...clicked,
+        ...(await withPolicyText(dynamoTable, [clicked]))[0],
         ...descriptionPatch(clicked, description ?? clicked.description),
         ...(title !== undefined
           ? { userFriendlyLabel: title.trim(), titleEdited: true }
@@ -294,14 +316,15 @@ export const updateTaskAction = async (event) => {
     body.requestId &&
     task.detailsEditId === body.requestId
   )
-    return jsonResponse(200, { task });
+    return jsonResponse(200, {
+      task: (await withPolicyText(dynamoTable, [task]))[0],
+    });
   if (task.status !== "open")
     return jsonResponse(409, { error: "Task is no longer open" });
   if (!editableActionResults(task.appActionResults || []))
     return jsonResponse(409, { error: "An action has already been taken" });
-  const rule = catalogForPolicyVersion(
-    String(task.policyVersion ?? ""),
-  ).rules.find(
+  const catalog = await loadPolicyCatalog(dynamoTable, task.policyVersion);
+  const rule = catalog.rules.find(
     (candidate) =>
       candidate.ruleId === ruleId &&
       candidate.category === (body.category ?? task.category),
@@ -350,9 +373,9 @@ export const updateTaskAction = async (event) => {
     category: rule.category,
     canBeInProgress: rule.canBeInProgress,
     primaryInProgressAgency: rule.primaryInProgressAgency,
-    ...(rule.maxAcceptableResponseHours === undefined
-      ? { maxAcceptableResponseHours: undefined }
-      : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
+    maxAcceptableResponseHours:
+      rule.maxAcceptableResponseHours ??
+      (rule.policyVersion.startsWith("policy-") ? null : undefined),
     kind: rule.outcome.kind,
     type: rule.outcome.kind === "action" ? "onsite" : "city_escalation",
     label: rule.outcome.label,
@@ -422,7 +445,7 @@ export const updateTaskAction = async (event) => {
           {
             Put: {
               TableName: dynamoTable,
-              Item: updated,
+              Item: withoutPolicyText(updated),
               ConditionExpression:
                 "#status = :open AND updatedAt = :updated AND " +
                 (task.appActionResults
@@ -446,7 +469,7 @@ export const updateTaskAction = async (event) => {
       return jsonResponse(409, { error: "Task changed while editing" });
     throw error;
   }
-  return jsonResponse(200, { task: updated });
+  return jsonResponse(200, { task: policyTextForRecord(updated, catalog) });
 };
 
 /** POST /v1/tasks/{taskId}/custom-action @param {any} event */
@@ -473,7 +496,9 @@ export const recordCustomTaskAction = async (event) => {
     body.requestId &&
     task.detailsEditId === body.requestId
   )
-    return jsonResponse(200, { task });
+    return jsonResponse(200, {
+      task: (await withPolicyText(dynamoTable, [task]))[0],
+    });
   if (task.status !== "open")
     return jsonResponse(409, { error: "Task is no longer open" });
   const lockKey = { pk: `SITE#${siteId}`, sk: `SF311_LOCK#${task.taskId}` };
@@ -529,7 +554,12 @@ export const recordCustomTaskAction = async (event) => {
   )
     return jsonResponse(409, { error: "Work has begun" });
   const category = body.category ?? task.category;
-  if (!categoryOptions(task).some((option) => option.category === category))
+  const catalog = await loadPolicyCatalog(dynamoTable, task.policyVersion);
+  if (
+    !categoryOptions(task, catalog).some(
+      (option) => option.category === category,
+    )
+  )
     return jsonResponse(400, { error: "Invalid category" });
   const status = resolved ? "completed" : "in_progress";
   const label = resolved ? "Site marked as resolved" : "Other action taken";
@@ -637,7 +667,7 @@ export const recordCustomTaskAction = async (event) => {
           {
             Put: {
               TableName: dynamoTable,
-              Item: updated,
+              Item: withoutPolicyText(updated),
               ConditionExpression:
                 "#status = :open AND updatedAt = :updated AND " +
                 (task.appActionResults
@@ -680,5 +710,5 @@ export const recordCustomTaskAction = async (event) => {
       return jsonResponse(409, { error: "Task changed while editing" });
     throw error;
   }
-  return jsonResponse(200, { task: updated });
+  return jsonResponse(200, { task: policyTextForRecord(updated, catalog) });
 };

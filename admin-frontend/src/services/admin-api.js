@@ -113,6 +113,13 @@ async function parseAdminResponse(path, init) {
 }
 
 export const adminApi = {
+  /** @param {string} question @param {string} locale @param {AbortSignal} signal */
+  askDashboardHelp: (question, locale, signal) =>
+    parseAdminResponse("/admin/v1/support", {
+      method: "POST",
+      body: JSON.stringify({ question, locale }),
+      signal,
+    }),
   getSystemControls: () => adminFetch("/admin/v1/system-controls"),
   updateSystemControls: (body) =>
     adminFetch("/admin/v1/system-controls", {
@@ -121,6 +128,23 @@ export const adminApi = {
     }),
   getPolicyDraft: () =>
     adminFetch("/admin/v1/policy/draft", { cache: "no-store" }),
+  deletePolicyDraft: (revision) =>
+    adminFetch("/admin/v1/policy/draft", {
+      method: "DELETE",
+      body: JSON.stringify({ revision }),
+    }),
+  startPolicyDraft: () =>
+    adminFetch("/admin/v1/policy/draft/start", { method: "POST" }),
+  reviewPolicyTranslations: (revision) =>
+    adminFetch("/admin/v1/policy/draft/review-translations", {
+      method: "POST",
+      body: JSON.stringify({ revision }),
+    }),
+  validateSavedPolicy: (revision) =>
+    adminFetch("/admin/v1/policy/validate", {
+      method: "POST",
+      body: JSON.stringify({ revision }),
+    }),
   savePolicyDraft: (document, revision) =>
     adminFetch("/admin/v1/policy/draft", {
       method: "PUT",
@@ -156,11 +180,22 @@ export const adminApi = {
       `/admin/v1/policy/releases${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
       { cache: "no-store" },
     ),
+  resetPolicyDraft: (revision, activeRevision) =>
+    adminFetch("/admin/v1/policy/draft/reset", {
+      method: "POST",
+      body: JSON.stringify({ revision, activeRevision }),
+    }),
+  changeActivePolicy: (action, releaseId, revision) =>
+    adminFetch(`/admin/v1/policy/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ releaseId, revision }),
+    }),
   getPolicyRelease: (id) =>
     adminFetch(`/admin/v1/policy/releases/${encodeURIComponent(id)}`, {
       cache: "no-store",
     }),
-  getSystemStatus: () => adminFetch("/admin/v1/system-status"),
+  getSystemStatus: (signal) =>
+    adminFetch("/admin/v1/system-status", { signal }),
   getStatusEntries: (site, kind, cursor) =>
     adminFetch(
       `/admin/v1/system-status/${encodeURIComponent(site)}/${kind}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
@@ -234,6 +269,47 @@ export const adminApi = {
     }),
   listProviders: (directory = false) =>
     adminFetch(`/admin/v1/providers${directory ? "?directory=1" : ""}`),
+  trainingSessions: () =>
+    adminFetch("/admin/v1/training", { cache: "no-store" }),
+  createTraining: (values) =>
+    adminFetch("/admin/v1/training", {
+      method: "POST",
+      body: JSON.stringify(values),
+    }),
+  trainingRoster: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?roster=1`, {
+      cache: "no-store",
+    }),
+  trainingSession: async (id, revision) => {
+    const path = `/admin/v1/training/${encodeURIComponent(id)}`;
+    const options = { cache: /** @type {RequestCache} */ ("no-store") };
+    const data = await adminFetch(
+      revision === undefined
+        ? path
+        : `${path}?revision=${encodeURIComponent(revision)}`,
+      options,
+    );
+    let cursor = data.cursor;
+    while (cursor) {
+      const page = await adminFetch(
+        `${path}?cursor=${encodeURIComponent(cursor)}`,
+        options,
+      );
+      data.attendees.push(...page.attendees);
+      data.notes.push(...page.notes);
+      cursor = page.cursor;
+    }
+    return data;
+  },
+  trainingManagers: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?managers=1`),
+  trainingTargets: (id) =>
+    adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?targets=1`),
+  saveTraining: (id, values) =>
+    adminFetch("/admin/v1/training", {
+      method: "POST",
+      body: JSON.stringify({ ...values, sessionId: id }),
+    }),
   listPeople: () => adminFetch("/admin/v1/people"),
   createPerson: (values) =>
     adminFetch("/admin/v1/people", {
@@ -244,6 +320,11 @@ export const adminApi = {
     adminFetch(`/admin/v1/people/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(values),
+    }),
+  archivePerson: (id, expectedRevision) =>
+    adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ expectedRevision }),
     }),
   revokePersonDevices: (id, confirmation) =>
     adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/devices:revoke`, {
@@ -266,6 +347,11 @@ export const adminApi = {
           email: person.email,
         }),
       },
+    ),
+  createPersonAtSite: (siteId, newPerson, requestId) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/manager-memberships`,
+      { method: "POST", body: JSON.stringify({ newPerson, requestId }) },
     ),
   listPrograms: () => adminFetch("/admin/v1/programs"),
   listCityProgramManagers: () => adminFetch("/admin/v1/program-managers"),
@@ -659,9 +745,11 @@ export const adminApi = {
       `/admin/v1/sites/${encodeURIComponent(siteId)}/record-photos${queryOf(params)}`,
       { signal },
     ),
-  /** @param {Record<string, string>} [params] `include: "sites"` adds each Site's name */
-  reportingScopeOptions: (params = {}) =>
-    adminFetch(`/admin/v1/reporting/scope-options${queryOf(params)}`),
+  /** @param {Record<string, string>} [params] @param {AbortSignal} [signal] */
+  reportingScopeOptions: (params = {}, signal) =>
+    adminFetch(`/admin/v1/reporting/scope-options${queryOf(params)}`, {
+      signal,
+    }),
   /** @param {Record<string, unknown>} body @param {AbortSignal} signal */
   reportingTrends: (body, signal) =>
     adminFetch("/admin/v1/reporting/trends", {

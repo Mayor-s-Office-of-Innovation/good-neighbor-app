@@ -69,7 +69,6 @@ module "app" {
   source                                 = "../../modules/app"
   setup_code_email_identity_arn          = aws_sesv2_email_identity.setup_codes.arn
   provider_app_url                       = "https://${local.frontend_domain_name}/"
-  provisioning_vercel_oidc               = var.provisioning_vercel_oidc
   cognito_admin_app_url                  = "https://${local.admin_domain_name}/"
   admin_domain_names                     = [local.admin_domain_name]
   admin_certificate_arn                  = aws_acm_certificate_validation.admin.certificate_arn
@@ -93,6 +92,7 @@ module "app" {
   analyzer_base_url           = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
   duplicate_analyzer_base_url = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
   enable_support_chat         = true
+  enable_policy_editor        = var.enable_policy_editor
 
   # Good Neighbor - Prod feedback survey; identifiers only (key stored in Secrets Manager).
   feedback_survey_id   = "01a184ca-e77d-0000-d993-bb815ab74819"

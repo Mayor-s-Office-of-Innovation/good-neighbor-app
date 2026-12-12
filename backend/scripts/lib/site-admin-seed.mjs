@@ -2,8 +2,10 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { createOversightOption } from "../../src/handlers/admin-oversight.js";
+import { personRecord } from "../../src/lib/people.js";
 import { ddb } from "../../src/db.js";
 import {
+  parseCsv,
   previewSiteImport,
   applySiteImport,
 } from "../../src/handlers/admin-site-imports.js";
@@ -76,6 +78,36 @@ export async function seedLocalSiteAdmin() {
       )
     ) {
       throw new Error(`Seed department setup failed: ${result.error}`);
+    }
+  }
+  const contacts = new Map();
+  for (const row of parseCsv(csv).rows) {
+    for (const role of ["Site manager", "Provider manager"]) {
+      const email = row[`${role} email`].toLowerCase();
+      contacts.set(email, {
+        firstName: row[`${role} first name`],
+        lastName: row[`${role} last name`],
+        phone: row[`${role} phone`],
+        phoneExtension: row[`${role} extension`],
+        email,
+      });
+    }
+  }
+  for (const [email, contact] of contacts) {
+    const personId = createHash("sha256")
+      .update(`local-site-admin|${email}`)
+      .digest("hex")
+      .slice(0, 24);
+    try {
+      await ddb.send(
+        new PutCommand({
+          TableName,
+          Item: personRecord(contact, personId),
+          ConditionExpression: "attribute_not_exists(pk)",
+        }),
+      );
+    } catch (error) {
+      if (error.name !== "ConditionalCheckFailedException") throw error;
     }
   }
   const preview = await invoke(

@@ -16,6 +16,10 @@ import { logServerError } from "../lib/log-server-error.js";
 import { eventTimestamp } from "../lib/instants.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";
 import { deriveSiteId } from "../lib/principal.js";
+import {
+  rememberCheckPolicy,
+  resolveActiveCheckPolicy,
+} from "../analysis/guidance/check-policy.js";
 import { synthesizeCheck } from "../analysis/synthesize-check.js";
 import { emitMetrics } from "../lib/metrics.js";
 import {
@@ -158,6 +162,7 @@ export const createCheck = async (event) => {
     checkId,
     status: "in_progress",
     flowType,
+    policyBinding: await resolveActiveCheckPolicy(dynamoTable),
     startedAt,
     receivedAt,
     startedAtSource: input?.startedAt === undefined ? "server" : "client",
@@ -174,6 +179,7 @@ export const createCheck = async (event) => {
         ConditionExpression: "attribute_not_exists(sk)",
       }),
     );
+    rememberCheckPolicy(dynamoTable, siteId, checkId, item.policyBinding);
     emitMetrics({
       marker: "CheckStarted",
       dimensions: { FlowType: flowType },

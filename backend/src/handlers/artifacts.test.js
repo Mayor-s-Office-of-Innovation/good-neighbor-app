@@ -624,6 +624,42 @@ describe("registerArtifact", () => {
     });
   });
 
+  it("reuses the check binding for concurrent photos and sends it to the worker", async () => {
+    const checkId = "pinned-photos";
+    const policyBinding = {
+      rubricId: "good-neighbor-app",
+      rubricVersion: "release-pinned",
+      policyVersion: "policy-pinned",
+    };
+    ddbSend.mockImplementation(async (command) =>
+      command instanceof GetCommand ? { Item: { policyBinding } } : {},
+    );
+    await Promise.all(
+      ["photo-one", "photo-two"].map(async (artifactId) => {
+        const result = await callRegister(
+          artifactEvent({
+            checkId,
+            siteClaim: "site-1",
+            body: {
+              ...validBody,
+              artifactId,
+              s3Key: "checks/site-1/" + checkId + "/" + artifactId,
+            },
+          }),
+        );
+        expect(result.statusCode).toBe(202);
+      }),
+    );
+    expect(
+      ddbSend.mock.calls.filter(([command]) => command instanceof GetCommand),
+    ).toHaveLength(1);
+    expect(sqsSend).toHaveBeenCalledTimes(2);
+    for (const [command] of sqsSend.mock.calls)
+      expect(JSON.parse(command.input.MessageBody).policyBinding).toEqual(
+        policyBinding,
+      );
+  });
+
   it("routes foreground evidence to the dedicated analysis queue", async () => {
     process.env.ANALYSIS_QUEUE_URL = "analysis-queue";
     ddbSend.mockResolvedValueOnce({});
@@ -681,6 +717,7 @@ describe("registerArtifact", () => {
       s3Key: "checks/site-1/chk_01/art_1",
       capturedAt: "2026-08-14T12:00:00.000Z",
       text: "north gate clear",
+      policyBinding: null,
     });
     // The queue must never carry media bytes.
     expect(msg.input.MessageBody).not.toMatch(/base64/i);
@@ -738,7 +775,9 @@ describe("registerArtifact", () => {
       accuracyMeters: 18,
     });
     expect(
-      ddbSend.mock.calls[1][0].input.TransactItems[1].Put.Item,
+      ddbSend.mock.calls.filter(
+        ([command]) => command instanceof TransactWriteCommand,
+      )[1][0].input.TransactItems[1].Put.Item,
     ).not.toHaveProperty("accuracyMeters");
   });
 
@@ -987,6 +1026,7 @@ describe("registerArtifact", () => {
       artifactId: "art_text_1",
       capturedAt: "2026-08-21T15:00:00.000Z",
       text: "Graffiti is on the west wall by the entrance.",
+      policyBinding: null,
     });
   });
 

@@ -13,6 +13,14 @@ resource "aws_secretsmanager_secret" "analyzer_api_key" {
   tags        = var.tags
 }
 
+resource "aws_secretsmanager_secret" "analyzer_publisher_api_key" {
+  #checkov:skip=CKV2_AWS_57:Third-party publisher key provisioned and rotated out-of-band.
+  name        = "${local.name_prefix}-analyzer-publisher-api-key"
+  description = "Dedicated external analyzer rubric publisher key (value set out-of-band)."
+  kms_key_id  = aws_kms_key.app.arn
+  tags        = var.tags
+}
+
 # PostHog project API key (write-only ingest key) for the client-error
 # forwarder. Same container-only pattern: the value is set out-of-band; until
 # it is, the forwarder runs in log-only mode (see handlers/posthog-api-key.js).

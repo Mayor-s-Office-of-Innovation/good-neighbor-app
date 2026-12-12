@@ -422,6 +422,27 @@ async function requestOnce(
   if (text) {
     try {
       parsed = JSON.parse(text);
+      if (Array.isArray(parsed?.policyTextDictionary)) {
+        const dictionary = parsed.policyTextDictionary;
+        const stack = [parsed];
+        while (stack.length) {
+          const item = stack.pop();
+          delete item.policyTextDictionary;
+          if (Number.isInteger(item.policyTranslations)) {
+            const translation = dictionary[item.policyTranslations];
+            if (translation === undefined) delete item.policyTranslations;
+            else item.policyTranslations = translation;
+          }
+          for (const [key, value] of Object.entries(item)) {
+            if (
+              key !== "policyTranslations" &&
+              value &&
+              typeof value === "object"
+            )
+              stack.push(value);
+          }
+        }
+      }
     } catch {
       if (res.status === 429) {
         // A throttling status remains throttling when an intermediary supplies

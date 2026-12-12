@@ -170,13 +170,8 @@ variable "terraform_state_kms_key_alias" {
   }
 }
 
-variable "provisioning_vercel_oidc" {
-  description = "Vercel OIDC identity for the Good Neighbor provisioning integration. Null disables access."
-  type = object({
-    team        = string
-    project     = string
-    environment = string
-    issuer_mode = optional(string, "team")
-  })
-  default = null
+variable "enable_policy_editor" {
+  description = "Enable supervisor policy authoring and the policy API body-size exceptions."
+  type        = bool
+  default     = false
 }

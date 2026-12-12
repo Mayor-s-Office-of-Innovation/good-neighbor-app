@@ -13,7 +13,7 @@ import {
   enrollmentCodeVerifier,
 } from "./enrollment-codes.js";
 import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
-import { personRecord, personPut } from "../lib/people.js";
+import { personEmailChange, personRecord, personPut } from "../lib/people.js";
 import { sitePrimaryContactChange } from "../lib/site-primary-contact.js";
 import { emailHash, normalizeEmail } from "./setup-codes.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -25,6 +25,7 @@ import {
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { getDynamoTableName } from "../config.js";
+import { queryAllItems } from "../lib/query-all-items.js";
 import { ddb } from "../db.js";
 import { jsonResponse, readJsonBody } from "../http.js";
 import { publicDeviceSessions } from "../lib/device-context-sessions.js";
@@ -171,18 +172,91 @@ const createStaffGrantAttempt = async (event) => {
     siteId,
     Number(site.siteCredentialGeneration ?? 0),
   );
+  /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>} */
   const assignmentWrites = [];
+  const providerChecks = providerAuthority?.checks.slice(1) ?? [];
   let membership;
   let primaryChange;
-  if (accessLevel === "manager") {
+  if ((operation?.reuseMembership || !operation) && accessLevel === "manager") {
+    const { Items = [] } = await queryAllItems({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: {
+        ":pk": `SITE#${siteId}`,
+        ":prefix": "MANAGER_MEMBERSHIP#",
+      },
+      ConsistentRead: true,
+    });
+    const matches = Items.filter(
+      (item) =>
+        item.status === "active" && normalizeEmail(item.email ?? "") === email,
+    );
+    if (matches.length > 1)
+      return jsonResponse(409, {
+        error: operation
+          ? "training_ambiguous_membership"
+          : "manager_identity_review_required",
+      });
+    membership = matches.find(
+      (item) =>
+        operation?.reuseMembership ||
+        (item.personId &&
+          String(item.firstName ?? "")
+            .trim()
+            .toLowerCase() === firstName.toLowerCase() &&
+          String(item.lastName ?? "")
+            .trim()
+            .toLowerCase() === lastName.toLowerCase()),
+    );
+    if (matches.length && !membership)
+      return jsonResponse(409, { error: "manager_email_already_assigned" });
+
+    if (membership) {
+      assignmentWrites.push({
+        ConditionCheck: {
+          TableName: tableName,
+          Key: { pk: membership.pk, sk: membership.sk },
+          ConditionExpression: "#status = :active AND email = :email",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":active": "active",
+            ":email": membership.email,
+          },
+        },
+      });
+    }
+  }
+  if (accessLevel === "manager" && !membership) {
     const membershipId = randomUUID();
     const verifier = await emailHash(email);
-    const person = personRecord({
-      firstName,
-      lastName,
-      email,
-      siteManager: true,
-    });
+    const emailChange = await personEmailChange(email);
+    const candidate =
+      emailChange.matches.length === 1 ? emailChange.matches[0] : null;
+    const relationship =
+      candidate &&
+      String(candidate.firstName ?? "")
+        .trim()
+        .toLowerCase() === firstName.toLowerCase() &&
+      String(candidate.lastName ?? "")
+        .trim()
+        .toLowerCase() === lastName.toLowerCase()
+        ? await invitationPersonRelationship(
+            tableName,
+            { ...site, siteId },
+            candidate,
+          )
+        : null;
+    if (emailChange.matches.length && !relationship)
+      return jsonResponse(409, { error: "manager_identity_review_required" });
+    const person =
+      candidate && relationship
+        ? candidate
+        : personRecord({
+            firstName,
+            lastName,
+            email,
+            siteManager: true,
+          });
     membership = {
       pk: `SITE#${siteId}`,
       sk: `MANAGER_MEMBERSHIP#${membershipId}`,
@@ -193,8 +267,10 @@ const createStaffGrantAttempt = async (event) => {
       personId: person.personId,
       firstName: person.firstName,
       lastName: person.lastName,
-      name,
+      name: person.name,
       email,
+      phone: person.phone,
+      phoneExtension: person.phoneExtension,
       emailHash: verifier,
       role: "manager",
       status: "active",
@@ -204,9 +280,36 @@ const createStaffGrantAttempt = async (event) => {
       createdBy: actor,
       updatedBy: actor,
     };
-    person.sources = [{ pk: membership.pk, sk: membership.sk }];
+    const nextPerson = {
+      ...person,
+      siteManager: true,
+      sources: [...person.sources, { pk: membership.pk, sk: membership.sk }],
+      revision: randomUUID(),
+    };
+    for (const check of relationship ?? []) {
+      const existing = providerChecks.find(
+        ({ ConditionCheck }) =>
+          ConditionCheck.Key.pk === check.Key?.pk &&
+          ConditionCheck.Key.sk === check.Key?.sk,
+      )?.ConditionCheck;
+      if (!existing) {
+        assignmentWrites.push({ ConditionCheck: check });
+        continue;
+      }
+      // DynamoDB allows only one operation per item in a transaction.
+      existing.ConditionExpression = `(${existing.ConditionExpression}) AND (${check.ConditionExpression})`;
+      Object.assign(
+        existing.ExpressionAttributeNames,
+        check.ExpressionAttributeNames,
+      );
+      Object.assign(
+        existing.ExpressionAttributeValues,
+        check.ExpressionAttributeValues,
+      );
+    }
     assignmentWrites.push(
-      personPut(person),
+      personPut(nextPerson, relationship ? person.revision : undefined),
+      emailChange.write,
       put(tableName, membership),
       put(tableName, {
         pk: `SITE#${siteId}`,
@@ -251,11 +354,16 @@ const createStaffGrantAttempt = async (event) => {
     primaryChange = {
       Update: {
         ...primary.Update,
-        ConditionExpression: `${primary.Update.ConditionExpression} AND (${check.ConditionExpression})`,
-        ExpressionAttributeNames: check.ExpressionAttributeNames,
+        ConditionExpression:
+          `${primary.Update.ConditionExpression} AND (${check.ConditionExpression})` +
+          (relationship ? " AND providerId = :identityProvider" : ""),
+        ExpressionAttributeNames: {
+          ...check.ExpressionAttributeNames,
+        },
         ExpressionAttributeValues: {
           ...primary.Update.ExpressionAttributeValues,
           ...check.ExpressionAttributeValues,
+          ...(relationship ? { ":identityProvider": site.providerId } : {}),
         },
       },
     };
@@ -269,6 +377,38 @@ const createStaffGrantAttempt = async (event) => {
   const codeHash = code ? await enrollmentCodeVerifier(code) : undefined;
   const expiresAt = new Date(now.getTime() + GRANT_TTL_MS).toISOString();
   const managedInvitation = operation && membership;
+  const currentKey = managedInvitation
+    ? `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`
+    : null;
+  const current = currentKey
+    ? (await get(tableName, `SITE#${siteId}`, currentKey, true)).Item
+    : null;
+  const prior =
+    current &&
+    current.expiresAt > nowIso &&
+    current.grantPk === `SITE#${siteId}` &&
+    current.grantSk
+      ? (await get(tableName, current.grantPk, current.grantSk, true)).Item
+      : null;
+  // An email that was never submitted can be replaced safely. Replacing a
+  // displayed code requires explicit confirmation because someone may hold it.
+  const replace =
+    prior?.status === "pending" &&
+    ((operation?.reuseMembership && prior.deliveryStatus === "failed") ||
+      (operation?.reuseMembership &&
+        body.replaceScreenInvite === "yes" &&
+        prior.deliveryChannel === "screen"))
+      ? prior
+      : null;
+  if (current?.expiresAt > nowIso && !replace)
+    return jsonResponse(409, {
+      error: !operation?.reuseMembership
+        ? "invitation_creation_conflict"
+        : prior?.deliveryChannel === "screen" && prior.status === "pending"
+          ? "training_invite_screen_pending"
+          : "training_invite_pending",
+    });
+
   const grant = {
     pk: `SITE#${siteId}`,
     sk: `${managedInvitation ? "MANAGER_GRANT" : "STAFF_GRANT"}#${nowIso}#${grantId}`,
@@ -280,11 +420,13 @@ const createStaffGrantAttempt = async (event) => {
     ...(membership
       ? {
           membershipId: membership.membershipId,
-          membershipGeneration: 1,
+          membershipGeneration: Number(membership.generation ?? 1),
           issuedTo: email,
           ...(operation ? { recipientName: name } : {}),
         }
-      : {}),
+      : operation
+        ? { issuedTo: email }
+        : {}),
     ...(providerAuthority?.snapshot || {}),
     label,
     tokenHash,
@@ -381,7 +523,7 @@ const createStaffGrantAttempt = async (event) => {
           }),
           ...(providerAuthority
             ? [
-                ...providerAuthority.checks.slice(1),
+                ...providerChecks,
                 primaryChange || {
                   ConditionCheck: providerAuthority.siteCheck,
                 },
@@ -403,19 +545,61 @@ const createStaffGrantAttempt = async (event) => {
             : []),
           ...(managedInvitation
             ? [
-                put(tableName, {
-                  pk: grant.pk,
-                  sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
-                  type: "currentManagerEnrollmentGrant",
-                  siteId,
-                  membershipId: managedInvitation.membershipId,
-                  grantId,
-                  grantPk: grant.pk,
-                  grantSk: grant.sk,
-                  tokenHash,
-                  expiresAt,
-                  updatedAt: nowIso,
-                }),
+                {
+                  Put: {
+                    TableName: tableName,
+                    Item: {
+                      pk: grant.pk,
+                      sk: `MANAGER_GRANT_CURRENT#${managedInvitation.membershipId}`,
+                      type: "currentManagerEnrollmentGrant",
+                      siteId,
+                      membershipId: managedInvitation.membershipId,
+                      grantId,
+                      grantPk: grant.pk,
+                      grantSk: grant.sk,
+                      tokenHash,
+                      expiresAt,
+                      updatedAt: nowIso,
+                    },
+                    ConditionExpression: replace
+                      ? "grantId = :replacedGrantId"
+                      : "attribute_not_exists(pk) OR expiresAt <= :now",
+                    ExpressionAttributeValues: replace
+                      ? { ":replacedGrantId": replace.grantId }
+                      : { ":now": nowIso },
+                  },
+                },
+              ]
+            : []),
+          ...(replace
+            ? [
+                {
+                  Update: {
+                    TableName: tableName,
+                    Key: { pk: replace.pk, sk: replace.sk },
+                    UpdateExpression:
+                      "SET #status = :cancelled, cancelledAt = :now, cancelledBy = :actor",
+                    ConditionExpression:
+                      "#status = :pending AND deliveryStatus = :delivery",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":cancelled": "cancelled",
+                      ":now": nowIso,
+                      ":actor": actor,
+                      ":pending": "pending",
+                      ":delivery": replace.deliveryStatus,
+                    },
+                  },
+                },
+                {
+                  Delete: {
+                    TableName: tableName,
+                    Key: {
+                      pk: `ENROLLMENT_TOKEN#${replace.tokenHash}`,
+                      sk: "#META",
+                    },
+                  },
+                },
               ]
             : []),
           ...provisioningCheckpoint(event, "ready", {
@@ -446,6 +630,14 @@ const createStaffGrantAttempt = async (event) => {
         reasons[1 + emailIndex]?.Code === "ConditionalCheckFailed"
       )
         return jsonResponse(409, { error: "manager_email_already_assigned" });
+      const identityIndex = assignmentWrites.findIndex((write) =>
+        write.Put?.Item?.pk.startsWith("PERSON_EMAIL_GUARD#"),
+      );
+      if (
+        identityIndex >= 0 &&
+        reasons[1 + identityIndex]?.Code === "ConditionalCheckFailed"
+      )
+        return jsonResponse(409, { error: "staff_grant_create_conflict" });
       if (
         reasons[2 + assignmentWrites.length]?.Code === "ConditionalCheckFailed"
       ) {
@@ -781,6 +973,67 @@ function put(tableName, Item) {
         "attribute_not_exists(pk) AND attribute_not_exists(sk)",
     },
   };
+}
+
+/** @typedef {NonNullable<NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>[number]["ConditionCheck"]>} InvitationCondition */
+
+/** Reuse identities only through a current assignment within the inviting Provider.
+ * @param {string} TableName
+ * @param {Record<string, any>} targetSite
+ * @param {Record<string, any>} person
+ * @returns {Promise<InvitationCondition[] | null>}
+ */
+async function invitationPersonRelationship(TableName, targetSite, person) {
+  if (!targetSite.providerId) return null;
+  for (const source of person.sources ?? []) {
+    const providerRole =
+      source.pk === `PROVIDER#${targetSite.providerId}` &&
+      source.sk.startsWith("PROVIDER_MANAGER#");
+    const linkedSite =
+      source.pk.startsWith("SITE#") &&
+      source.pk !== `SITE#${targetSite.siteId}` &&
+      source.sk.startsWith("MANAGER_MEMBERSHIP#");
+    const linkedProgram =
+      source.pk.startsWith("PROGRAM#") && source.sk.startsWith("USER#");
+    if (!providerRole && !linkedSite && !linkedProgram) continue;
+    const { Item } = await get(TableName, source.pk, source.sk, true);
+    if (!Item || Item.personId !== person.personId || Item.status !== "active")
+      continue;
+    /** @type {InvitationCondition[]} */
+    const guards = [
+      {
+        TableName,
+        Key: source,
+        ConditionExpression: "personId = :person AND #status = :active",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":person": person.personId,
+          ":active": "active",
+        },
+      },
+    ];
+    if (!providerRole) {
+      const { Item: parent } = await get(TableName, source.pk, "#META", true);
+      if (
+        !parent ||
+        parent.providerId !== targetSite.providerId ||
+        parent.status !== "active"
+      )
+        continue;
+      guards.push({
+        TableName,
+        Key: { pk: source.pk, sk: "#META" },
+        ConditionExpression: "providerId = :provider AND #status = :active",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":provider": targetSite.providerId,
+          ":active": "active",
+        },
+      });
+    }
+    return guards;
+  }
+  return null;
 }
 
 /** @param {Record<string, any>} item @param {string} [now] */

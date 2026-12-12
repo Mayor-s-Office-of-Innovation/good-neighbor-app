@@ -7,6 +7,8 @@ import {
 import { provisioningVerifier } from "./setup-codes.js";
 import {
   getPerson,
+  personKey,
+  personEmailChange,
   personRecord,
   personPut,
   updatePersonRecord,
@@ -99,14 +101,52 @@ export const createProviderManager = (event) =>
         query(providerId, "PROVIDER_MANAGER#", true, true),
       ]);
       if (error) return error;
-      if (
-        (managers.Items ?? []).some(
-          (manager) => clean(manager.email).toLowerCase() === email,
-        )
-      )
-        return jsonResponse(409, {
-          error: "provider_manager_email_already_assigned",
-        });
+      const matches = (managers.Items ?? []).filter(
+        (manager) => clean(manager.email).toLowerCase() === email,
+      );
+      if (matches.length) {
+        const existing =
+          matches.length === 1 && matches[0].status === "active"
+            ? matches[0]
+            : null;
+        if (!operation.reuseMembership || !existing)
+          return jsonResponse(409, {
+            error: "provider_manager_email_already_assigned",
+          });
+        try {
+          await ddb.send(
+            new TransactWriteCommand({
+              TransactItems: [
+                ...provisioningActiveParent(
+                  event,
+                  providerKey(providerId, "#META").pk,
+                ),
+                ...provisioningCheckpoint(event, "membership", {
+                  providerId,
+                  membershipId: existing.membershipId,
+                }),
+                {
+                  ConditionCheck: {
+                    TableName: getDynamoTableName(),
+                    Key: { pk: existing.pk, sk: existing.sk },
+                    ConditionExpression: "#status = :active AND email = :email",
+                    ExpressionAttributeNames: { "#status": "status" },
+                    ExpressionAttributeValues: {
+                      ":active": "active",
+                      ":email": email,
+                    },
+                  },
+                },
+              ],
+            }),
+          );
+        } catch (error) {
+          if (isConflict(error))
+            return jsonResponse(409, { error: "provider_manager_conflict" });
+          throw error;
+        }
+        return jsonResponse(200, { manager: publicManager(existing) });
+      }
     }
     const now = new Date().toISOString();
     const membershipId = randomUUID();
@@ -148,6 +188,9 @@ export const createProviderManager = (event) =>
           });
       }
     }
+    const emailChange = existingPerson ? null : await personEmailChange(email);
+    if (emailChange?.matches.length)
+      return jsonResponse(409, { error: "person_email_in_use" });
     const person = existingPerson
       ? {
           ...existingPerson,
@@ -174,6 +217,7 @@ export const createProviderManager = (event) =>
         new TransactWriteCommand({
           TransactItems: [
             personPut(person, existingPerson?.revision),
+            ...(emailChange ? [emailChange.write] : []),
             put(item),
             put(emailDirectory(item, now)),
             ...(emailGuard
@@ -233,8 +277,17 @@ export const updateProviderManager = (event) =>
     }
     if (manager.personId) {
       const person = await getPerson(manager.personId);
-      if (!person) return jsonResponse(409, { error: "person_not_found" });
-      await updatePersonRecord(person, input.value || {}, actorId(event));
+      if (!person || person.status === "inactive")
+        return jsonResponse(409, { error: "person_not_found" });
+      try {
+        await updatePersonRecord(person, input.value || {}, actorId(event));
+      } catch (error) {
+        if (error instanceof Error && error.message === "person_email_in_use")
+          return jsonResponse(409, { error: "person_email_in_use" });
+        if (isConflict(error))
+          return jsonResponse(409, { error: "provider_manager_conflict" });
+        throw error;
+      }
       return jsonResponse(200, {
         manager: publicManager({ ...manager, ...input.value }),
       });
@@ -763,6 +816,17 @@ async function setProviderManagerStatus(event, status) {
     });
   } else {
     items.push(put(emailDirectory({ ...manager, status }, now)));
+    if (manager.personId) {
+      items.push({
+        ConditionCheck: {
+          TableName: getDynamoTableName(),
+          Key: personKey(manager.personId),
+          ConditionExpression: "#status = :active",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":active": "active" },
+        },
+      });
+    }
   }
   try {
     await ddb.send(new TransactWriteCommand({ TransactItems: items }));

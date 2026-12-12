@@ -59,7 +59,6 @@ module "app" {
   source                                 = "../../modules/app"
   setup_code_email_identity_arn          = aws_sesv2_email_identity.setup_codes.arn
   provider_app_url                       = "https://${local.frontend_domain_name}/"
-  provisioning_vercel_oidc               = var.provisioning_vercel_oidc
   # The authenticated relay was verified directly against Proofpoint before enablement.
   provision_city_smtp_relay_foundation = true
   enable_city_smtp_relay               = true
@@ -87,6 +86,7 @@ module "app" {
   analyzer_base_url                    = "https://ipipaqh985.execute-api.us-east-1.amazonaws.com/dev"
   enable_311_submission                = true
   enable_311_async_filing              = true
+  enable_dashboard_support_chat        = true
   enable_support_chat                  = true
   # PostHog feedback survey (see docs/runbooks/feedback-ops.md §3): plain
   # identifiers, not secrets. The phc_ ingest key itself is set out-of-band

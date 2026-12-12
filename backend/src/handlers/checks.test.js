@@ -1,4 +1,5 @@
 import {
+  GetCommand,
   PutCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -8,6 +9,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // Mock the Document Client so the handlers' writes hit a spy, not AWS.
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
+
+const { readCheckPolicy } = await import(
+  "../analysis/guidance/check-policy.js"
+);
+const { getConfig } = await import("../config.js");
 
 const {
   createCheck,
@@ -58,15 +64,16 @@ describe("createCheck", () => {
   });
 
   it("writes the header conditionally, keyed to the derived siteId", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
 
     const res = await invoke(
       checkEvent({ checkId: "chk_01", siteClaim: "site-1", body: {} }),
     );
 
     expect(res.statusCode).toBe(201);
-    expect(send).toHaveBeenCalledTimes(1);
-    const cmd = send.mock.calls[0][0];
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
+    const cmd = send.mock.calls[1][0];
     expect(cmd).toBeInstanceOf(PutCommand);
     expect(cmd.input.TableName).toBe("gnp-test-app");
     // pk is the shared tenant partition, so idempotency conditions on sk.
@@ -77,6 +84,11 @@ describe("createCheck", () => {
       gsi1pk: "SITE#site-1",
       checkId: "chk_01",
       status: "in_progress",
+      policyBinding: {
+        rubricId: "good-neighbor-app",
+        rubricVersion: "3.0.0",
+        policyVersion: "actions-escalations-v11",
+      },
       issueCount: 0,
       maxSeverity: 0,
     });
@@ -84,8 +96,84 @@ describe("createCheck", () => {
     expect(cmd.input.Item.gsi1sk).toBe(cmd.input.Item.startedAt);
   });
 
+  it("pins only new checks to the active release and uses the bundled pair after rollback", async () => {
+    const releaseId = "bf37625e-a5e0-45f3-a342-0bedc321f86a";
+    const policyVersion = `policy-${releaseId}`;
+    const analyzerBase = { id: "good-neighbor-app", version: "3.0.0" };
+    const rubric = { id: analyzerBase.id, version: `release-${releaseId}` };
+    const digest = "a".repeat(64);
+    let active = /** @type {string | null} */ (null);
+    const headers = new Map();
+    send.mockImplementation(async (command) => {
+      if (command instanceof GetCommand) {
+        /** @type {Record<string, unknown>} */
+        const items = {
+          ACTIVE: { revision: 1, releaseId: active },
+          [`PUBLICATION#${releaseId}`]: {
+            releaseId,
+            policyVersion,
+            analyzerBase,
+            rubric,
+            sourceDigest: digest,
+            artifactDigest: digest,
+          },
+          [`RELEASE#${releaseId}`]: {
+            releaseId,
+            analyzerBase,
+            digest,
+            catalog: { policyVersion },
+          },
+        };
+        return { Item: items[command.input.Key?.sk] };
+      }
+      expect(command).toBeInstanceOf(PutCommand);
+      const item = command.input.Item;
+      if (headers.has(item.checkId)) {
+        throw Object.assign(new Error("exists"), {
+          name: "ConditionalCheckFailedException",
+        });
+      }
+      headers.set(item.checkId, item);
+      return {};
+    });
+    /** @param {string} checkId */
+    const start = (checkId) =>
+      invoke(checkEvent({ checkId, siteClaim: "site-1" }));
+    expect((await start("before")).statusCode).toBe(201);
+    active = releaseId;
+    expect((await start("after")).statusCode).toBe(201);
+    expect((await start("before")).statusCode).toBe(200);
+    active = null;
+    expect((await start("restored")).statusCode).toBe(201);
+    // Subsequent registration/evaluation sees the header binding after rollback.
+    const { dynamoTable } = getConfig();
+    expect(await readCheckPolicy(dynamoTable, "site-1", "before")).toEqual(
+      headers.get("before").policyBinding,
+    );
+    expect(await readCheckPolicy(dynamoTable, "site-1", "after")).toEqual(
+      headers.get("after").policyBinding,
+    );
+    expect(
+      send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof GetCommand)
+        .map((command) => command.input.Key?.sk),
+    ).toEqual(["ACTIVE", "ACTIVE", "ACTIVE", "ACTIVE"]);
+    expect(headers.get("before").policyBinding.policyVersion).toBe(
+      "actions-escalations-v11",
+    );
+    expect(headers.get("after").policyBinding).toEqual({
+      policyVersion,
+      rubricId: rubric.id,
+      rubricVersion: rubric.version,
+    });
+    expect(headers.get("restored").policyBinding).toEqual(
+      headers.get("before").policyBinding,
+    );
+  });
+
   it("emits one CheckStarted metric line on a fresh header", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await invoke(
@@ -106,7 +194,7 @@ describe("createCheck", () => {
   });
 
   it("preserves an offline start separately from server receipt", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
     const res = await invoke(
       checkEvent({
         checkId: "chk_01",
@@ -115,7 +203,9 @@ describe("createCheck", () => {
       }),
     );
     expect(res.statusCode).toBe(201);
-    const row = send.mock.calls[0][0].input.Item;
+    const row = send.mock.calls.find(
+      ([command]) => command instanceof PutCommand,
+    )?.[0].input.Item;
     expect(row.startedAt).toBe("2026-10-13T06:59:00.000Z");
     expect(row.gsi1sk).toBe(row.startedAt);
     expect(row.startedAtSource).toBe("client");
@@ -138,7 +228,7 @@ describe("createCheck", () => {
   );
 
   it("stores receipt time for a start from a fast device clock", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
     const res = await invoke(
       checkEvent({
         checkId: "chk_01",
@@ -147,13 +237,15 @@ describe("createCheck", () => {
       }),
     );
     expect(res.statusCode).toBe(201);
-    const row = send.mock.calls[0][0].input.Item;
+    const row = send.mock.calls.find(
+      ([command]) => command instanceof PutCommand,
+    )?.[0].input.Item;
     expect(row.startedAt).toBe(row.receivedAt);
     expect(row.startedAtSource).toBe("client");
   });
 
   it("emits no CheckStarted metric on an idempotent replay", async () => {
-    send.mockRejectedValueOnce(
+    send.mockResolvedValueOnce({}).mockRejectedValueOnce(
       Object.assign(new Error("exists"), {
         name: "ConditionalCheckFailedException",
       }),
@@ -170,7 +262,7 @@ describe("createCheck", () => {
   });
 
   it("ignores a legacy places list in the body", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
 
     const res = await invoke(
       checkEvent({
@@ -185,7 +277,7 @@ describe("createCheck", () => {
     );
 
     expect(res.statusCode).toBe(201);
-    expect(send.mock.calls[0][0].input.Item).not.toHaveProperty("places");
+    expect(send.mock.calls[1][0].input.Item).not.toHaveProperty("places");
   });
 
   it("400s on a malformed JSON body", async () => {
@@ -203,7 +295,7 @@ describe("createCheck", () => {
   });
 
   it("never takes siteId from the body", async () => {
-    send.mockResolvedValueOnce({});
+    send.mockResolvedValueOnce({}).mockResolvedValueOnce({});
 
     await invoke(
       checkEvent({
@@ -213,12 +305,12 @@ describe("createCheck", () => {
       }),
     );
 
-    const cmd = send.mock.calls[0][0];
+    const cmd = send.mock.calls[1][0];
     expect(cmd.input.Item.pk).toBe("SITE#site-1");
   });
 
   it("treats a replayed checkId as an idempotent success", async () => {
-    send.mockRejectedValueOnce(
+    send.mockResolvedValueOnce({}).mockRejectedValueOnce(
       Object.assign(new Error("exists"), {
         name: "ConditionalCheckFailedException",
       }),

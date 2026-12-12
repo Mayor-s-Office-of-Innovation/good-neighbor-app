@@ -11,6 +11,8 @@
  * @property {string} [analyzerBaseUrl]
  * @property {string} [analyzerApiKey]
  * @property {string} [analyzerApiKeySecretArn]
+ * @property {string} [analyzerPublisherApiKey]
+ * @property {string} [analyzerPublisherApiKeySecretArn]
  * @property {string} [posthogProjectApiKey]
  * @property {string} [posthogApiKeySecretArn]
  * @property {string} [posthogFeedbackSurveyId]
@@ -69,6 +71,12 @@ export function getConfig(env = process.env) {
   if (env.ANALYZER_API_KEY_SECRET_ARN) {
     config.analyzerApiKeySecretArn = env.ANALYZER_API_KEY_SECRET_ARN;
   }
+
+  if (env.ANALYZER_PUBLISHER_API_KEY)
+    config.analyzerPublisherApiKey = env.ANALYZER_PUBLISHER_API_KEY;
+  if (env.ANALYZER_PUBLISHER_API_KEY_SECRET_ARN)
+    config.analyzerPublisherApiKeySecretArn =
+      env.ANALYZER_PUBLISHER_API_KEY_SECRET_ARN;
 
   Object.assign(config, getPosthogConfig(env));
 

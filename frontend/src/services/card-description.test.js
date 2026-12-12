@@ -86,36 +86,47 @@ it("leaves the local description unchanged if saving fails", async () => {
   expect(state.update).not.toHaveBeenCalled();
 });
 
-it("updates a duplicate with shared action fields without inserting its root", () => {
-  syncCardDetails(
-    {
-      checkId: "check",
-      conditionId: "one",
-      itemId: "photo",
-      taskId: "task",
-    },
-    {
-      task: {
-        taskId: "root",
+it.each([true, false])(
+  "syncs shared action fields and translations without inserting the root (translated: %s)",
+  (translated) => {
+    state.check.items[0].analysis.tasks[0].policyTranslations = {
+      es: { button: "Llame" },
+    };
+    const policyTranslations = translated
+      ? { es: { button: "Presente una solicitud" } }
+      : undefined;
+    syncCardDetails(
+      {
+        checkId: "check",
+        conditionId: "one",
+        itemId: "photo",
+        taskId: "task",
+      },
+      {
+        task: {
+          taskId: "root",
+          category: "Graffiti",
+          buttons: ["File 311 ticket"],
+          guidance: "Report it to the City.",
+          ...(policyTranslations ? { policyTranslations } : {}),
+        },
+      },
+      { title: "Edited title", description: "Corrected text" },
+    );
+
+    expect(state.update.mock.calls[0][1].tasks).toEqual([
+      {
+        taskId: "task",
+        conditionId: "one",
         category: "Graffiti",
         buttons: ["File 311 ticket"],
         guidance: "Report it to the City.",
+        policyTranslations,
+        userFriendlyLabel: "Edited title",
+        titleEdited: true,
+        description: "Corrected text",
+        descriptionEdited: true,
       },
-    },
-    { title: "Edited title", description: "Corrected text" },
-  );
-
-  expect(state.update.mock.calls[0][1].tasks).toEqual([
-    {
-      taskId: "task",
-      conditionId: "one",
-      category: "Graffiti",
-      buttons: ["File 311 ticket"],
-      guidance: "Report it to the City.",
-      userFriendlyLabel: "Edited title",
-      titleEdited: true,
-      description: "Corrected text",
-      descriptionEdited: true,
-    },
-  ]);
-});
+    ]);
+  },
+);

@@ -100,6 +100,7 @@ export const providerActions = {
       const result = membershipId
         ? await adminApi.updateProviderManager(providerId, membershipId, values)
         : await adminApi.createProviderManager(providerId, values);
+      this.catalog.invalidate("managers");
       feedback.success();
       if (this.state.provider?.providerId !== providerId) return;
       this.state.providerManagers = upsertRecord(
@@ -144,6 +145,8 @@ export const providerActions = {
     } catch (error) {
       feedback.failure(error);
       throw error;
+    } finally {
+      this.catalog.invalidate("managers");
     }
   },
   async issueProviderManagerGrant(membershipId, deliveryMode = "link") {

@@ -35,6 +35,10 @@ export function bindSiteProgramCreation(
     if (form.dataset.saving === "true") event.preventDefault();
   });
   dialog.addEventListener("close", () => select.focus());
+  for (const event of ["input", "change"])
+    form.addEventListener(event, () =>
+      form.querySelector("[data-form-save-error]")?.remove(),
+    );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!form.reportValidity()) return;
@@ -62,7 +66,9 @@ export function bindSiteProgramCreation(
         sync();
         dialog.close();
       } catch (error) {
-        feedback.failure(error);
+        if (error.message === "program_already_exists")
+          root.catalog.invalidate();
+        else feedback.failure(error);
         throw error;
       }
     });

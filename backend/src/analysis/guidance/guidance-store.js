@@ -42,7 +42,14 @@ import {
   mergeAppActionResults,
 } from "./app-actions.js";
 import { queue311Filing } from "./sf311-filing-queue.js";
-import { activeCatalog, catalogForPolicyVersion } from "./catalog-registry.js";
+import { readCheckPolicy } from "./check-policy.js";
+import {
+  activeCatalog,
+  withoutPolicyText,
+  policyTextForRecord,
+  withPolicyText,
+  loadPolicyCatalog,
+} from "./catalog-registry.js";
 import { logServerError } from "../../lib/log-server-error.js";
 import { shortCodePart } from "../../lib/short-codes.js";
 import {
@@ -455,9 +462,10 @@ function buildTaskItem({
     policyVersion: rule.policyVersion,
     canBeInProgress: rule.canBeInProgress,
     primaryInProgressAgency: rule.primaryInProgressAgency,
-    ...(rule.maxAcceptableResponseHours === undefined
-      ? {}
-      : { maxAcceptableResponseHours: rule.maxAcceptableResponseHours }),
+    ...(rule.maxAcceptableResponseHours !== undefined ||
+    rule.policyVersion.startsWith("policy-")
+      ? { maxAcceptableResponseHours: rule.maxAcceptableResponseHours ?? null }
+      : {}),
     ruleId: rule.ruleId,
     kind,
     type: kind === "action" ? "onsite" : "city_escalation",
@@ -515,6 +523,7 @@ function currentAssessmentKey(siteId, checkId, lineageId) {
  */
 export async function storeEvaluatedAssessment(input, options) {
   let catalog = options.catalog ?? activeCatalog();
+  let rubricVersion = input.rubricVersion;
   const now = (options.now ?? new Date()).toISOString();
   const idFactory = options.idFactory ?? randomUUID;
 
@@ -526,11 +535,6 @@ export async function storeEvaluatedAssessment(input, options) {
         assessmentId: input.previousAssessmentId,
       })
     : null;
-  if (!options.catalog && previous?.assessment?.policyVersion) {
-    catalog = catalogForPolicyVersion(
-      String(previous.assessment.policyVersion),
-    );
-  }
   if (
     previous &&
     (!previous.assessment ||
@@ -541,6 +545,29 @@ export async function storeEvaluatedAssessment(input, options) {
       "InvalidAssessmentRevision",
       "Previous assessment must belong to the same check",
     );
+  }
+  if (!options.catalog && previous?.assessment?.policyVersion) {
+    catalog = await loadPolicyCatalog(
+      options.tableName,
+      String(previous.assessment.policyVersion),
+    );
+    rubricVersion =
+      typeof previous.assessment.rubricVersion === "string"
+        ? previous.assessment.rubricVersion
+        : rubricVersion;
+  } else if (!options.catalog) {
+    const policy = await readCheckPolicy(
+      options.tableName,
+      input.siteId,
+      input.checkId,
+    );
+    if (policy) {
+      catalog = await loadPolicyCatalog(
+        options.tableName,
+        policy.policyVersion,
+      );
+      rubricVersion = policy.rubricVersion;
+    }
   }
   if (previous?.assessment?.supersededByAssessmentId) {
     throw namedError(
@@ -807,7 +834,7 @@ export async function storeEvaluatedAssessment(input, options) {
     checkId: input.checkId,
     status: assessmentStatus,
     policyVersion: catalog.policyVersion,
-    rubricVersion: input.rubricVersion,
+    rubricVersion,
     grade: input.grade,
     assessmentRevision: 0,
     lineageId,
@@ -845,8 +872,8 @@ export async function storeEvaluatedAssessment(input, options) {
   const transactItems = [
     ...evidenceGuards,
     put(assessmentItem),
-    ...conditionItems.map(put),
-    ...newTaskItems.map(put),
+    ...conditionItems.map((row) => put(withoutPolicyText(row))),
+    ...newTaskItems.map((row) => put(withoutPolicyText(row))),
   ];
   // Publish the pointer and successor together. The predecessor marker also
   // closes the race with answers and safely adopts pre-pointer assessments.
@@ -983,8 +1010,10 @@ export async function storeEvaluatedAssessment(input, options) {
 
   return {
     assessmentItem,
-    conditionItems,
-    taskItems: [...retainedTasks, ...newTaskItems],
+    conditionItems: conditionItems.map((row) =>
+      policyTextForRecord(row, catalog),
+    ),
+    taskItems: taskItems.map((row) => policyTextForRecord(row, catalog)),
   };
 }
 
@@ -1249,19 +1278,20 @@ export async function answerCondition(opts) {
             )
           ).Item
         : null;
+      const catalog =
+        opts.catalog ??
+        (await loadPolicyCatalog(opts.tableName, conditionItem.policyVersion));
       return {
         assessmentItem,
-        conditionItem,
-        taskItem: taskItem ?? null,
+        conditionItem: policyTextForRecord(conditionItem, catalog),
+        taskItem: taskItem ? policyTextForRecord(taskItem, catalog) : null,
         evaluation: evaluateCondition({
           condition: {
             category: conditionItem.analyzerCategory,
             severity: conditionItem.severity,
           },
           answers: conditionItem.answers || {},
-          catalog:
-            opts.catalog ??
-            catalogForPolicyVersion(conditionItem.policyVersion),
+          catalog,
         }),
       };
     }
@@ -1313,7 +1343,8 @@ export async function answerCondition(opts) {
     const policyVersion = String(
       conditionItem.policyVersion ?? assessmentItem.policyVersion ?? "",
     );
-    const catalog = opts.catalog ?? catalogForPolicyVersion(policyVersion);
+    const catalog =
+      opts.catalog ?? (await loadPolicyCatalog(opts.tableName, policyVersion));
     const mergedAnswers = {
       .../** @type {Record<string, unknown>} */ (conditionItem.answers ?? {}),
       ...opts.answers,
@@ -1503,7 +1534,7 @@ export async function answerCondition(opts) {
       {
         Put: {
           TableName: opts.tableName,
-          Item: updatedCondition,
+          Item: withoutPolicyText(updatedCondition),
           ConditionExpression: "#status = :needsAnswer",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":needsAnswer": priorCondition.status },
@@ -1515,7 +1546,7 @@ export async function answerCondition(opts) {
       tx.push({
         Put: {
           TableName: opts.tableName,
-          Item: taskItem,
+          Item: withoutPolicyText(taskItem),
           ConditionExpression: "attribute_not_exists(sk)",
         },
       });
@@ -1586,8 +1617,8 @@ export async function answerCondition(opts) {
       await ddb.send(new TransactWriteCommand({ TransactItems: tx }));
       return {
         assessmentItem: updatedAssessment,
-        conditionItem: updatedCondition,
-        taskItem,
+        conditionItem: policyTextForRecord(updatedCondition, catalog),
+        taskItem: taskItem ? policyTextForRecord(taskItem, catalog) : null,
         evaluation,
       };
     } catch (err) {
@@ -2342,9 +2373,15 @@ export async function withConditionDismissals(tableName, siteId, guidance) {
       .filter((row) => row.deletedAt || row.dismissedAt)
       .map((row) => [row.sk, row]),
   );
+  const translated = await withPolicyText(tableName, [
+    ...guidance.tasks,
+    ...guidance.conditions,
+  ]);
+  const tasks = translated.slice(0, guidance.tasks.length);
+  const conditions = translated.slice(guidance.tasks.length);
   return {
     ...guidance,
-    tasks: guidance.tasks.map((task) => {
+    tasks: tasks.map((task) => {
       const receipt = dismissed.get(
         conditionDeletionKey(siteId, guidance.assessment || {}, task)?.sk,
       );
@@ -2363,7 +2400,7 @@ export async function withConditionDismissals(tableName, siteId, guidance) {
         ),
       };
     }),
-    conditions: guidance.conditions.map((condition) =>
+    conditions: conditions.map((condition) =>
       (evidenceIds(condition).length > 0 &&
         (condition.checkId || guidance.assessment?.checkId) &&
         evidenceIds(condition).every((id) =>

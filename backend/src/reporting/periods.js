@@ -1,3 +1,4 @@
+import { reportingRangeEnd } from "../../../frontend/src/domain/reporting-range.js";
 // Every screen, CSV and report resolves its period here, so all agree on
 // where a day starts.
 
@@ -81,18 +82,6 @@ function isYear(value) {
 }
 
 /**
- * @param {string} dayKey
- * @param {number} months
- * @returns {string} clamped to a short month's last day
- */
-function addMonthsSameDay(dayKey, months) {
-  const first = addMonthsToFirst(dayKey, months);
-  const day = Number(dayKey.slice(8, 10));
-  const lastDay = Number(addDays(addMonthsToFirst(first, 1), -1).slice(8, 10));
-  return `${first.slice(0, 8)}${String(Math.min(day, lastDay)).padStart(2, "0")}`;
-}
-
-/**
  * @param {PeriodSpec} spec
  * @param {string} evaluatedAt the snapshot's evaluation time
  * @returns {Interval}
@@ -133,7 +122,7 @@ export function resolvePeriod(spec, evaluatedAt) {
     )
       throw periodError("invalid_day");
     if (spec.endDay <= spec.startDay) throw periodError("empty_period");
-    if (spec.endDay > addMonthsSameDay(spec.startDay, 12))
+    if (spec.endDay > reportingRangeEnd(spec.startDay))
       throw periodError("period_too_long");
     days = [spec.startDay, spec.endDay];
   } else throw periodError("invalid_kind");

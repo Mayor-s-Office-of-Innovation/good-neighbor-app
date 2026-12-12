@@ -1,3 +1,9 @@
+variable "enable_dashboard_support_chat" {
+  description = "Enable Compliance dashboard FAQ inference after evaluation in each environment."
+  type        = bool
+  default     = false
+}
+
 variable "enable_support_chat" {
   description = "Enable grounded support answers after the dev evaluation. False is the kill switch; Help still offers email."
   type        = bool
@@ -137,6 +143,7 @@ resource "aws_lambda_function" "support" {
   kms_key_arn                    = aws_kms_key.app.arn
   environment {
     variables = {
+      DASHBOARD_SUPPORT_ENABLED       = tostring(var.enable_dashboard_support_chat)
       SUPPORT_ENABLED                 = tostring(var.enable_support_chat)
       SUPPORT_MODEL_ID                = var.support_model_id
       SUPPORT_ORIGIN_TOKEN_SECRET_ARN = aws_secretsmanager_secret.support_origin.arn
@@ -227,4 +234,20 @@ resource "aws_cloudwatch_metric_alarm" "support_throttles" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alarms.arn]
   tags                = var.tags
+}
+
+resource "aws_apigatewayv2_route" "dashboard_support" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "POST /admin/v1/support"
+  target             = "integrations/${aws_apigatewayv2_integration.support.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.admin_jwt.id
+}
+
+resource "aws_lambda_permission" "dashboard_support" {
+  statement_id  = "AllowDashboardSupportApiGateway"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.support.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.http.execution_arn}/*/POST/admin/v1/support"
 }

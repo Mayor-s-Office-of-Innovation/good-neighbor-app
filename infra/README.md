@@ -96,10 +96,6 @@ address. It uses the read-only role in `infra/modules/app/plan-role.tf`, through
 GitHub Environment that holds the secrets `AWS_ACCOUNT_ID` and `AWS_PLAN_ROLE_ARN` (the
 `terraform_plan_role_arn` output), and the variable `AWS_REGION`.
 
-When provisioning is enabled, copy `PROVISIONING_VERCEL_OIDC` from `dev` to `dev-plan` so
-the plan uses the same Vercel trust configuration as deployment.
-Leave it unset in both environments while provisioning is disabled.
-
 **Before creating `AWS_PLAN_ROLE_ARN`, give the `dev-plan` Environment required reviewers.** The
 role can read the dev state file, which holds secrets such as the support origin token, and Lambda
 environment values. Any run of a job in `dev-plan` can assume it, from any branch, and a branch can
@@ -224,6 +220,17 @@ the same production CloudFront distribution. The legacy `goodneighborsf.org`
 hosted zone also continues to own the `dev.goodneighborsf.org` delegation and
 the SES DKIM records for `codes@goodneighborsf.org`; do not remove that zone when
 the legacy production web alias is eventually retired.
+
+Production Terraform declares CAA records at `goodneighbor.sf.gov` and
+`goodneighborsf.org`, matching the compliance dashboard's policy: permit
+`amazon.com` for non-wildcard certificate issuance and deny wildcard issuance.
+The provider certificate depends on these records. Media subdomains and the
+delegated `dev.goodneighborsf.org` domain inherit the policy unless they publish
+their own CAA records; their current app and media certificates use Amazon and
+are non-wildcard. Before introducing another certificate authority or a wildcard
+certificate, review the applicable CAA policy. Deploy CAA changes through the
+normal production CI plan and approval, then verify public DNS for both roots
+and check inherited coverage for their active subdomains.
 
 The DNSSEC key uses `ECC_NIST_P256` / `SIGN_VERIFY`, as required by Route 53.
 KMS automatic rotation is unsupported for this asymmetric key (the resource's

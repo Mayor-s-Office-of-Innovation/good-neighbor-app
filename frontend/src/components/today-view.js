@@ -173,7 +173,7 @@ import "./location-dialog.js";
 import { fetchProviderSites } from "../services/provider-sites.js";
 import { switchToBoundSite } from "../services/site-switch.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText, rulebookText } from "../i18n/rulebook.js";
 import {
   finishQuestionAnswerFocus,
   setQuestionAnswerBusy,
@@ -304,6 +304,8 @@ class TodayView extends HTMLElement {
   _wiredCards = new WeakSet();
   _wiredTabs = new WeakSet();
   _savedActionReceipts = new Set();
+  /** @type {Map<string, string>} */
+  _answerReceipts = new Map();
   constructor() {
     super();
     this._cardDeletedHandler = (event) => {
@@ -2254,7 +2256,7 @@ class TodayView extends HTMLElement {
 
   _taskCardEntry(entry, isNew) {
     const answeredReceipt =
-      this._answerReceipts?.get(entry.task.conditionId || "") || "";
+      this._answerReceipts.get(entry.task.conditionId || "") || "";
     return {
       markup: taskAnalysisCard({
         history: ["resolved", "archived"].includes(entry.homeStatus),
@@ -3007,7 +3009,7 @@ class TodayView extends HTMLElement {
       actionKind: base.actionKind || task?.kind || "",
       title:
         card.getAttribute("data-card-title") ||
-        rulebookText(task?.category) ||
+        policyText(task, "category", task?.category) ||
         t("card.title.problemFallback"),
       description:
         card.getAttribute("data-card-edit-description") ||
@@ -3367,10 +3369,7 @@ class TodayView extends HTMLElement {
       ) {
         // The receipt line and the card's hold at the top of its tray last
         // for this visit only; the next load uses the regular order.
-        (this._answerReceipts ??= new Map()).set(
-          problem.conditionId,
-          answerLabel,
-        );
+        this._answerReceipts.set(problem.conditionId, answerLabel);
         showQuestionAnswerUpdated(this, problem.conditionId, {
           itemId: problem.itemId,
           onComplete: () =>

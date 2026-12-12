@@ -84,6 +84,27 @@ export function rulebookText(text, scope) {
 }
 
 /**
+ * Display release-scoped policy text carried with a persisted record.
+ * @param {{policyTranslations?: Record<string, Record<string, string>>} | null | undefined} record
+ * @param {string} field
+ * @param {unknown} fallback
+ * @param {string} [scope]
+ * @returns {string}
+ */
+export function policyText(record, field, fallback, scope) {
+  const localized = record?.policyTranslations?.[getLocale()]?.[field];
+  if (localized && typeof fallback === "string" && fallback) {
+    return field === "button"
+      ? localized
+          .split(/\r?\n/)
+          .find((line) => line.trim())
+          ?.trim() || fallback
+      : localized;
+  }
+  return rulebookText(fallback, scope);
+}
+
+/**
  * Label for a clarifying-question option ({ label, value }). Boolean options
  * map to the shared yes/no keys; anything else goes through rulebookText.
  * @param {{ label?: string, value?: unknown } | null | undefined} option

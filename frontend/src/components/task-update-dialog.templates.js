@@ -15,7 +15,7 @@ import { taskCardTitle } from "../domain/task-title.js";
 import { displayTaskId, unresolvedExpiryAt } from "../domain/home-tasks.js";
 import { escapeAttr, escapeHtml, html } from "../lib/html.js";
 import { t } from "../i18n/i18n.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText } from "../i18n/rulebook.js";
 import { formatPacificDateTime } from "../domain/task-updates.js";
 import { MAX_TASK_UPDATE_NOTES } from "../domain/task-update-draft.js";
 
@@ -182,7 +182,7 @@ export function taskUpdateTimeline({
     localizedAnalyzerText(task, canonicalTitle, "user_friendly_label");
   const title =
     analyzerTitle ||
-    rulebookText(task.category) ||
+    policyText(task, "category", task.category) ||
     t("taskUpdate.fallbackTitle");
   return html`<header class="task-update__header">
       ${statusTickerMarkup(task, { now: now.getTime() })} ${closeButton()}
@@ -224,8 +224,12 @@ export function taskUpdateTimeline({
         ? html`<dl class="task-update__metadata">
             ${metadataRow(
               "taskUpdate.metadata.agency",
-              rulebookText(task.agency, "rulebook.agency") ||
-                t("taskUpdate.metadata.unknown"),
+              policyText(
+                task.agency === task.primaryInProgressAgency ? task : null,
+                "agency",
+                task.agency,
+                "rulebook.agency",
+              ) || t("taskUpdate.metadata.unknown"),
             )}
             ${metadataRow(
               "taskUpdate.metadata.notified",

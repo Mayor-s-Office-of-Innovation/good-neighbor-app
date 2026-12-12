@@ -205,7 +205,7 @@ as task update events and every GSI sort key.
 | Physical device | `PHYSICAL_DEVICE#<physicalDeviceId>` | `#META` | Stable browser/device identity shared by one or more Site bindings. Stores label, lifecycle status, and enrollment timestamps; no Site authorization is inferred from this item alone. A revoked physical identity cannot redeem another enrollment grant. |
 | Device binding | `SITE#<siteId>` | `DEVICE_BINDING#<bindingId>` | One physical device's role at one Site. Stores canonical `general` or `manager` access, membership and Site generations, rotating-refresh state, 365-day absolute expiry, 60-day inactivity policy, enrollment provenance, and lifecycle status. Provider-derived bindings additionally store `authorityScope=provider`, Provider/membership IDs and generation, and the provider enrollment ID. Suspension records its reason, actor, and time; suspended bindings are immutable and never restored in place. |
 | Physical-device binding pointer | `PHYSICAL_DEVICE#<physicalDeviceId>` | `BINDING#<bindingId>` | Non-secret ownership and discovery pointer to one Site binding. It grants no access by itself; listing and selection revalidate the canonical binding, compatibility Device row, Site generation/status, expiry/inactivity, and Manager membership where applicable. |
-| **Check header** | `SITE#<siteId>` | `CHECK#<checkId>` | status (`in_progress` → `completed`), client event `startedAt`, server `receivedAt`, `startedAtSource` (`client` or `server`), `flowType` (`perimeter` or `single-problem`), running `issueCount` / `maxSeverity` counters that the worker bumps. **At `complete` the header also gets:** `grade`, `summary`, `categories`, `rubricVersion`, `photoCount` / `textCount` / `evidenceKind`, server `synthesizedAt`, client event `completedAt`. Older clients fall back to server time. See [Scorecard on the header](#scorecard-on-the-header). |
+| **Check header** | `SITE#<siteId>` | `CHECK#<checkId>` | status (`in_progress` → `completed`), client event `startedAt`, server `receivedAt`, `startedAtSource` (`client` or `server`), `flowType` (`perimeter` or `single-problem`), running `issueCount` / `maxSeverity` counters that the worker bumps, immutable `policyBinding` (`rubricId`, `rubricVersion`, `policyVersion`) on newly created checks. **At `complete` the header also gets:** `grade`, `summary`, `categories`, `rubricVersion`, `photoCount` / `textCount` / `evidenceKind`, server `synthesizedAt`, client event `completedAt`. Older clients fall back to server time. See [Scorecard on the header](#scorecard-on-the-header). |
 | **Artifact** (one photo or description) | `SITE#<siteId>` | `CHECK#<checkId>#ART#<artifactId>` | S3 key or text, capturedAt, server `receivedAt` (new registrations), latitude/longitude and optional `accuracyMeters` (set at register, or later by AP5b), contentType; `thumbS3Key` (`<s3Key>.thumb.webp`, set by the analyze worker once the card thumbnail is stored — absent until then, so `presignMedia` falls back to the full image); HEIC/HEIF artifacts also have `displayS3Key` (`<s3Key>.display.jpg`, set at registration), while `s3Key` continues to reference the untouched original. See [Old artifact rows](#old-artifact-rows). |
 | **Perimeter completion** | `SITE#<siteId>` | `CHECK_COMPLETION#<Pacific date>#<completedAt ISO>#<checkId>` | Immutable `checkId`, `completedAt`, and `startedAt`, written atomically with perimeter completion; no GSI attributes or TTL. Strongly consistent completion-date queries power capture guidance, grouped by Pacific start date. Legacy markers resolve starts from headers. Single-problem reports have no marker. |
 | **Completion migration readiness** | `SYSTEM#MIGRATIONS` | `CHECK_COMPLETIONS_V1` | `status: "ready"` and migration `completedAt`; written only after the entire historical backfill succeeds. |
@@ -1054,11 +1054,20 @@ Supervisor-only policy authoring uses the existing table without a GSI:
 
 | Record | PK | SK | Attributes |
 | --- | --- | --- | --- |
-| Shared policy draft | `POLICY_EDITOR` | `DRAFT` | `document`, numeric `revision`, `updatedAt`, `updatedBy`, optional `lastReleaseId` |
-| Immutable prepared policy | `POLICY_EDITOR` | `RELEASE#<UUID>` | `document`, frozen `catalog` / CSV artifacts and analyzer-base manifest, `releaseId`, `digest`, `baseVersion`, `reason`, `createdAt`, `createdBy`, `status: prepared`, `activationAvailable: false` |
+| Shared policy draft | `POLICY_EDITOR` | `DRAFT` | `document`, numeric `revision`, `updatedAt`, `updatedBy`, optional `reviewedRevision`, `validatedRevision`, `lastReleaseId` |
+| Immutable prepared policy | `POLICY_EDITOR` | `RELEASE#<UUID>` | `document`, frozen `catalog` and analyzer-base manifest, user-facing `versionNumber`, `releaseId`, `digest`, `baseVersion`, `reason`, `createdAt`, `createdBy`, `status: prepared` |
+| Release number sequence | `POLICY_EDITOR` | `RELEASE_SEQUENCE` | Last allocated `versionNumber`, initialized from existing history and advanced when preparing a release |
+| Verified analyzer publication | `POLICY_EDITOR` | `PUBLICATION#<releaseId>` | `releaseId`, `policyVersion`, `sourceDigest`, `analyzerBase`, `rubric`, `artifactDigest`. Conditionally created after exact analyzer readback and joined to the frozen prepared release on lookup. |
 
 Saving checks the expected draft revision; first save requires a nonexistent item.
-Preparing a release writes its immutable record and advances the draft revision
-in one transaction. No authoring record is read by runtime guidance evaluation.
-There is no active-policy pointer. See [policy authoring](runbooks/policy-editor.md)
+Deleting the shared draft replaces its contents with a revision-only marker.
+A new draft increments that revision so an old editor cannot write to it.
+Preparing a release writes its immutable record, advances the release number
+sequence, and links the validated draft revision in one transaction. `ACTIVE`
+stores the active `releaseId` (null for bundled), numeric `revision`, and
+`activatedAt`. An activation transaction conditionally advances that
+revision, adds `ACTIVATION#<revision>` with actor, timestamp, and old and new
+release IDs, and records rollback eligibility with `LIVE#<UUID>`. Check creation
+reads the active pointer, and guidance resolves the immutable published catalog
+and translation snapshot by the version pinned on the check or assessment. See [policy authoring](runbooks/policy-editor.md)
 for access patterns, limits, export semantics, and the activation boundary.

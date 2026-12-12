@@ -239,7 +239,7 @@ describe("getHome", () => {
           getConfig: () => ({ dynamoTable: "synthetic-table" }),
           deriveSiteId: () => "synthetic-site",
           parseLimit: () => undefined,
-          jsonResponse: (statusCode, body) => ({ statusCode, body }),
+          policyJsonResponse: (statusCode, body) => ({ statusCode, body }),
           logServerError: () => {},
           loadChecks: () => new Promise(resolve => {
             setTimeout(() => resolve({ checks: [{ checkId: "chk_1" }] }), 20);

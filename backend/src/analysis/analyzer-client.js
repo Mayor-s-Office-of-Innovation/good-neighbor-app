@@ -108,6 +108,7 @@ export class AnalyzerError extends Error {
  * @param {AnalyzeMetadata} input.metadata
  * @param {AnalyzeMedia[]} input.media
  * @param {string} [input.requestId] threaded to `caller.request_id` for tracing
+ * @param {{rubricId: string, rubricVersion: string}} [input.rubric] version pinned to the originating check
  * @param {string} [input.appId] threaded to `caller.app_id`
  * @param {string} [input.language] BCP-47 tag the analyzer writes the
  *   `translations` copies of `user_friendly_label`/`description` in
@@ -120,6 +121,7 @@ export function buildAnalyzeRequest({
   requestId,
   appId,
   language,
+  rubric = { rubricId: RUBRIC_ID, rubricVersion: RUBRIC_VERSION },
 }) {
   /** @type {Record<string, string>} */
   const caller = {};
@@ -127,8 +129,8 @@ export function buildAnalyzeRequest({
   if (requestId !== undefined) caller.request_id = requestId;
 
   return {
-    rubric_id: RUBRIC_ID,
-    rubric_version: RUBRIC_VERSION,
+    rubric_id: rubric.rubricId,
+    rubric_version: rubric.rubricVersion,
     metadata,
     media,
     // Never let the analyzer persist our media — GNP owns retention.
@@ -142,6 +144,7 @@ export function buildAnalyzeRequest({
  * @typedef {object} AnalyzerClientOptions
  * @property {string} baseUrl service base, e.g. https://analysis.example.org/
  * @property {string} apiKey GNP's per-consumer key (server-side only)
+ * @property {string} [publisherApiKey] dedicated rubric publication credential
  * @property {typeof fetch} [fetchImpl] injectable transport (tests)
  * @property {number} [maxRetries] retries on transient failures (default 2)
  * @property {number} [baseDelayMs] backoff base, doubled per attempt (default 200)
@@ -158,9 +161,28 @@ export function buildAnalyzeRequest({
  * @property {() => number} [now] injectable clock (tests)
  */
 
+/** @typedef {import("./contract.js").RubricRef} RubricRef */
+/** @typedef {import("./contract.js").RubricPublication} RubricPublication */
+/** @typedef {import("./contract.js").RubricPublicationRequest} RubricPublicationRequest */
+
+/**
+ * @param {RubricRef} rubric
+ * @returns {string}
+ */
+function publicationPath({ id, version }) {
+  if (
+    ![id, version].every((segment) =>
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(segment),
+    )
+  ) {
+    throw new Error("Invalid analyzer rubric reference");
+  }
+  return `/v1/rubrics/${id}/versions/${version}/publication`;
+}
+
 /**
  * @typedef {object} AnalyzerClient
- * @property {(input: { metadata: AnalyzeMetadata, media: AnalyzeMedia[], requestId?: string, appId?: string, language?: string }) => Promise<AnalysisResponse>} analyze
+ * @property {(input: { metadata: AnalyzeMetadata, media: AnalyzeMedia[], requestId?: string, appId?: string, language?: string, rubric?: {rubricId: string, rubricVersion: string} }) => Promise<AnalysisResponse>} analyze
  * @property {(analysisId: string, conditionId: string, input: { description: string, requestId?: string, appId?: string, language?: string }) => Promise<unknown>} editCondition
  * @property {(analysisId: string, conditionId: string, input?: { reason?: { key: "not_a_problem" | "other", note?: string }, requestId?: string, appId?: string }) => Promise<unknown>} rejectCondition
  * @property {(input: { classifierId: string, evidence: ClassifierEvidence, requestId?: string, appId?: string }) => Promise<unknown>} classifyEvidence
@@ -170,6 +192,8 @@ export function buildAnalyzeRequest({
  *   text-only background translation of model-written label/description
  *   pairs into every requested locale (`POST /v1/translations`)
  * @property {() => Promise<unknown>} listRubrics
+ * @property {(rubric: RubricRef) => Promise<RubricPublication>} verifyRubricPublication
+ * @property {(publication: RubricPublicationRequest) => Promise<RubricPublication>} publishRubricVersion
  */
 
 /**
@@ -179,6 +203,7 @@ export function buildAnalyzeRequest({
 export function createAnalyzerClient({
   baseUrl,
   apiKey,
+  publisherApiKey,
   fetchImpl = fetch,
   maxRetries = 2,
   baseDelayMs = 200,
@@ -238,10 +263,15 @@ export function createAnalyzerClient({
 
   /**
    * @param {string} pathname
-   * @param {{ method: "GET" | "POST", body?: unknown, auth: boolean }} opts
+   * @param {{ method: "GET" | "POST" | "PUT", body?: unknown, auth: boolean | "publisher" }} opts
    * @returns {Promise<unknown>}
    */
   const request = async (pathname, { method, body, auth }) => {
+    const credential =
+      auth === "publisher" ? publisherApiKey : auth ? apiKey : undefined;
+    if (auth === "publisher" && !credential) {
+      throw new Error("Analyzer rubric publisher key is not configured");
+    }
     const url = resolve(pathname);
     const deadline =
       totalBudgetMs === undefined ? Infinity : now() + totalBudgetMs;
@@ -293,12 +323,13 @@ export function createAnalyzerClient({
         res = await fetchImpl(url, {
           signal: controller.signal,
           method,
+          ...(auth === "publisher" ? { redirect: "error" } : {}),
           headers: {
             accept: "application/json",
             ...(body !== undefined
               ? { "content-type": "application/json" }
               : {}),
-            ...(auth ? { "x-api-key": apiKey } : {}),
+            ...(credential ? { "x-api-key": credential } : {}),
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
@@ -386,13 +417,14 @@ export function createAnalyzerClient({
         },
       });
     },
-    async analyze({ metadata, media, requestId, appId, language }) {
+    async analyze({ metadata, media, requestId, appId, language, rubric }) {
       const body = buildAnalyzeRequest({
         metadata,
         media,
         requestId,
         appId,
         language,
+        rubric,
       });
       return /** @type {Promise<AnalysisResponse>} */ (
         request("/v1/analyses", { method: "POST", body, auth: true })
@@ -481,6 +513,20 @@ export function createAnalyzerClient({
             ...(Object.keys(caller).length > 0 ? { caller } : {}),
           },
           auth: true,
+        })
+      );
+    },
+    verifyRubricPublication(rubric) {
+      return /** @type {Promise<RubricPublication>} */ (
+        request(publicationPath(rubric), { method: "GET", auth: "publisher" })
+      );
+    },
+    publishRubricVersion(publication) {
+      return /** @type {Promise<RubricPublication>} */ (
+        request(publicationPath(publication.artifact), {
+          method: "PUT",
+          body: publication,
+          auth: "publisher",
         })
       );
     },

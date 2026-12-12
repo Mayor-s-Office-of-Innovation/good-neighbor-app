@@ -51,3 +51,24 @@ After frontend publication, use a supervisor test account to verify affiliation
 changes, site lead provider/program reassignment, and provider manager transfers.
 Confirm direct site access is retained and old provider-derived access does not
 revive after transfers. Use dedicated test records for these mutating checks.
+
+## Review duplicate profiles
+
+With the environment verified as above, run
+`node backend/scripts/audit-person-duplicates.mjs`. It counts active person
+records that share a normalized email and checks whether their linked Site
+Manager memberships are active at the same Site. It prints aggregate counts
+only. Shared email and name matches are review candidates. Confirm identity in
+the supervisor directory before changing any assignment.
+
+Review Site and Provider memberships, Program staff, and primary contacts for
+each confirmed duplicate. Choose the profile to keep and record that choice in
+the private operations record. Reassign primary contacts and move assignments
+through the supervisor UI. If a role is tied to an existing device or invite,
+coordinate the cutover with the manager. For a Site role with an email already
+assigned to that Site, plan a short cutover window because the existing
+membership must be retired before the replacement can be created. Issue the
+replacement invitation and verify access, then archive the duplicate once it
+has no active assignments or primary-contact references. Archiving retains the
+old profile ID and historical references. Re-run the aggregate audit after
+each batch.

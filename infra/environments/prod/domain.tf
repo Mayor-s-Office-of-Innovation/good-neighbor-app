@@ -9,23 +9,24 @@ data "aws_route53_zone" "frontend_root" {
   private_zone = false
 }
 
-resource "aws_route53_record" "goodneighbor_caa" {
-  # The same record already exists in the zone, created outside this
-  # Terraform; take it over instead of failing on create.
-  allow_overwrite = true
-  zone_id         = aws_route53_zone.goodneighbor.zone_id
-  name            = local.frontend_domain_name
-  type            = "CAA"
-  ttl             = 300
-  records         = ["0 issue \"amazon.com\"", "0 issuewild \";\""]
-}
+# Match the compliance dashboard's policy. Subdomains (including media and
+# the delegated dev domain) inherit this policy unless they publish their own.
+resource "aws_route53_record" "frontend_caa" {
+  for_each = {
+    canonical = {
+      zone_id = aws_route53_zone.goodneighbor.zone_id
+      name    = local.frontend_domain_name
+    }
+    legacy = {
+      zone_id = data.aws_route53_zone.frontend_root.zone_id
+      name    = local.legacy_frontend_domain_name
+    }
+  }
 
-resource "aws_route53_record" "frontend_root_caa" {
-  # The same record already exists in the zone, created outside this
-  # Terraform; take it over instead of failing on create.
+  # Take over identical records already created outside this Terraform.
   allow_overwrite = true
-  zone_id         = data.aws_route53_zone.frontend_root.zone_id
-  name            = local.legacy_frontend_domain_name
+  zone_id         = each.value.zone_id
+  name            = each.value.name
   type            = "CAA"
   ttl             = 300
   records         = ["0 issue \"amazon.com\"", "0 issuewild \";\""]
@@ -48,6 +49,8 @@ resource "aws_acm_certificate" "frontend" {
   lifecycle {
     create_before_destroy = true
   }
+
+  depends_on = [aws_route53_record.frontend_caa]
 }
 
 resource "aws_route53_record" "frontend_certificate_validation" {

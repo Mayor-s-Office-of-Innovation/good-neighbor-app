@@ -1,10 +1,11 @@
+import { withPolicyText } from "../analysis/guidance/catalog-registry.js";
 import { visibleDuplicateState } from "../analysis/duplicates/result-state.js";
 import { randomUUID } from "node:crypto";
 import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { deriveActorId, deriveSiteId } from "../lib/principal.js";
-import { jsonResponse, readJsonBody } from "../http.js";
+import { jsonResponse, policyJsonResponse, readJsonBody } from "../http.js";
 import {
   taskKey,
   taskUpdateKey,
@@ -84,11 +85,22 @@ export const getDuplicateLinks = async (event) => {
           }),
       )),
     );
-  return jsonResponse(200, {
+  const originals = await withPolicyText(
+    dynamoTable,
+    issues.flatMap((row) => (row.original ? [row.original] : [])),
+  );
+  const localized = new Map(
+    originals.map((original) => [original.taskId, original]),
+  );
+  return policyJsonResponse(200, {
     enabled:
       process.env.DUPLICATE_DETECTION_ENABLED === "true" ||
       issues.some((row) => row.state !== "disabled"),
-    issues,
+    issues: issues.map((row) =>
+      row.original
+        ? { ...row, original: localized.get(row.original.taskId) }
+        : row,
+    ),
   });
 };
 

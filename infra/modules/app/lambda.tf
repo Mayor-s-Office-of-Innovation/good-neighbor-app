@@ -190,20 +190,22 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = merge({
-      SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN = aws_secretsmanager_secret.support_origin.arn
-      DUPLICATE_DETECTION_ENABLED        = tostring(var.enable_duplicate_detection)
-      POLICY_EDITOR_ENABLED              = tostring(var.enable_policy_editor)
-      DYNAMO_TABLE                       = aws_dynamodb_table.app.name
-      COGNITO_USER_POOL_ID               = aws_cognito_user_pool.users.id
-      SQS_QUEUE_URL                      = aws_sqs_queue.submissions.url
-      ANALYSIS_QUEUE_URL                 = aws_sqs_queue.analysis.url
-      S3_UPLOAD_BUCKET                   = aws_s3_bucket.uploads.bucket
-      S3_COMPLAINT_BUCKET                = aws_s3_bucket.complaints.bucket
-      S3_COMPLIANCE_LETTER_BUCKET        = aws_s3_bucket.compliance_letters.bucket
-      DEMO_SITE_ID                       = "demo-site"
-      BEDROCK_MODEL_ID                   = var.bedrock_model_id
-      ANALYZER_BASE_URL                  = var.analyzer_base_url
-      ANALYZER_API_KEY_SECRET_ARN        = aws_secretsmanager_secret.analyzer_api_key.arn
+      SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN    = aws_secretsmanager_secret.support_origin.arn
+      DUPLICATE_DETECTION_ENABLED           = tostring(var.enable_duplicate_detection)
+      ANALYZER_PUBLISHER_API_KEY_SECRET_ARN = var.enable_policy_editor ? aws_secretsmanager_secret.analyzer_publisher_api_key.arn : ""
+      DASHBOARD_SUPPORT_ENABLED             = tostring(var.enable_dashboard_support_chat)
+      POLICY_EDITOR_ENABLED                 = tostring(var.enable_policy_editor)
+      DYNAMO_TABLE                          = aws_dynamodb_table.app.name
+      COGNITO_USER_POOL_ID                  = aws_cognito_user_pool.users.id
+      SQS_QUEUE_URL                         = aws_sqs_queue.submissions.url
+      ANALYSIS_QUEUE_URL                    = aws_sqs_queue.analysis.url
+      S3_UPLOAD_BUCKET                      = aws_s3_bucket.uploads.bucket
+      S3_COMPLAINT_BUCKET                   = aws_s3_bucket.complaints.bucket
+      S3_COMPLIANCE_LETTER_BUCKET           = aws_s3_bucket.compliance_letters.bucket
+      DEMO_SITE_ID                          = "demo-site"
+      BEDROCK_MODEL_ID                      = var.bedrock_model_id
+      ANALYZER_BASE_URL                     = var.analyzer_base_url
+      ANALYZER_API_KEY_SECRET_ARN           = aws_secretsmanager_secret.analyzer_api_key.arn
       # Not secret. A rotated origin token gets a new version id, which changes
       # this function's configuration so fresh instances read the new token.
       SHORT_CODE_ORIGIN_TOKEN_VERSION = aws_secretsmanager_secret_version.support_origin.version_id
@@ -213,7 +215,6 @@ resource "aws_lambda_function" "api" {
       SETUP_CODE_EMAIL_REPLY_TO       = var.setup_code_email_reply_to
       SETUP_CODE_EMAIL_SUBJECT_PREFIX = var.environment == "prod" ? "" : "[${var.environment}] "
       PROVIDER_APP_URL                = var.provider_app_url
-      PROVISIONING_ROLE_ID            = try(aws_iam_role.provisioning_client[0].unique_id, "")
       # Business metrics (lib/metrics.js, EMF): CheckStarted / CheckCompleted.
       METRICS_NAMESPACE = local.metrics_namespace
     }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment)

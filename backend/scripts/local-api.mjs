@@ -1,6 +1,11 @@
+import { trainingSession, trainingSessions } from "../src/handlers/training.js";
 import {
   getPolicyDraft,
   savePolicyDraft,
+  resetPolicyDraft,
+  startPolicyDraft,
+  deletePolicyDraft,
+  reviewPolicyTranslations,
   validatePolicyDraft,
   suggestPolicyTranslations,
   previewPolicyScenario,
@@ -8,6 +13,8 @@ import {
   createPolicyRelease,
   listPolicyReleases,
   getPolicyRelease,
+  publishPolicyRelease,
+  rollbackPolicyRelease,
 } from "../src/handlers/admin-policies.js";
 import {
   getSystemControls,
@@ -318,6 +325,7 @@ function route(method, pattern, handler) {
 /** method+path → handler. Extend alongside Terraform's API Gateway routes. */
 const routes = [
   route("POST", "/v1/support", supportHandler),
+  route("POST", "/admin/v1/support", supportHandler),
   route("GET", "/v1/311-media", get311Media),
   route("POST", "/site-code", siteCodeHandler),
   // Device bootstrap (Option 4 device auth): open routes, no authorizer.
@@ -461,6 +469,9 @@ const routes = [
   // User feedback intake (log-based store; handler always 204s)
   route("POST", "/v1/feedback", feedbackHandler),
   route("GET", "/admin/v1/providers", listProviders),
+  route("GET", "/admin/v1/training", trainingSessions),
+  route("POST", "/admin/v1/training", trainingSessions),
+  route("GET", "/admin/v1/training/{sessionId}", trainingSession),
   route("GET", "/admin/v1/session", getAdminSession),
   route("GET", "/admin/v1/system-controls", getSystemControls),
   route("PUT", "/admin/v1/system-controls", putSystemControls),
@@ -486,6 +497,14 @@ const routes = [
   route("PUT", "/admin/v1/profile", updateMyProfile),
   route("GET", "/admin/v1/policy/draft", getPolicyDraft),
   route("PUT", "/admin/v1/policy/draft", savePolicyDraft),
+  route("POST", "/admin/v1/policy/draft/reset", resetPolicyDraft),
+  route("POST", "/admin/v1/policy/draft/start", startPolicyDraft),
+  route("DELETE", "/admin/v1/policy/draft", deletePolicyDraft),
+  route(
+    "POST",
+    "/admin/v1/policy/draft/review-translations",
+    reviewPolicyTranslations,
+  ),
   route("POST", "/admin/v1/policy/validate", validatePolicyDraft),
   route("POST", "/admin/v1/policy/translations", suggestPolicyTranslations),
   route("POST", "/admin/v1/policy/preview", previewPolicyScenario),
@@ -493,6 +512,8 @@ const routes = [
   route("POST", "/admin/v1/policy/releases", createPolicyRelease),
   route("GET", "/admin/v1/policy/releases", listPolicyReleases),
   route("GET", "/admin/v1/policy/releases/{releaseId}", getPolicyRelease),
+  route("POST", "/admin/v1/policy/publish", publishPolicyRelease),
+  route("POST", "/admin/v1/policy/rollback", rollbackPolicyRelease),
   route("GET", "/admin/v1/admin-users", listAdminUsers),
   route("POST", "/admin/v1/admin-users", inviteAdminUser),
   route("POST", "/admin/v1/admin-users/lookup", lookupAdminInvitation),
@@ -822,7 +843,7 @@ const server = createServer(async (req, res) => {
 
     // Local-only origin stand-in. Live support still requires explicit env
     // enablement, model credentials and a privacy-safe Bedrock configuration.
-    if (path === "/v1/support") {
+    if (path === "/v1/support" || path === "/admin/v1/support") {
       event.headers["x-support-origin"] =
         process.env.SUPPORT_ORIGIN_TOKEN || "";
     }

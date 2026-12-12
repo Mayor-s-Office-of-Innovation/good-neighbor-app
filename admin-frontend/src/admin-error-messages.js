@@ -8,6 +8,8 @@ const messages = {
   provider_manager_already_assigned: "admin.errors.staffAssigned",
   provider_manager_conflict: "admin.errors.staffChanged",
   person_update_conflict: "admin.errors.staffChanged",
+  person_create_conflict: "admin.errors.personCreateConflict",
+  person_email_in_use: "admin.errors.personEmailInUse",
   staff_source_changed: "admin.programs.staffSourceChanged",
   name_required: "admin.errors.nameRequired",
   provider_manager_name_required: "admin.errors.staffNameRequired",

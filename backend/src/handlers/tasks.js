@@ -8,7 +8,11 @@ import { withResolutionProofForTasks } from "../task-updates/resolution-proof.js
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
-import { jsonResponse, parseLimit, readJsonBody } from "../http.js";
+import {
+  policyJsonResponse as jsonResponse,
+  parseLimit,
+  readJsonBody,
+} from "../http.js";
 import { deriveSiteId } from "../lib/principal.js";
 import { GSI2_NAME, artifactKey, taskKey, taskWorklistPk } from "./keys.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";
@@ -217,7 +221,12 @@ async function latestUpdates(config) {
 
 /** @param {Record<string, any>} task */
 function taskWithResponseWindow(task) {
-  if (task.maxAcceptableResponseHours !== undefined) return task;
+  if (
+    task.maxAcceptableResponseHours !== undefined ||
+    (typeof task.policyVersion === "string" &&
+      task.policyVersion.startsWith("policy-"))
+  )
+    return task;
   const currentRule = activeCatalog().rules.find(
     (rule) => rule.ruleId === task.ruleId,
   );

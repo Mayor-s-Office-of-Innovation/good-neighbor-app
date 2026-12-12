@@ -10,7 +10,7 @@ import {
   pacificDaysAgo,
 } from "../i18n/dates.js";
 import { localizedAnalyzerText } from "../i18n/analyzer.js";
-import { rulebookText } from "../i18n/rulebook.js";
+import { policyText } from "../i18n/rulebook.js";
 import { taskMediaUrl, taskMediaArtifactId } from "../domain/task-media.js";
 import { taskRoute } from "../domain/task-route.js";
 import "./duplicate-issue.css";
@@ -21,7 +21,7 @@ export const duplicateTitle = (task) =>
     task.userFriendlyLabel || task.user_friendly_label || "",
     "user_friendly_label",
   ) ||
-  rulebookText(task.analyzerCategory || task.category) ||
+  policyText(task, "category", task.analyzerCategory || task.category) ||
   t("card.title.fallback");
 /** @param {Record<string,any>} task */
 export const issueReference = (task) =>
