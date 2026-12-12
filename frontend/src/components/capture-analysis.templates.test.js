@@ -68,6 +68,18 @@ describe("capture analysis feedback", () => {
     expect(markup).toContain("encampment-dark.png");
   });
 
+  it("prefers the canonical category when analyzer fields disagree", () => {
+    const markup = captureLabels([
+      photo("analyzed", [
+        { canonicalCategory: "Bulky items", analyzerCategory: "Litter" },
+      ]),
+    ]);
+
+    expect(markup).toContain('data-category="bulky-items-c8c9"');
+    expect(markup).toContain("/category-icons/v2/bulky-light.png");
+    expect(markup).not.toContain('data-category="litter-b192"');
+  });
+
   it("covers all fourteen rubric categories", () => {
     const keys = [
       "litter-b192",

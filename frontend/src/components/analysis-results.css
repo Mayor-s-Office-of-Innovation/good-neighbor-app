@@ -327,6 +327,51 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
+/* The category icon beside the heading, one size always: a wrapped title
+   fills the block beside it, a one-line title centres on the icon. Everything
+   in em: the heading sizes off --wa-font-size-xl and the icon tracks it. */
+.analysis-card h3:has(.analysis-card__category) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.24em;
+  overflow-wrap: anywhere;
+  padding-left: 2.8em;
+}
+
+.analysis-card h3 .analysis-card__category {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 2.24em;
+  height: 2.24em;
+  overflow: hidden;
+}
+
+.analysis-card h3 .analysis-card__category img {
+  /* Absolute positioning already makes these block boxes; a display here
+     would outrank the single-class theme toggles below. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.analysis-card__category--dark {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--light {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--dark {
+  display: block;
+}
+
 .analysis-card--standard h3 {
   color: var(--text);
 }

@@ -1,5 +1,3 @@
-@import "./capture-category-icons.css";
-
 .shot__preview {
   position: relative;
 }
@@ -93,10 +91,10 @@
 .capture-category-icon img {
   position: absolute;
   max-width: none;
-  left: var(--icon-left);
-  top: var(--icon-top);
-  width: var(--icon-width);
-  height: var(--icon-height);
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
 }
 .capture-category-icon--dark {
   display: none;
