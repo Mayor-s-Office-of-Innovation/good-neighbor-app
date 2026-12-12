@@ -89,13 +89,13 @@ export function siteManagersEditorView(state) {
     </form>`
         : ""
     }
-    ${canEditSite(state) ? newSiteManagerDialog() : ""}
+    ${canEditSite(state) ? newSiteManagerDialog(state.capabilities.createEntities === true) : ""}
 
     ${removeManagerMembershipDialog(state.managerMembershipRemovalTarget, state.site.name)}
   </section>`;
 }
 
-function newSiteManagerDialog() {
+function newSiteManagerDialog(supervisor) {
   return `<dialog id="new-site-manager-dialog" class="places-modal" aria-labelledby="new-site-manager-title">
     <form id="new-site-manager-form" class="places-modal__card site-details-form">
       <h2 id="new-site-manager-title">${escapeHtml(t("admin.siteManagers.newTitle"))}</h2>
@@ -103,6 +103,7 @@ function newSiteManagerDialog() {
       ${formInput("new-manager-last-name", t("admin.programs.lastName"), "", { required: true, autocomplete: "family-name" })}
       ${phoneInput("new-manager-phone", t("admin.programs.phone"), "", { required: true, type: "tel", autocomplete: "tel" })}
       ${formInput("new-manager-email", t("admin.programs.email"), "", { required: true, type: "email", autocomplete: "email" })}
+      ${supervisor ? sharedPersonEmailOption() : ""}
       <wa-checkbox name="email-enrollment-link">${escapeHtml(t("admin.enrollment.emailOnCreation"))}</wa-checkbox>
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit">${escapeHtml(t("common.save"))}</button>
@@ -110,6 +111,10 @@ function newSiteManagerDialog() {
       </div>
     </form>
   </dialog>`;
+}
+
+function sharedPersonEmailOption() {
+  return `<wa-checkbox name="allow-shared-person-email">${escapeHtml(t("admin.managers.allowSharedEmail"))}</wa-checkbox>`;
 }
 
 /** @param {any[]} memberships @param {string} siteId @param {boolean} [editing] @param {boolean} [canManage] */
@@ -154,12 +159,26 @@ function removeManagerMembershipDialog(membership, siteName) {
   </dialog>`;
 }
 
+function archivePersonDialog() {
+  return `<dialog id="archive-person-dialog" class="places-modal" aria-labelledby="archive-person-title" aria-describedby="archive-person-copy">
+    <form method="dialog" class="places-modal__body">
+      <h2 class="places-modal__title" id="archive-person-title">${escapeHtml(t("admin.managers.archivePerson"))}</h2>
+      <p class="places-modal__text" id="archive-person-copy">${escapeHtml(t("admin.managers.archiveHelp"))}</p>
+      <div class="row">
+        <button class="btn-secondary" value="cancel" autofocus>${escapeHtml(t("common.cancel"))}</button>
+        <button class="btn-danger" value="confirm">${escapeHtml(t("admin.managers.archivePerson"))}</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
 /** @param {AdminState} state @param {any | null} manager */
 export function siteManagerEditorView(state, manager) {
   const isNew = !manager;
   const returnSite =
     new URLSearchParams(window.location.search).get("returnSite") || "";
   const canManageAssignments = state.capabilities.createEntities === true;
+  const canArchive = canManageAssignments && Boolean(manager?.personId);
   const assignmentDisabled = canManageAssignments ? "" : "disabled";
   const programId = manager?.primaryProgramId ?? manager?.programId ?? "";
   const assigned = new Set(
@@ -179,6 +198,7 @@ export function siteManagerEditorView(state, manager) {
     ${entityBreadcrumb("manager", manager || {}, state.programs, state.providers)}
     <div class="panel__head">
       <h1 id="manager-record-title" tabindex="-1">${escapeHtml(title)}</h1>
+      ${canArchive ? `<button class="btn-danger" type="button" data-archive-person>${escapeHtml(t("admin.managers.archivePerson"))}</button>` : ""}
       ${isNew || manager?.personId ? "" : `<button class="btn-danger" type="button" data-remove-site-manager>${escapeHtml(t("admin.managers.deleteRecord"))}</button>`}
     </div>
     <form id="site-manager-record-form" class="site-details-form" data-read-only="${!canEditSiteManager(state)}" data-dirty-form data-return-site="${escapeHtml(returnSite)}">
@@ -198,6 +218,7 @@ export function siteManagerEditorView(state, manager) {
           ${formInput("manager-last-name", "Last name", manager?.lastName || "", { required: true, autocomplete: "family-name" })}
           ${phoneInput("manager-phone", "Contact phone", manager?.phone || "", { extension: manager?.phoneExtension, extensionName: "manager-phone-extension", required: !manager || Boolean(manager.phone), type: "tel", autocomplete: "tel" })}
           ${formInput("manager-email", "Contact email", manager?.email || "", { required: true, type: "email", autocomplete: "email", disabled: !canManageAssignments })}
+          ${isNew && canManageAssignments ? sharedPersonEmailOption() : ""}
         </div>
       </fieldset>
       <fieldset>
@@ -233,6 +254,7 @@ export function siteManagerEditorView(state, manager) {
     </section>`
     }
     ${isNew ? "" : `${managerProgramChangeDialog()}${removeSiteManagerDialog(title)}`}
+    ${canArchive ? archivePersonDialog() : ""}
     ${discardChangesDialog()}
   </section>`;
 }

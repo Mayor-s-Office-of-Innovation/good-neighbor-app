@@ -68,6 +68,13 @@ export const siteManagerEvents = {
     },
   },
   click: {
+    "[data-archive-person]": (page) => {
+      const dialog = page.querySelector("#archive-person-dialog");
+      if (dialog instanceof HTMLDialogElement) {
+        dialog.returnValue = "";
+        dialog.showModal();
+      }
+    },
     "[data-remove-site-manager]": (page) =>
       page.querySelector("#remove-site-manager-dialog")?.showModal(),
     "[data-close-dialog]": (page, button) => button.closest("dialog")?.close(),
@@ -81,6 +88,9 @@ export const siteManagerEvents = {
       if (form instanceof HTMLFormElement && form.reportValidity()) {
         page.saveSiteManager(form);
       }
+    },
+    "#archive-person-dialog": (page, dialog) => {
+      if (dialog.returnValue === "confirm") page.archivePerson();
     },
     "#remove-site-manager-dialog": (page, dialog) => {
       if (dialog.returnValue !== "confirm") return;

@@ -124,6 +124,8 @@ export async function invitationError(view, failure) {
       canInviteManagers: false,
       canManageAccess: false,
     });
+  if (failure?.body?.error === "manager_identity_review_required")
+    return "access.reviewManagerIdentity";
   return failure?.body?.error === "manager_email_already_assigned"
     ? "access.duplicateEmail"
     : "access.createError";

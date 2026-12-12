@@ -338,3 +338,34 @@ test("a redraw after the URL moves on still draws the route open() was given", a
   page.render();
   assert.ok(!missing("admin-new-site-page h1"));
 });
+
+test("a Site can be created with blank public contact fields and a filled address", async () => {
+  const { api } = await openNewSitePage(NEW_RECORD);
+  await fillRecord();
+  for (const name of ["street-address", "city", "state", "zip"]) {
+    assert.equal(
+      $(`${form} wa-input[name="${name}"]`).hasAttribute("data-empty"),
+      false,
+    );
+  }
+  for (const name of ["public-contact-email", "public-contact-phone"]) {
+    const contact = `${form} wa-input[name="${name}"]`;
+    await fill(contact, "");
+    assert.equal($(contact).hasAttribute("required"), false);
+  }
+  const phone = `${form} wa-input[name="public-contact-phone"]`;
+  await fill(phone, "1234567890");
+  assert.equal($(phone).getAttribute("hint"), t("common.invalidUsPhone"));
+  await submit(form);
+  assert.equal(api.calls("POST", /^providers\/v1\/sites$/).length, 0);
+  await fill(phone, "+1 (415) 555-0100");
+  assert.equal($(phone).hasAttribute("hint"), false);
+  await fill(phone, "");
+  await submit(form);
+  const [call] = api.calls("POST", /^providers\/v1\/sites$/);
+  assert.deepEqual(call.body.publicContact, {
+    email: "",
+    phone: "",
+    phoneExtension: "",
+  });
+});

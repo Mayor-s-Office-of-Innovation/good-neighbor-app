@@ -1,4 +1,4 @@
-import { provisioning } from "../handlers/provisioning.js";
+import { trainingSession, trainingSessions } from "../handlers/training.js";
 import {
   getPolicyDraft,
   savePolicyDraft,
@@ -32,6 +32,7 @@ import {
   getRecordPhotos,
 } from "../handlers/record-photos.js";
 import {
+  archivePerson,
   listPeople,
   createPerson,
   updatePerson,
@@ -269,18 +270,6 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /app/v1/session-handoff": issueSessionHandoff,
   "DELETE /app/v1/session-handoff": retireSessionHandoff,
   "POST /app/v1/session-handoff/redeem": redeemSessionHandoff,
-  "GET /integrations/v1/providers": provisioning,
-  "GET /integrations/v1/programs": provisioning,
-  "GET /integrations/v1/sites": provisioning,
-  "GET /integrations/v1/provider-managers": provisioning,
-  "GET /integrations/v1/site-managers": provisioning,
-  "GET /integrations/v1/operations/{operationId}": provisioning,
-  "POST /integrations/v1/providers": provisioning,
-  "POST /integrations/v1/programs": provisioning,
-  "POST /integrations/v1/sites": provisioning,
-  "POST /integrations/v1/provider-managers": provisioning,
-  "POST /integrations/v1/site-managers": provisioning,
-  "POST /integrations/v1/site-team-invitations": provisioning,
   "POST /app/v1/manager/staff-grants": createStaffGrant,
   "GET /app/v1/manager/staff-grants/current": getCurrentStaffGrant,
   "DELETE /app/v1/manager/staff-grants/{grantId}": cancelStaffGrant,
@@ -373,6 +362,9 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
     getStatusDuplicate,
   "GET /admin/v1/sites/{siteId}/complaints/{complaintId}": getAdminComplaint,
   "GET /admin/v1/sites/{siteId}/record-photos": getRecordPhotos,
+  "GET /admin/v1/training": trainingSessions,
+  "POST /admin/v1/training": trainingSessions,
+  "GET /admin/v1/training/{sessionId}": trainingSession,
   "GET /admin/v1/session": getAdminSession,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
@@ -417,6 +409,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/people/{personId}/devices:revoke": revokeManagerDevices,
   "GET /admin/v1/people": listPeople,
   "POST /admin/v1/people": createPerson,
+  "POST /admin/v1/people/{personId}/archive": archivePerson,
   "PATCH /admin/v1/people/{personId}": updatePerson,
   "GET /admin/v1/programs/{programId}": getProgram,
   "PATCH /admin/v1/programs/{programId}": updateProgram,

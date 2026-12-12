@@ -1,3 +1,5 @@
+enable_policy_editor = true
+
 # Public verification key for media cookies; private PEM lives in Secrets Manager.
 # Populate the private-key secret immediately after the first production deployment.
 media_signing_public_key_pem = <<-PEM

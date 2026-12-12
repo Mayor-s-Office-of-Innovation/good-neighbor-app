@@ -80,6 +80,8 @@ export function createAdminCatalog() {
   // Site managers, kept here so the managers directory and manager page share one read.
   /** @type {any[]} */
   let managers = [];
+  /** @type {any[]} */
+  let directoryProviderManagers = [];
   let managersLoaded = false;
   let managersVersion = 0;
   // Bumped by clear(), so a read that finishes after sign-out can't store its lists.
@@ -181,6 +183,9 @@ export function createAdminCatalog() {
     get managers() {
       return managers;
     },
+    get directoryProviderManagers() {
+      return directoryProviderManagers;
+    },
     get managersLoaded() {
       return managersLoaded;
     },
@@ -223,6 +228,10 @@ export function createAdminCatalog() {
     /** @param {any[]} next */
     setManagers(next) {
       managers = keep(next);
+    },
+    /** @param {any[]} next */
+    setDirectoryProviderManagers(next) {
+      directoryProviderManagers = keep(next);
     },
     /** @param {number} version the managersVersion the read started at */
     markManagersLoaded(version) {
@@ -345,6 +354,7 @@ export function createAdminCatalog() {
       programManagers = keep([]);
       sites = keep([]);
       managers = keep([]);
+      directoryProviderManagers = keep([]);
       startUpLoaded = sitesLoaded = programManagersStale = false;
       managersLoaded = false;
       // Bumped, not reset, so a manager read from before clear() can't mark the list loaded.

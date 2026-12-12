@@ -13,6 +13,7 @@ import { getAdminConfig } from "./config.js";
 import { escapeHtml } from "./dom.js";
 import { errorLineText } from "./admin-error-messages.js";
 import { currentRoute, matchRoute, navigate } from "./router.js";
+import "./dashboard-help.js";
 import { shellNav } from "./shell-nav.js";
 import "./pages/admin-user/admin-users-page.js";
 import "./pages/directory/directory-page.js";
@@ -34,6 +35,7 @@ import { modeMemory } from "./pages/insights/mode-memory.js";
 
 // One tag per route, so routes that share a page reuse its loaded lists.
 const ROUTE_PAGES = {
+  training: "training-page",
   administrators: "admin-users-page",
   "administrator-new": "admin-users-page",
   profile: "admin-users-page",
@@ -61,6 +63,7 @@ const ROUTE_PAGES = {
 
 // These page elements are thrown away on leaving, so a later visit can't flash the last record.
 const DROPPED_ON_LEAVE = new Set([
+  "training-page",
   "policy-editor",
   "admin-program-page",
   "admin-provider-page",
@@ -217,6 +220,7 @@ export class AdminApp extends HTMLElement {
     this.catalog.clear();
     this.session.clear();
     this.dropPages();
+    this.querySelector("dashboard-help")?.remove();
     signOutAdmin();
   }
 
@@ -480,6 +484,14 @@ export class AdminApp extends HTMLElement {
       )
         return;
     }
+    if (route.name === "training") {
+      if (!this.state.hasToken) {
+        this.render();
+        return;
+      }
+      await import("./pages/training/training-page.js");
+      if (location.pathname + location.search !== path) return;
+    }
     if (!tag) return;
     const page = (this.pages[tag] ||= this.createPage(tag));
     this.routePage = page;
@@ -614,6 +626,22 @@ export class AdminApp extends HTMLElement {
     const frame = this.querySelector(".admin-shell");
     if (!frame) return;
     const nav = frame.querySelector(":scope > .admin-nav");
+    const help = frame.querySelector("dashboard-help");
+    const { manageAdminUsers, askDashboardHelp } = this.session.capabilities;
+    const canAnalyze = insightsOn(this.session);
+    if (
+      this.state.hasToken &&
+      this.session.role &&
+      (askDashboardHelp || manageAdminUsers || canAnalyze)
+    ) {
+      const widget = help ?? document.createElement("dashboard-help");
+      widget.toggleAttribute("supervisor", Boolean(manageAdminUsers));
+      widget.toggleAttribute("insights", canAnalyze);
+      widget.toggleAttribute("inference", Boolean(askDashboardHelp));
+      if (!help) frame.append(widget);
+    } else {
+      help?.remove();
+    }
     if (!this.state.hasToken) {
       nav?.remove();
       return;
@@ -621,7 +649,7 @@ export class AdminApp extends HTMLElement {
     const template = document.createElement("template");
     const { name } = currentRoute();
     let overviewSearch = null;
-    if (insightsOn(this.session)) {
+    if (canAnalyze) {
       const remembered = new URL(this.modes.href("insights"), location.origin);
       const inInsights = routeMode(name) === "insights";
       overviewSearch =

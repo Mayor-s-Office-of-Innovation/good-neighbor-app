@@ -124,7 +124,7 @@ export const providerEvents = {
               adminApi,
               page.state.provider.providerId,
               form.dataset.membershipId,
-            );
+            ).finally(() => page.catalog.invalidate("managers"));
           else
             await revokeProviderDevices(
               adminApi,
@@ -167,6 +167,7 @@ export const providerEvents = {
           page.state.provider.providerId,
           person,
         );
+        page.catalog.invalidate("managers");
         if (
           (await page.refreshProviderAccess(page.state.provider.providerId)) ===
           false
@@ -190,6 +191,7 @@ export const providerEvents = {
           member.membershipId,
           controlValue(form, "target-provider"),
         );
+        page.catalog.invalidate("managers");
         form.dataset.isDirty = "false";
         navigate(providerManagerPath(manager.providerId, manager.membershipId));
       });

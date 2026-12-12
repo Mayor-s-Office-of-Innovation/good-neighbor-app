@@ -10,7 +10,7 @@ import { capturePhoto } from "./capture-photo.templates.js";
 import { needsResolutionProof } from "../domain/home-tasks.js";
 import { artifactPhoto } from "./artifact-photo.templates.js";
 import { cardDescription } from "./card-description.js";
-import { categoryIconMarkup } from "./category-icon.js";
+import { categoryIconMarkup, matchCategory } from "./category-icon.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import { statusTickerMarkup } from "./status-ticker.js";
 import { duplicateUiEnabled } from "../services/feature-flags.js";
@@ -234,10 +234,13 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
  * @property {string} [siteAddress] fallback address for current evidence
  * @property {string} [checkTime]
  * @property {AnalysisCardEntry[]} [extraCards]
+ * @property {boolean} [questionsTray]
+ * @property {string} [waitingExtra]
+ * @property {number} [waitingExtraCount]
  */
 
 /**
- * @typedef {{ markup: string, createdAt?: string, needsAnswer?: boolean, isDuplicate?: boolean, isClear?: boolean, actionPriority?: number }} AnalysisCardEntry
+ * @typedef {{ markup: string, createdAt?: string, needsAnswer?: boolean, justAnswered?: boolean, isDuplicate?: boolean, isClear?: boolean, actionPriority?: number }} AnalysisCardEntry
  */
 
 /**
@@ -279,13 +282,37 @@ export function analysisActionPriority(task) {
 }
 
 /**
+ * Open questions, gathered out of the check trays so answering one never
+ * reshuffles a tray in place. The tray disappears when nothing waits.
+ * @param {{ cards: string }} vm
+ */
+export function waitingTray({ cards }) {
+  return html`
+    <section
+      class="analysis-tray analysis-tray--waiting"
+      aria-label="${escapeAttr(t("today.waiting.aria"))}"
+    >
+      <div class="analysis-tray__cards">${cards}</div>
+    </section>
+  `;
+}
+
+/**
+ * The capture review pins open questions first; the home list shows them in
+ * their own "Needs clarification" tray instead, so it turns pinning off. A card
+ * answered this session holds the top of its tray, so it stays under the
+ * finger that just answered it instead of re-sorting away.
  * @param {AnalysisCardEntry[]} cards
+ * @param {{ pinQuestions?: boolean }} [options]
  * @returns {AnalysisCardEntry[]}
  */
-export function sortAnalysisCards(cards) {
+export function sortAnalysisCards(cards, { pinQuestions = true } = {}) {
   return [...cards].sort(
     (a, b) =>
-      Number(Boolean(b.needsAnswer)) - Number(Boolean(a.needsAnswer)) ||
+      (pinQuestions
+        ? Number(Boolean(b.needsAnswer)) - Number(Boolean(a.needsAnswer))
+        : 0) ||
+      Number(Boolean(b.justAnswered)) - Number(Boolean(a.justAnswered)) ||
       (a.actionPriority ?? 4) - (b.actionPriority ?? 4) ||
       String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
   );
@@ -325,6 +352,9 @@ export function analysisResultsTray(
     checkTime = "",
     extraCards = [],
     flowType = "perimeter",
+    questionsTray = false,
+    waitingExtra = "",
+    waitingExtraCount = 0,
   } = {},
 ) {
   const summary = problemSummary(items);
@@ -332,30 +362,47 @@ export function analysisResultsTray(
     items.length > 0 &&
     items.every((item) => item.analysis?.status === "analyzed");
   let clearCardRendered = false;
-  const cards = sortAnalysisCards([
-    ...items.flatMap((item) =>
-      analysisCardEntries(item, sessionCheckId, {
-        flowType,
-        siteName,
-        siteAddress,
-      }).filter((card) => {
-        if (!card.isClear) return true;
-        if (
-          !allEvidenceAnalyzed ||
-          summary.visible > 0 ||
-          summary.hidden > 0 ||
-          extraCards.length > 0 ||
-          clearCardRendered
-        ) {
-          return false;
-        }
-        clearCardRendered = true;
-        return true;
-      }),
-    ),
-    ...extraCards,
-  ]);
+  const sorted = sortAnalysisCards(
+    [
+      ...items.flatMap((item) =>
+        analysisCardEntries(item, sessionCheckId, {
+          flowType,
+          siteName,
+          siteAddress,
+        }).filter((card) => {
+          if (!card.isClear) return true;
+          if (
+            !allEvidenceAnalyzed ||
+            summary.visible > 0 ||
+            summary.hidden > 0 ||
+            extraCards.length > 0 ||
+            clearCardRendered
+          ) {
+            return false;
+          }
+          clearCardRendered = true;
+          return true;
+        }),
+      ),
+      ...extraCards,
+    ],
+    { pinQuestions: !questionsTray },
+  );
+  // The home list shows open questions in their own tray above the check
+  // tray, so answering one never reshuffles the tray it sits in.
+  const waiting = questionsTray
+    ? sorted.filter((card) => card.needsAnswer)
+    : [];
+  const cards = questionsTray
+    ? sorted.filter((card) => !card.needsAnswer)
+    : sorted;
+  const waitingCount = waiting.length + waitingExtraCount;
   return html`
+    ${questionsTray && waitingCount
+      ? waitingTray({
+          cards: waiting.map((card) => card.markup).join("") + waitingExtra,
+        })
+      : ""}
     <section
       class="analysis-tray analysis-tray--${escapeAttr(tone)} ${checkTime
         ? "analysis-tray--recent"
@@ -581,6 +628,7 @@ function renderAnalysisCardEntries(
             actionKind: task.kind || "",
             phoneNumber: task.phoneNumber || "",
             tickerTask: task,
+            categorySource: condition,
             taskId: task.taskId || "",
             conditionId: task.conditionId || condition.conditionId || "",
             metaLabel: newTaskMetaLabel(task),
@@ -668,8 +716,19 @@ export function clearCheckCard(flowType = "perimeter") {
  * @returns {string}
  */
 function conditionEvidenceCard(item, sessionCheckId, condition) {
+  // A question card hides its description, so its title carries the
+  // descriptive line rather than the bare category. A description is already
+  // a written sentence: keep its casing and drop the closing period.
+  const descriptionTitle =
+    condition.needsAnswer && !displayLabel(condition)
+      ? displayDescription(condition).replace(/\.\s*$/, "")
+      : "";
   return completedEvidenceCard(item, sessionCheckId, {
-    title: displayCategory(condition) || t("card.title.fallback"),
+    title:
+      descriptionTitle ||
+      displayCategory(condition) ||
+      t("card.title.fallback"),
+    titleIsSentence: Boolean(descriptionTitle),
     description:
       displayDescription(condition) || t("card.description.fallback"),
     action: "",
@@ -1086,6 +1145,7 @@ function completedEvidenceCard(
     shortId = "",
     footerTimeLabel = "",
     mediaPlaceholder = false,
+    titleIsSentence = false,
     filingNote = "",
   },
 ) {
@@ -1100,12 +1160,17 @@ function completedEvidenceCard(
       : actionKind === "escalation"
         ? " analysis-card__primary--escalation"
         : "";
-  const headingIcon = categoryIconMarkup(categorySource || tickerTask || item);
+  const category = matchCategory(tickerTask) || matchCategory(categorySource);
+  const headingIcon = categoryIconMarkup(
+    category?.[0],
+    "analysis-card__category",
+  );
   const analysisId = item.analysis?.sourceAnalysis?.analysisId || "";
   const artifactId = item.analysis?.artifactId || "";
   const checkId =
     item.checkId || item.analysis?.checkId || sessionCheckId || "";
   const footerLabel = footerTimeLabel || cardTime(createdAt) || metaLabel;
+  const heading = titleIsSentence ? title : sentenceCaseTitle(title);
   return html`
     <article
       class="analysis-card analysis-card--done ${isNew
@@ -1150,7 +1215,7 @@ function completedEvidenceCard(
         <div class="analysis-card__layout">
           <div class="analysis-card__content">
             <p class="analysis-card__place">${escapeHtml(cardPlace(item))}</p>
-            <h3>${headingIcon}${escapeHtml(sentenceCaseTitle(title))}</h3>
+            <h3>${headingIcon}${escapeHtml(heading)}</h3>
             ${duplicateNote
               ? html`<p class="analysis-card__duplicate-note">
                     ${t("duplicate.note", { issue: "\uFFFC" })
@@ -1180,8 +1245,18 @@ function completedEvidenceCard(
                     ${escapeHtml(t("duplicate.view"))}
                   </button>`
               : ""}
-            ${cardDescription(description)}
-            ${question ? clarifyingQuestion(question, conditionId) : ""}
+            ${question ? "" : cardDescription(description)}
+            ${question
+              ? clarifyingQuestion(question, conditionId)
+              : tickerTask?.answeredReceipt
+                ? html`<p class="analysis-card__answered">
+                    ${escapeHtml(
+                      t("card.answeredReceipt", {
+                        answer: tickerTask.answeredReceipt,
+                      }),
+                    )}
+                  </p>`
+                : ""}
             ${includeEditDelete && (!tickerTask || tickerTask.status === "open")
               ? html`<button
                   class="btn-card analysis-card__edit"
@@ -1286,7 +1361,7 @@ export function statusLine(status, detail = "", scope = "server.sf311") {
 // Prefer the active-locale analyzer translation when present; fall back to the
 // canonical English wire fields, then rulebook text.
 
-function displayCategory(record) {
+function displayLabel(record) {
   return (
     localizedAnalyzerText(
       record,
@@ -1295,6 +1370,13 @@ function displayCategory(record) {
     ) ||
     record?.userFriendlyLabel ||
     record?.user_friendly_label ||
+    ""
+  );
+}
+
+function displayCategory(record) {
+  return (
+    displayLabel(record) ||
     policyText(record, "category", record?.category) ||
     policyText(record, "category", record?.analyzerCategory) ||
     policyText(record, "category", record?.canonicalCategory) ||

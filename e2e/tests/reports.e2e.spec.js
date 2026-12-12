@@ -99,6 +99,22 @@ test.describe("site manager reports", () => {
     await expect(card311.locator("[data-photo-lightbox] img")).toHaveCount(1);
     await expect(card311.locator("[data-analysis-action]")).toHaveCount(0);
 
+    const heading = card311.getByRole("heading", { level: 3 });
+    await expect(heading.getByRole("img")).toHaveCount(0);
+    for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
+      await page.emulateMedia({ colorScheme });
+      const icon = heading.locator(`.analysis-card__category--${colorScheme}`);
+      await expect(icon).toBeVisible();
+      await expect(heading.locator("img:visible")).toHaveCount(1);
+      await expect
+        .poll(() =>
+          icon.evaluate(
+            (image) => /** @type {HTMLImageElement} */ (image).naturalWidth,
+          ),
+        )
+        .toBeGreaterThan(0);
+    }
+
     // Filed tickets use the same read-only timeline as other report issues.
     const viewTimeline = card311.getByRole("button", {
       name: t("reports.viewTimeline"),

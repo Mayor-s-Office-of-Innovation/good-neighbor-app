@@ -11,6 +11,24 @@ import { saveWithFeedback } from "../../save-feedback.js";
 
 /** @type {Record<string, Record<string, ProgramAction>>} */
 export const programEvents = {
+  input: {
+    '[data-program-staff-form] [name="staff-email"]': (_page, field) => {
+      const select = field
+        .closest("form")
+        ?.querySelector('[name="staff-existing-person"]');
+      if (!select || select.hidden) return;
+      select.value = "";
+      select.replaceChildren();
+      select.hidden = true;
+      delete select.dataset.matchEmail;
+    },
+    "[data-new-program-form]": (_page, form) =>
+      form.querySelector("[data-form-save-error]")?.remove(),
+  },
+  change: {
+    "[data-new-program-form]": (_page, form) =>
+      form.querySelector("[data-form-save-error]")?.remove(),
+  },
   click: {
     "[data-add-program-staff]": (page) =>
       page.querySelector("#add-program-staff-dialog")?.showModal(),

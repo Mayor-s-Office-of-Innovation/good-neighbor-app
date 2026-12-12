@@ -5,6 +5,7 @@ import { MODE_HOME, carriedQuery } from "./pages/insights/insights-routes.js";
 
 /** @param {string} routeName */
 function activeNavSection(routeName) {
+  if (routeName === "training") return "training";
   if (routeName === "provider-managers" || routeName === "provider-manager")
     return "provider-managers";
   if (routeName === "site-import") return "sites/import";
@@ -59,6 +60,7 @@ export function shellNav(state, routeName, overviewSearch) {
         ${item("managers", t("admin.directory.managers"), "user")}
         ${manageProviderManagers ? item("provider-managers", t("admin.providerManagers.title"), "users") : ""}
         ${item("providers", t("admin.directory.providersPrograms"), "building")}
+        ${item("training", t("training.title"), "file-lines")}
       </div>
       ${
         overviewSearch !== null

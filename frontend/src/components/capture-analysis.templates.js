@@ -2,7 +2,7 @@ import { html, escapeHtml } from "../lib/html.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import { t } from "../i18n/i18n.js";
 import { visibleProblemSelection } from "./analysis-results.templates.js";
-import { matchCategory } from "./category-icon.js";
+import { categoryIconMarkup, matchCategory } from "./category-icon.js";
 import "./capture-analysis.css";
 
 /** @param {import("./analysis-results.templates.js").AnalysisItem} item */
@@ -37,20 +37,7 @@ export function captureLabels(items) {
     .map(
       ([key, icon]) =>
         html` <div class="capture-label" data-category="${key}">
-          ${icon === "parking"
-            ? /* No artwork on the icon grid yet; the label stands alone. */ ""
-            : html`<span class="capture-category-icon" aria-hidden="true">
-                <img
-                  class="capture-category-icon--light"
-                  src="/category-icons/${icon}-light.png"
-                  alt=""
-                />
-                <img
-                  class="capture-category-icon--dark"
-                  src="/category-icons/${icon}-dark.png"
-                  alt=""
-                />
-              </span>`}
+          ${categoryIconMarkup(icon, "capture-category-icon")}
           <span>${escapeHtml(t(`rulebook.category.${key}`))}</span>
         </div>`,
     )

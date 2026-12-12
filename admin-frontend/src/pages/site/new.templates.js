@@ -1,9 +1,8 @@
-import { phoneExtensionField } from "../../phone-extension.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { siteTypeSelect } from "./record.templates.js";
 import { addressEditor } from "./site-address.js";
-import { formInput } from "../../form-fields.js";
+import { formInput, phoneInput } from "../../form-fields.js";
 
 export function newSiteFlowView(state) {
   const params = new URLSearchParams(window.location.search);
@@ -71,10 +70,17 @@ function newSiteRecordStep(provider, program, users) {
     <p class="muted">Provider: <strong>${escapeHtml(provider.name)}</strong> · Lead Program: <strong>${escapeHtml(program.name)}</strong> · <a href="/sites/new?providerId=${encodeURIComponent(provider.providerId)}" data-route>Change</a></p>
     <div><h2 id="record-step-title">Create Site record</h2><p class="muted">Complete every required field. Required empty fields are marked below.</p></div>
     <form id="new-site-record-form" class="site-details-form new-record-form">
-      <input type="hidden" name="provider-id" value="${escapeHtml(provider.providerId)}" />
+      ${newSiteRecordFields(provider, program)}
+      <button class="btn-primary" type="submit" data-address-dependent disabled>Create Site</button>
+    </form>
+  </section>`;
+}
+
+export function newSiteRecordFields(provider, program, name = "") {
+  return `      <input type="hidden" name="provider-id" value="${escapeHtml(provider.providerId)}" />
       <input type="hidden" name="lead-program-id" value="${escapeHtml(program.programId)}" />
       <fieldset><legend>Site details</legend><div class="form-grid form-grid--one">
-        ${requiredFlowInput("site-name", "Site name", { autocomplete: "organization" })}
+        ${requiredFlowInput("site-name", "Site name", { autocomplete: "organization", value: name })}
         ${siteTypeSelect("")}
       </div></fieldset>
       <fieldset><legend>Address</legend>
@@ -82,14 +88,12 @@ function newSiteRecordStep(provider, program, users) {
       </fieldset>
       <p class="muted">${escapeHtml(t("admin.sites.assignManagerLater"))}</p>
       <fieldset><legend>Public site contact</legend><div class="form-grid form-grid--two">
-        ${requiredFlowInput("public-contact-email", "Email", { type: "email", autocomplete: "email" })}
-        ${phoneExtensionField(requiredFlowInput("public-contact-phone", "Phone", { type: "tel", autocomplete: "tel", pattern: "[0-9()+ .-]{10,20}" }), formInput("public-contact-extension", t("admin.phone.extension"), "", { autocomplete: "tel-extension", maxlength: 20 }), escapeHtml(t("admin.phone.addExtension")), false, escapeHtml(t("admin.phone.removeExtension")))}
+        ${formInput("public-contact-email", t("siteAdmin.field.email"), "", { type: "email", autocomplete: "email" })}
+        ${phoneInput("public-contact-phone", t("siteAdmin.field.phone"), "", { type: "tel", autocomplete: "tel" })}
       </div></fieldset>
-      <button class="btn-primary" type="submit" data-address-dependent disabled>Create Site</button>
-    </form>
-  </section>`;
+`;
 }
 
 function requiredFlowInput(name, label, options = {}) {
-  return `<wa-input class="required-flow-field" name="${escapeHtml(name)}" required data-empty type="${escapeHtml(options.type || "text")}" ${options.autocomplete ? `autocomplete="${escapeHtml(options.autocomplete)}"` : ""} ${options.pattern ? `pattern="${escapeHtml(options.pattern)}"` : ""} ${options.maxlength ? `maxlength="${escapeHtml(options.maxlength)}"` : ""}><span slot="label">${escapeHtml(label)} <em>Required</em></span></wa-input>`;
+  return `<wa-input class="required-flow-field" name="${escapeHtml(name)}" required ${options.value ? "" : "data-empty"} value="${escapeHtml(options.value || "")}" type="${escapeHtml(options.type || "text")}" ${options.autocomplete ? `autocomplete="${escapeHtml(options.autocomplete)}"` : ""} ${options.pattern ? `pattern="${escapeHtml(options.pattern)}"` : ""} ${options.maxlength ? `maxlength="${escapeHtml(options.maxlength)}"` : ""}><span slot="label">${escapeHtml(label)} <em>Required</em></span></wa-input>`;
 }

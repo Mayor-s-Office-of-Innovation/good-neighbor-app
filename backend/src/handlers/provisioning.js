@@ -1,9 +1,7 @@
 import { URLSearchParams } from "node:url";
-import { getOriginToken, originMatches } from "../lib/origin-token.js";
 import { createHash } from "node:crypto";
 import {
   GetCommand,
-  QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
@@ -28,7 +26,6 @@ import { normalizeEmail, provisioningVerifier } from "./setup-codes.js";
 /** @typedef {import("aws-lambda").APIGatewayProxyStructuredResultV2} Response */
 /** @typedef {Record<string, any>} Row */
 
-const path = "/integrations/v1";
 // Existing slug-based IDs can include both a Provider and a child record name.
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,989}$/i;
 const keyPattern = /^[a-z0-9][a-z0-9._-]{15,127}$/i;
@@ -70,107 +67,86 @@ const writes = {
   },
 };
 
-const reads = {
-  providers: { pk: "PROVIDER_SEARCH#ACTIVE", filters: [] },
-  programs: { pk: "PROGRAM_SEARCH#ACTIVE", filters: ["providerId"] },
-  sites: { pk: "SITE_SEARCH#ACTIVE", filters: ["providerId", "leadProgramId"] },
-  "provider-managers": {
-    scope: "providerId",
-    pk: "PROVIDER",
-    prefix: "PROVIDER_MANAGER#",
-    filters: ["email"],
-  },
-  "site-managers": {
-    scope: "siteId",
-    pk: "SITE",
-    prefix: "MANAGER_MEMBERSHIP#",
-    filters: ["email"],
-  },
-};
-
-/** @param {Event} event */
-export async function provisioning(event) {
-  // API Gateway verifies SigV4 and route permissions. Also restrict access to
-  // the dedicated role, including when another IAM identity has broad grants.
-  const { iam } =
-    /** @type {import("aws-lambda").APIGatewayProxyEventV2WithIAMAuthorizer} */ (
-      event
-    ).requestContext.authorizer ?? {};
-  const roleId = process.env.PROVISIONING_ROLE_ID;
-  if (
-    !roleId ||
-    typeof iam?.userId !== "string" ||
-    !iam.userId.startsWith(`${roleId}:`)
-  ) {
-    return problem(403, "forbidden");
-  }
-  const origin = await getOriginToken(process.env, {
-    envKey: "SHORT_CODE_ORIGIN_TOKEN",
-    secretArnKey: "SHORT_CODE_ORIGIN_TOKEN_SECRET_ARN",
-  });
-  if (!originMatches(event.headers?.["x-support-origin"], origin))
-    return problem(403, "forbidden");
-  const actor = "integration:provisioning";
-  const route = event.routeKey;
-  if (route === `GET ${path}/operations/{operationId}`) {
-    const id = event.pathParameters?.operationId ?? "";
-    if (!keyPattern.test(id)) return problem(400, "invalid_operation_id");
-    const row = await get(operationKey(actor, id));
-    return row
-      ? jsonResponse(200, operationBody(id, row))
-      : problem(404, "operation_not_found");
-  }
-  const [method, resourcePath] = route.split(" ");
-  const resource = resourcePath?.slice(path.length + 1);
-  if (method === "GET" && Object.hasOwn(reads, resource))
-    return list(event, /** @type {keyof typeof reads} */ (resource));
-  if (method === "POST" && Object.hasOwn(writes, resource)) {
-    const id =
-      Object.entries(event.headers ?? {}).find(
-        ([name]) => name.toLowerCase() === "idempotency-key",
-      )?.[1] ?? "";
-    const operationHash = keyPattern.test(id)
-      ? operationKey(actor, id).pk
-      : undefined;
-    const log = {
-      marker: "ProvisioningWrite",
+/**
+ * The caller must authorize the saved attendee and target before using this.
+ * @param {Event} event
+ * @param {"site-managers" | "provider-managers" | "site-team-invitations"} resource
+ * @param {string} actor
+ * @param {string} id
+ * @param {Record<string, string>} payload
+ * @param {boolean} statusOnly
+ */
+export async function trainingProvisioning(
+  event,
+  resource,
+  actor,
+  id,
+  payload,
+  statusOnly,
+) {
+  if (!statusOnly)
+    return write(
+      { ...event, body: JSON.stringify(payload), isBase64Encoded: false },
       actor,
       resource,
-      operationHash,
-      requestId: event.requestContext.requestId,
-    };
-    try {
-      const result = await write(
-        event,
-        actor,
-        /** @type {keyof typeof writes} */ (resource),
-        id,
-      );
-      const { status, error } = JSON.parse(String(result.body));
-      console.info(
-        JSON.stringify({
-          ...log,
-          httpStatus: result.statusCode,
-          status,
-          error,
-        }),
-      );
-      return result;
-    } catch (error) {
-      console.info(
-        JSON.stringify({ ...log, httpStatus: 500, error: "internal_error" }),
-      );
-      throw error;
-    }
-  }
-  return problem(404, "not_found");
+      id,
+      true,
+    );
+  const row = await get(operationKey(actor, id));
+  return row ? operationResult(id, row) : problem(404, "operation_not_found");
 }
 
-/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource @param {string} id */
-async function write(event, actor, resource, id) {
+/**
+ * Fence a rejected attempt in the same transaction that clears its Training
+ * reservation. A retry may have started since the failure was returned.
+ * @param {string} actor @param {string} id
+ * @returns {Promise<NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>[number] | null>}
+ */
+export async function abandonUnissuedTrainingInvitation(actor, id) {
+  const Key = operationKey(actor, id);
+  const previous = await get(Key);
+  const TableName = getDynamoTableName();
+  if (!previous)
+    return {
+      Put: {
+        TableName,
+        Item: {
+          ...Key,
+          entityType: "PROVISIONING_OPERATION",
+          stage: "abandoned",
+          expiresAt: Math.floor(Date.now() / 1000) + 30 * 86400,
+        },
+        ConditionExpression: "attribute_not_exists(pk)",
+      },
+    };
+  if (previous.stage !== "membership" || previous.grantId) return null;
+  return {
+    Update: {
+      TableName,
+      Key,
+      UpdateExpression: "SET #stage = :abandoned",
+      ConditionExpression:
+        "#stage = :previous AND attribute_not_exists(grantId)",
+      ExpressionAttributeNames: { "#stage": "stage" },
+      ExpressionAttributeValues: {
+        ":abandoned": "abandoned",
+        ":previous": "membership",
+      },
+    },
+  };
+}
+
+/** @param {Event} event @param {string} actor @param {keyof typeof writes} resource @param {string} id @param {boolean} [reuseMembership] */
+async function write(event, actor, resource, id, reuseMembership = false) {
   if (!keyPattern.test(id)) return problem(400, "invalid_idempotency_key");
   const schema = writes[resource];
-  const fields = [...schema.required, ...schema.optional];
+  const fields = [
+    ...schema.required,
+    ...schema.optional,
+    ...(reuseMembership && resource === "site-managers"
+      ? ["replaceScreenInvite"]
+      : []),
+  ];
   let input;
   try {
     input = readJsonBody(event);
@@ -216,6 +192,7 @@ async function write(event, actor, resource, id) {
     JSON.stringify([key, resource, body]),
   );
   let row = await get(key);
+  if (row?.stage === "abandoned") return problem(409, "invitation_unavailable");
   if (row && row.fingerprint !== fingerprint)
     return problem(409, "idempotency_key_conflict");
 
@@ -224,7 +201,7 @@ async function write(event, actor, resource, id) {
     domainBody[schema.idField] =
       `integration-${digest(JSON.stringify([actor, resource, externalReference])).slice(0, 40)}`;
   }
-  const operation = { ...key, actor, fingerprint, resource };
+  const operation = { ...key, actor, fingerprint, resource, reuseMembership };
   if (!row) {
     const invitationBody =
       resource === "site-managers" || resource === "site-team-invitations"
@@ -241,6 +218,8 @@ async function write(event, actor, resource, id) {
       internalEvent(event, operation, invitationBody),
     );
     row = await get(key);
+    if (row?.stage === "abandoned")
+      return problem(409, "invitation_unavailable");
     if (row && row.fingerprint !== fingerprint)
       return problem(409, "idempotency_key_conflict");
     if (!row) {
@@ -258,6 +237,8 @@ async function write(event, actor, resource, id) {
       ),
     );
     row = (await get(key)) ?? row;
+    if (row.stage === "abandoned")
+      return problem(409, "invitation_unavailable");
     if (row.stage === "membership") {
       return jsonResponse(response.statusCode ?? 409, {
         ...operationBody(id, row),
@@ -488,158 +469,6 @@ function operationResult(id, row) {
           ? 200
           : 202;
   return jsonResponse(status, result);
-}
-
-/** @param {Event} event @param {keyof typeof reads} resource */
-async function list(event, resource) {
-  const spec = reads[resource];
-  const params = event.queryStringParameters ?? {};
-  const { cursor, limit = "25" } = params;
-  const count = Number(limit);
-  if (!Number.isInteger(count) || count < 1 || count > 50)
-    return problem(400, "invalid_limit");
-  const supported = ["cursor", "limit", ...spec.filters];
-  if ("scope" in spec) supported.push(spec.scope);
-  if (Object.keys(params).some((key) => !supported.includes(key)))
-    return problem(400, "invalid_filter");
-  const scope = "scope" in spec ? params[spec.scope] : undefined;
-  if ("scope" in spec && !idPattern.test(scope ?? ""))
-    return problem(400, "scope_required");
-  if (
-    [params.providerId, params.leadProgramId].some(
-      (value) => value !== undefined && !idPattern.test(value),
-    )
-  )
-    return problem(400, "invalid_resource_id");
-  const email =
-    params.email === undefined ? undefined : normalizeEmail(params.email);
-  if (email !== undefined && (email.length > 320 || !emailPattern.test(email)))
-    return problem(400, "invalid_email");
-  const pk = scope ? `${spec.pk}#${scope}` : spec.pk;
-  const prefix = "prefix" in spec ? spec.prefix : "";
-  if (scope && !(await get({ pk, sk: "#META" })))
-    return problem(404, "scope_not_found");
-  const signature = digest(
-    JSON.stringify([
-      resource,
-      pk,
-      params.providerId,
-      params.leadProgramId,
-      email,
-    ]),
-  );
-  let exclusiveStartKey;
-  if (cursor !== undefined) {
-    try {
-      if (cursor.length > 4096) throw new Error("Invalid cursor");
-      const [context, sk] = JSON.parse(
-        Buffer.from(cursor, "base64url").toString("utf8"),
-      );
-      if (
-        context !== signature ||
-        typeof sk !== "string" ||
-        !sk ||
-        Buffer.byteLength(sk) > 1024 ||
-        !sk.startsWith(prefix)
-      )
-        throw new Error("Invalid cursor");
-      exclusiveStartKey = { pk, sk };
-    } catch {
-      return problem(400, "invalid_cursor");
-    }
-  }
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: getDynamoTableName(),
-      KeyConditionExpression:
-        "pk = :pk" + (prefix ? " AND begins_with(sk, :prefix)" : ""),
-      ExpressionAttributeValues: {
-        ":pk": pk,
-        ...(prefix ? { ":prefix": prefix } : {}),
-      },
-      ExclusiveStartKey: exclusiveStartKey,
-      ConsistentRead: true,
-      Limit: count,
-    }),
-  );
-  let items = result.Items ?? [];
-  if (resource === "sites") {
-    items = (
-      await Promise.all(
-        items
-          .filter(
-            (row) => !params.providerId || row.providerId === params.providerId,
-          )
-          .map((row) => get({ pk: `SITE#${row.siteId}`, sk: "#META" })),
-      )
-    ).filter(
-      /** @returns {row is Row} */
-      (row) =>
-        row !== undefined &&
-        (!params.leadProgramId || row.leadProgramId === params.leadProgramId),
-    );
-  }
-  items = items.filter(
-    (row) =>
-      (!params.providerId ||
-        "scope" in spec ||
-        row.providerId === params.providerId) &&
-      (!email || normalizeEmail(String(row.email ?? "")) === email) &&
-      (scope || row.status !== "inactive"),
-  );
-  const nextCursor = result.LastEvaluatedKey
-    ? Buffer.from(
-        JSON.stringify([signature, result.LastEvaluatedKey.sk]),
-      ).toString("base64url")
-    : undefined;
-  return jsonResponse(200, {
-    items: items.map((row) => publicRecord(row, scope)),
-    nextCursor,
-  });
-}
-
-/** @param {Row} row @param {string} [scope] */
-function publicRecord(row, scope) {
-  if (scope) {
-    const {
-      membershipId,
-      name,
-      firstName,
-      lastName,
-      email,
-      status,
-      providerId,
-      siteId,
-    } = row;
-    return {
-      membershipId,
-      name,
-      firstName,
-      lastName,
-      email,
-      status,
-      providerId,
-      siteId,
-    };
-  }
-  const {
-    providerId,
-    programId,
-    siteId,
-    leadProgramId,
-    status = "active",
-  } = row;
-  return {
-    providerId,
-    programId,
-    siteId,
-    leadProgramId,
-    ...(siteId
-      ? { address: row.address, providerSiteId: row.providerSiteId }
-      : {}),
-    name: row.name ?? row.siteName,
-    status,
-  };
 }
 
 /** @param {{pk: string, sk: string}} Key */

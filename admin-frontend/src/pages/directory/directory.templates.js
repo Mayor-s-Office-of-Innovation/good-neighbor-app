@@ -292,8 +292,20 @@ function globalDirectorySearch(state, query) {
       ...(manager.assignedSites || []).map((site) => site.siteName),
     ),
   );
+  const providerManagers = (state.directoryProviderManagers ?? []).flatMap(
+    (manager) => {
+      const provider = state.providers.find(
+        (item) => item.providerId === manager.providerId,
+      );
+      const name =
+        `${manager.firstName || ""} ${manager.lastName || ""}`.trim();
+      return provider && includes(name, manager.email)
+        ? [{ ...manager, name, providerName: provider.name }]
+        : [];
+    },
+  );
   return `<section class="panel" aria-labelledby="directory-results-title"><h2 id="directory-results-title">${escapeHtml(t("admin.directory.results", { query }))}</h2>
-    <p role="status">${escapeHtml(t(state.managerSearchFailed ? "admin.directory.managerError" : !state.managerDirectoryLoaded ? "admin.directory.managerLoading" : "admin.directory.resultCount", { count: sites.length + programs.length + providers.length + managers.length }))}</p>
+    <p role="status">${escapeHtml(t(state.managerSearchFailed ? "admin.directory.managerError" : !state.managerDirectoryLoaded ? "admin.directory.managerLoading" : "admin.directory.resultCount", { count: sites.length + programs.length + providers.length + managers.length + providerManagers.length }))}</p>
     ${searchResultList(
       "Sites",
       sites,
@@ -314,6 +326,19 @@ function globalDirectorySearch(state, query) {
       providers,
       (provider) => `/providers/${encodeURIComponent(provider.providerId)}`,
       (provider) => provider.name,
+    )}
+    ${searchResultList(
+      t("admin.providerManagers.title"),
+      providerManagers,
+      (manager) => `/providers/${encodeURIComponent(manager.providerId)}`,
+      (manager) =>
+        `${manager.name} · ${
+          manager.status === "inactive"
+            ? t("admin.providerManagers.previousProvider", {
+                name: manager.providerName,
+              })
+            : manager.providerName
+        }`,
     )}
     ${searchResultList(
       t("admin.directory.managers"),

@@ -3,7 +3,7 @@ import { html } from "../lib/html.js";
 // One source for the category-to-icon mapping, read by the capture chip and
 // the card heading, so the two can never drift apart.
 // Catalog keys keep rubric names localized; aliases cover older analyzer results.
-export const categories = [
+const categories = [
   ["litter", "litter-b192", "waste & small debris"],
   ["bulky", "bulky-items-c8c9", "bulky items", "large waste"],
   ["feces", "feces-and-urine-1f09", "feces and urine", "feces or urine"],
@@ -44,61 +44,44 @@ export const categories = [
 
 /**
  * The category entry a single condition or task record maps to.
- * @param {Record<string, any> | null | undefined} record
+ * @param {{canonicalCategory?: string, category?: string, analyzerCategory?: string} | null | undefined} record
  * @returns {string[] | null} [icon, catalogKey, ...aliases]
  */
 export function matchCategory(record) {
-  const names = [
-    record && "canonicalCategory" in record ? record.canonicalCategory : "",
+  for (const value of [
+    record?.canonicalCategory,
     record?.category,
     record?.analyzerCategory,
-  ]
-    .filter(Boolean)
-    .map((name) => String(name).trim().toLowerCase());
-  if (!names.length) return null;
-  return (
-    categories.find(([icon, , ...aliases]) =>
-      names.some((name) => [icon, ...aliases].includes(name)),
-    ) || null
-  );
-}
-
-/**
- * The icon key for a card's subject: the record itself (a task or condition),
- * or an evidence item, whose analysis records are searched in turn.
- * @param {Record<string, any> | null | undefined} source
- * @returns {string}
- */
-export function resolveCategoryIcon(source) {
-  for (const record of [
-    source,
-    ...(source?.analysis?.conditions || []),
-    ...(source?.analysis?.tasks || []),
   ]) {
-    const match = matchCategory(record);
-    if (match) return match[0];
+    if (typeof value !== "string") continue;
+    const name = value.trim().toLowerCase();
+    const match = categories.find(
+      ([icon, key, ...aliases]) =>
+        name === icon || name === key || aliases.includes(name),
+    );
+    if (match) return match;
   }
-  return "";
+  return null;
 }
 
 /**
- * The heading icon, first child of the done card's <h3>. Decorative: the
- * title and guidance already carry the category in words.
- * @param {Record<string, any> | null | undefined} source
+ * Decorative category artwork used beside capture labels and card titles.
+ * @param {string | undefined} icon
+ * @param {"analysis-card__category" | "capture-category-icon"} className
  * @returns {string}
  */
-export function categoryIconMarkup(source) {
-  const icon = resolveCategoryIcon(source);
-  // `parking` has no artwork on the icon grid yet. Until it is drawn, the
-  // card shows no icon rather than a glyph from another family.
+export function categoryIconMarkup(icon, className) {
+  // Parking has no artwork in this set.
   if (!icon || icon === "parking") return "";
-  return html`<span class="analysis-card__category" aria-hidden="true"
+  // Keep the normalized crops distinct from the originals in browser and
+  // service worker caches. Bump the directory if the crops change again.
+  return html`<span class="${className}" aria-hidden="true"
     ><img
-      class="analysis-card__category--light"
-      src="/category-icons/${icon}-light.png"
+      class="${className}--light"
+      src="/category-icons/v2/${icon}-light.png"
       alt="" /><img
-      class="analysis-card__category--dark"
-      src="/category-icons/${icon}-dark.png"
+      class="${className}--dark"
+      src="/category-icons/v2/${icon}-dark.png"
       alt=""
   /></span>`;
 }
