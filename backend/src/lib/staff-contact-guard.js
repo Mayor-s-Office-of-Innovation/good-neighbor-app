@@ -26,8 +26,14 @@ export function contactRevisionChange(tableName, programId, program) {
 
 /** Read the revision before checking all canonical site contacts, including inactive sites.
  * @param {string} tableName @param {string} programId @param {Record<string,any>} user
+ * @param {boolean} [deletingManager]
  */
-export async function staffRemovalContactGuard(tableName, programId, user) {
+export async function staffRemovalContactGuard(
+  tableName,
+  programId,
+  user,
+  deletingManager = user.siteManager === true,
+) {
   const { Item: program } = await ddb.send(
     new GetCommand({
       TableName: tableName,
@@ -44,7 +50,6 @@ export async function staffRemovalContactGuard(tableName, programId, user) {
         String(user.email || "")
           .trim()
           .toLowerCase());
-  const deletingManager = user.siteManager === true;
   if (isProgramPrimary && !deletingManager)
     return { error: "program_primary_contact_in_use" };
   let cursor;

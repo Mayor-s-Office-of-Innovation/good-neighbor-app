@@ -677,3 +677,117 @@ it("assigns a person directly without a program affiliation", async () => {
     tx.input.TransactItems?.some((item) => item.Put?.Item?.sk === "PERSON#p"),
   ).toBe(true);
 });
+
+it("replays an atomic create and assignment when the committed response is lost", async () => {
+  /** @type {Map<string, Record<string, any>>} */
+  const rows = new Map([
+    ["SITE#site-1|#META", { siteId: "site-1", status: "active" }],
+  ]);
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand) {
+      const key = command.input.Key ?? {};
+      return { Item: rows.get(`${key.pk}|${key.sk}`) };
+    }
+    if (command instanceof QueryCommand) {
+      return { Items: [...rows.values()].filter((row) => row.pk === "PEOPLE") };
+    }
+    for (const { Put } of command.input.TransactItems) {
+      if (Put) rows.set(`${Put.Item.pk}|${Put.Item.sk}`, Put.Item);
+    }
+    throw new Error("Synthetic lost response");
+  });
+  const payload = {
+    requestId: "synthetic-retry-request",
+    newPerson: {
+      firstName: "Riley",
+      lastName: "Test",
+      email: "riley@example.test",
+    },
+  };
+  /** @param {Record<string, any>} body */
+  const save = (body) =>
+    call(createManagerMembership, event(body, { siteId: "site-1" }));
+  await expect(save(payload)).rejects.toThrow("Synthetic lost response");
+  const replay = await save(payload);
+  expect(replay.statusCode).toBe(200);
+  const { person, membership } = JSON.parse(String(replay.body));
+  expect(membership.personId).toBe(person.personId);
+  expect(person.sources).toEqual([{ pk: membership.pk, sk: membership.sk }]);
+  expect(
+    (
+      await save({
+        ...payload,
+        requestId: "another-synthetic-request",
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await save({
+        ...payload,
+        newPerson: { ...payload.newPerson, lastName: "Changed" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    send.mock.calls.filter(
+      ([command]) => command instanceof TransactWriteCommand,
+    ),
+  ).toHaveLength(1);
+});
+
+it("allows only one new profile when two Sites concurrently submit the same contact", async () => {
+  /** @type {Map<string, Record<string, any>>} */
+  const rows = new Map();
+  send.mockImplementation(async (command) => {
+    if (command instanceof GetCommand) {
+      const key = command.input.Key ?? {};
+      if (key.sk === "#META" && String(key.pk).startsWith("SITE#"))
+        return { Item: { status: "active" } };
+      return { Item: rows.get(`${key.pk}|${key.sk}`) };
+    }
+    if (command instanceof QueryCommand)
+      return { Items: [...rows.values()].filter((row) => row.pk === "PEOPLE") };
+    if (!(command instanceof TransactWriteCommand))
+      throw new Error("Unexpected command");
+    const puts = (command.input.TransactItems ?? []).flatMap(({ Put }) =>
+      Put ? [Put] : [],
+    );
+    const guard = puts.find(({ Item }) =>
+      Item?.pk.startsWith("PERSON_EMAIL_GUARD#"),
+    );
+    if (!guard?.Item) throw new Error("Missing email guard");
+    expect(guard.ConditionExpression).toBe("attribute_not_exists(pk)");
+    if (rows.has(`${guard.Item.pk}|${guard.Item.sk}`))
+      throw Object.assign(new Error("Synthetic conditional conflict"), {
+        name: "TransactionCanceledException",
+      });
+    for (const { Item } of puts)
+      if (Item) rows.set(`${Item.pk}|${Item.sk}`, Item);
+    return {};
+  });
+  const responses = await Promise.all(
+    ["site-one", "site-two"].map((siteId) =>
+      call(
+        createManagerMembership,
+        event(
+          {
+            requestId: `synthetic-request-${siteId}`,
+            newPerson: {
+              firstName: "Riley",
+              lastName: "Test",
+              email: "riley@example.test",
+            },
+          },
+          { siteId },
+        ),
+      ),
+    ),
+  );
+  expect(responses.map(({ statusCode }) => statusCode).sort()).toEqual([
+    201, 409,
+  ]);
+  expect([...rows.values()].filter((row) => row.pk === "PEOPLE")).toHaveLength(
+    1,
+  );
+});

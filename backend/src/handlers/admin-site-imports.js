@@ -1,5 +1,5 @@
 import { assignmentPointerPut } from "../lib/assignment-pointers.js";
-import { registerPeopleChanges } from "../lib/people.js";
+import { getPerson, personPut } from "../lib/people.js";
 import { sitePrimaryContactChange } from "../lib/site-primary-contact.js";
 import {
   BatchGetCommand,
@@ -371,12 +371,19 @@ export const getSiteImportConflicts = (event) =>
 async function applyOneRow(importId, row) {
   const plan = /** @type {Record<string, any>} */ (row.plan ?? {});
   const source = /** @type {Record<string, string>} */ (row.source ?? {});
+  if (!plan.contact?.personId || !plan.providerManager?.personId)
+    return recordOutcome(
+      importId,
+      row,
+      "skipped_conflict",
+      "changed_after_preview",
+    );
   const contactEmail =
     clean(plan.contact?.email) || normalized(source["Site manager email"]);
   const primaryContact = {
     firstName: source["Site manager first name"],
     lastName: source["Site manager last name"],
-    phone: source["Site manager phone"],
+    phone: plan.contact.phone,
     email: contactEmail,
   };
   const tableName = getDynamoTableName();
@@ -454,9 +461,13 @@ async function applyOneRow(importId, row) {
     items.push(
       activeMatch(
         { pk: `SITE#${plan.site.id}`, sk: `ASSIGNED_USER#${plan.contact.id}` },
-        "programId = :programId AND userId = :userId",
+        "programId = :programId AND userId = :userId AND (attribute_not_exists(personId) OR personId = :personId)",
         {},
-        { ":programId": plan.program.id, ":userId": plan.contact.id },
+        {
+          ":programId": plan.program.id,
+          ":userId": plan.contact.id,
+          ":personId": plan.contact.personId,
+        },
       ),
     );
   } else if (plan.site.action === "reuse") {
@@ -497,9 +508,9 @@ async function applyOneRow(importId, row) {
           pk: `PROGRAM#${plan.program.id}`,
           sk: `USER#${plan.contact.id}`,
         },
-        "email = :email",
+        "email = :email AND personId = :personId",
         {},
-        { ":email": contactEmail },
+        { ":email": contactEmail, ":personId": plan.contact.personId },
       ),
     );
   }
@@ -651,10 +662,11 @@ async function applyOneRow(importId, row) {
         entityType: "PROGRAM_USER",
         programId: plan.program.id,
         userId: plan.contact.id,
+        personId: plan.contact.personId,
         firstName: source["Site manager first name"],
         lastName: source["Site manager last name"],
-        phone: source["Site manager phone"],
-        phoneExtension: source["Site manager extension"],
+        phone: plan.contact.phone,
+        phoneExtension: plan.contact.phoneExtension,
         email: normalized(source["Site manager email"]),
         siteManager: true,
         status: "active",
@@ -674,7 +686,7 @@ async function applyOneRow(importId, row) {
         },
         UpdateExpression: `${addsAssignment ? "ADD siteAssignmentCount :one " : ""}SET siteManager = :true, updatedAt = :now`,
         ConditionExpression:
-          "attribute_exists(pk) AND #status = :active AND email = :email",
+          "attribute_exists(pk) AND #status = :active AND email = :email AND personId = :personId",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: {
           ...(addsAssignment ? { ":one": 1 } : {}),
@@ -682,6 +694,7 @@ async function applyOneRow(importId, row) {
           ":now": now,
           ":active": "active",
           ":email": contactEmail,
+          ":personId": plan.contact.personId,
         },
       },
     });
@@ -695,6 +708,7 @@ async function applyOneRow(importId, row) {
         siteId: plan.site.id,
         programId: plan.program.id,
         userId: plan.contact.id,
+        personId: plan.contact.personId,
         status: "active",
         createdAt: now,
         updatedAt: now,
@@ -718,12 +732,13 @@ async function applyOneRow(importId, row) {
           pk: `SITE#${plan.site.id}`,
           sk: `MANAGER_MEMBERSHIP#${managerPlan.id}`,
         },
-        "programId = :programId AND userId = :userId AND email = :email",
+        "(attribute_not_exists(userId) OR (programId = :programId AND userId = :userId)) AND email = :email AND personId = :personId",
         {},
         {
           ":programId": plan.program.id,
           ":userId": plan.contact.id,
           ":email": contactEmail,
+          ":personId": plan.contact.personId,
         },
       ),
     );
@@ -738,7 +753,12 @@ async function applyOneRow(importId, row) {
       siteId: plan.site.id,
       programId: plan.program.id,
       userId: plan.contact.id,
+      personId: plan.contact.personId,
       name: `${source["Site manager first name"]} ${source["Site manager last name"]}`.trim(),
+      firstName: source["Site manager first name"],
+      lastName: source["Site manager last name"],
+      phone: plan.contact.phone,
+      phoneExtension: plan.contact.phoneExtension,
       email: contactEmail,
       emailHash: verifier,
       role: "manager",
@@ -751,6 +771,12 @@ async function applyOneRow(importId, row) {
     };
     items.push(
       conditionalPut(membership),
+      conditionalPut({
+        pk: membership.pk,
+        sk: `MANAGER_PERSON#${membership.personId}`,
+        membershipId: membership.membershipId,
+        personId: membership.personId,
+      }),
       conditionalPut({
         pk: `SITE#${plan.site.id}`,
         sk: `MANAGER_EMAIL#${verifier}`,
@@ -860,9 +886,12 @@ async function applyOneRow(importId, row) {
           pk: `PROVIDER#${plan.provider.id}`,
           sk: `PROVIDER_MANAGER#${providerManager.id}`,
         },
-        "email = :email",
+        "email = :email AND personId = :personId",
         {},
-        { ":email": providerManager.email },
+        {
+          ":email": providerManager.email,
+          ":personId": providerManager.personId,
+        },
       ),
     );
   } else {
@@ -877,13 +906,14 @@ async function applyOneRow(importId, row) {
         entityType: "PROVIDER_MANAGER_MEMBERSHIP",
         membershipId,
         managerId: providerManager.id,
+        personId: providerManager.personId,
         providerId: plan.provider.id,
         firstName: source["Provider manager first name"],
         lastName: source["Provider manager last name"],
         name: `${source["Provider manager first name"]} ${source["Provider manager last name"]}`.trim(),
         email: providerManager.email,
-        phone: source["Provider manager phone"],
-        phoneExtension: source["Provider manager extension"],
+        phone: providerManager.phone,
+        phoneExtension: providerManager.phoneExtension,
         status: "active",
         generation: 1,
         createdAt: now,
@@ -944,7 +974,76 @@ async function applyOneRow(importId, row) {
       }
     }
     if (items.length) {
-      items.push(...(await registerPeopleChanges(items)));
+      const people = await Promise.all(
+        [...new Set([plan.contact.personId, providerManager.personId])].map(
+          getPerson,
+        ),
+      );
+      const sitePerson = people.find(
+        (person) => person?.personId === plan.contact.personId,
+      );
+      const providerPerson = people.find(
+        (person) => person?.personId === providerManager.personId,
+      );
+      if (
+        !sitePerson ||
+        !providerPerson ||
+        (sitePerson.phone || "") !== plan.contact.phone ||
+        (sitePerson.phoneExtension || "") !== plan.contact.phoneExtension ||
+        (providerPerson.phone || "") !== providerManager.phone ||
+        (providerPerson.phoneExtension || "") !==
+          providerManager.phoneExtension ||
+        people.some((person) => !person || person.status !== "active") ||
+        !sameContact(sitePerson, source) ||
+        !sameImportedPerson(providerPerson, source, "Provider manager")
+      )
+        return recordOutcome(
+          importId,
+          row,
+          "skipped_conflict",
+          "changed_after_preview",
+        );
+      for (const person of people) {
+        if (!person) continue;
+        const sources = items.flatMap(({ Put }) =>
+          Put?.Item && Put.Item.personId === person.personId
+            ? [{ pk: Put.Item.pk, sk: Put.Item.sk }]
+            : [],
+        );
+        if (sources.length) {
+          items.push(
+            personPut(
+              {
+                ...person,
+                sources: [
+                  ...person.sources,
+                  ...sources.filter(
+                    ({ pk, sk }) =>
+                      !person.sources.some(
+                        (/** @type {{pk: string, sk: string}} */ ref) =>
+                          ref.pk === pk && ref.sk === sk,
+                      ),
+                  ),
+                ],
+                siteManager:
+                  person.siteManager ||
+                  person.personId === plan.contact.personId,
+                revision: randomUUID(),
+              },
+              person.revision,
+            ),
+          );
+        } else {
+          items.push(
+            activeMatch(
+              { pk: person.pk, sk: person.sk },
+              "revision = :revision",
+              {},
+              { ":revision": person.revision },
+            ),
+          );
+        }
+      }
       if (items.length > 100)
         throw new Error("import_transaction_limit_exceeded");
       await ddb.send(new TransactWriteCommand({ TransactItems: items }));
@@ -1057,32 +1156,44 @@ function applyCancellationReasonCodes(error) {
 /** @returns {Promise<Record<string, any>>} */
 async function loadCatalog() {
   const tableName = getDynamoTableName();
-  const [providers, programs, sites, complianceManagers, oversightOptions] =
-    await Promise.all([
-      ...[
-        "PROVIDER_SEARCH#ACTIVE",
-        "PROGRAM_SEARCH#ACTIVE",
-        "SITE_SEARCH#ACTIVE",
-      ].map((pk) =>
-        queryAll({
-          TableName: tableName,
-          KeyConditionExpression: "pk = :pk",
-          ExpressionAttributeValues: { ":pk": pk },
-        }),
-      ),
+  const [
+    providers,
+    programs,
+    sites,
+    complianceManagers,
+    oversightOptions,
+    people,
+  ] = await Promise.all([
+    ...[
+      "PROVIDER_SEARCH#ACTIVE",
+      "PROGRAM_SEARCH#ACTIVE",
+      "SITE_SEARCH#ACTIVE",
+    ].map((pk) =>
       queryAll({
         TableName: tableName,
         KeyConditionExpression: "pk = :pk",
-        ExpressionAttributeValues: {
-          ":pk": "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
-        },
+        ExpressionAttributeValues: { ":pk": pk },
       }),
-      queryAll({
-        TableName: tableName,
-        KeyConditionExpression: "pk = :pk",
-        ExpressionAttributeValues: { ":pk": "ADMIN_DIRECTORY#OVERSIGHT" },
-      }),
-    ]);
+    ),
+    queryAll({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk",
+      ExpressionAttributeValues: {
+        ":pk": "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
+      },
+    }),
+    queryAll({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk",
+      ExpressionAttributeValues: { ":pk": "ADMIN_DIRECTORY#OVERSIGHT" },
+    }),
+    queryAll({
+      TableName: tableName,
+      KeyConditionExpression: "pk = :pk",
+      ExpressionAttributeValues: { ":pk": "PEOPLE" },
+      ConsistentRead: true,
+    }),
+  ]);
   const siteIds = (sites.Items ?? []).map((item) => String(item.siteId));
   /** @type {any} */
   const siteItems = await batchGetSites(tableName, siteIds);
@@ -1121,6 +1232,7 @@ async function loadCatalog() {
     (result) => result.Items ?? [],
   );
   return {
+    people: people.Items ?? [],
     providers: providers.Items ?? [],
     programs: programItems,
     sites: siteItems,
@@ -1146,6 +1258,12 @@ async function loadCatalog() {
 
 /** @param {Record<string, string>[]} rows @param {Record<string, any>} catalog */
 function planRows(rows, catalog) {
+  const peopleByEmail = indexUnique(
+    catalog.people.filter(
+      (/** @type {Record<string, any>} */ person) => person.status === "active",
+    ),
+    (person) => normalized(person.email),
+  );
   let providers = indexUnique(catalog.providers, (item) =>
     normalized(item.name),
   );
@@ -1155,7 +1273,9 @@ function planRows(rows, catalog) {
   );
   let sites = indexUnique(catalog.sites, (item) => siteIdentity(item));
   let users = indexUnique(
-    catalog.users,
+    catalog.users.filter(
+      (/** @type {Record<string, any>} */ item) => item.status !== "inactive",
+    ),
     (item) => `${item.programId}|${normalized(item.email)}`,
   );
   let assignments = indexUnique(
@@ -1171,7 +1291,7 @@ function planRows(rows, catalog) {
   );
   let managersByEmail = indexUnique(
     activeManagerMemberships,
-    (item) => `${item.siteId}|${item.programId}|${normalized(item.email)}`,
+    (item) => `${item.siteId}|${normalized(item.email)}`,
   );
   let complianceManagers = indexUnique(catalog.complianceManagers, (item) =>
     normalized(item.email),
@@ -1188,10 +1308,13 @@ function planRows(rows, catalog) {
     ids.add(String(assignment.managerId || ""));
     complianceManagerCounts.set(siteId, ids);
   }
-  let providerManagers = indexUnique(
-    catalog.providerManagers,
-    (item) => `${item.providerId}|${normalized(item.email)}`,
-  );
+  /** @type {Map<string, Record<string, any>[]>} */
+  let providerManagers = new Map();
+  for (const membership of catalog.providerManagers) {
+    const memberships = providerManagers.get(membership.providerId) || [];
+    memberships.push(membership);
+    providerManagers.set(membership.providerId, memberships);
+  }
   const departments = departmentAliases(catalog.departments);
   let plannedDepartmentCreates = new Set();
   /** @type {Map<string, number>} */
@@ -1380,11 +1503,29 @@ function planRows(rows, catalog) {
           },
         });
       const contactKey = `${programId}|${normalized(source["Site manager email"])}`;
+      const sitePerson = peopleByEmail.get(
+        normalized(source["Site manager email"]),
+      );
+      if (!sitePerson || Array.isArray(sitePerson))
+        return conflictRow(
+          rowNumber,
+          source,
+          sitePerson
+            ? "ambiguous_site_manager_person"
+            : "missing_site_manager_person",
+        );
+      if (!sameContact(sitePerson, source))
+        return conflictRow(rowNumber, source, "contact_exact_match_conflict");
       const contactExisting = users.get(contactKey);
       if (Array.isArray(contactExisting)) {
         return conflictRow(rowNumber, source, "duplicate_existing_contact");
       }
-      if (contactExisting && !sameContact(contactExisting, source)) {
+      if (
+        contactExisting &&
+        (contactExisting.status === "inactive" ||
+          contactExisting.personId !== sitePerson.personId ||
+          !sameContact(contactExisting, source))
+      ) {
         return conflictRow(
           rowNumber,
           source,
@@ -1392,9 +1533,14 @@ function planRows(rows, catalog) {
           String(contactExisting.email),
         );
       }
-      const contactId = contactExisting?.userId || stableId(contactKey);
+      const contactId =
+        contactExisting?.userId ||
+        stableId(`${programId}|${sitePerson.personId}|site-manager`);
       const contact = {
         id: contactId,
+        personId: sitePerson.personId,
+        phone: sitePerson.phone || "",
+        phoneExtension: sitePerson.phoneExtension || "",
         action: contactExisting ? "reuse" : "create",
         email: normalized(
           contactExisting?.email || source["Site manager email"],
@@ -1406,11 +1552,12 @@ function planRows(rows, catalog) {
       if (!contactExisting)
         users.set(contactKey, {
           userId: contactId,
+          personId: sitePerson.personId,
           programId,
           firstName: source["Site manager first name"],
           lastName: source["Site manager last name"],
-          phone: source["Site manager phone"],
-          phoneExtension: source["Site manager extension"],
+          phone: contact.phone,
+          phoneExtension: contact.phoneExtension,
           email: source["Site manager email"],
           siteManager: true,
         });
@@ -1426,12 +1573,18 @@ function planRows(rows, catalog) {
         assignments.set(assignmentKey, { siteId, userId: contactId });
       }
       const managerKey = `${siteId}|${contactId}`;
-      const managerEmailKey = `${siteId}|${programId}|${contact.email}`;
+      const managerEmailKey = `${siteId}|${contact.email}`;
       const managerExisting =
         managersByUser.get(managerKey) || managersByEmail.get(managerEmailKey);
       if (Array.isArray(managerExisting)) {
         return conflictRow(rowNumber, source, "duplicate_existing_manager");
       }
+      if (
+        managerExisting &&
+        (managerExisting.personId !== sitePerson.personId ||
+          (managerExisting.userId && managerExisting.userId !== contactId))
+      )
+        return conflictRow(rowNumber, source, "contact_exact_match_conflict");
       const manager = {
         id: managerExisting?.membershipId || randomUUID(),
         action: managerExisting ? "reuse" : "create",
@@ -1439,6 +1592,7 @@ function planRows(rows, catalog) {
       if (!managerExisting) {
         const plannedManager = {
           membershipId: manager.id,
+          personId: sitePerson.personId,
           siteId,
           programId,
           userId: contactId,
@@ -1539,9 +1693,35 @@ function planRows(rows, catalog) {
         complianceManagerCounts.set(siteId, assignedIds);
       }
       const providerManagerEmail = normalized(source["Provider manager email"]);
-      const providerManagerKey = `${providerId}|${providerManagerEmail}`;
-      const providerManagerExisting = providerManagers.get(providerManagerKey);
-      if (Array.isArray(providerManagerExisting)) {
+      const providerPerson = peopleByEmail.get(providerManagerEmail);
+      if (!providerPerson || Array.isArray(providerPerson))
+        return conflictRow(
+          rowNumber,
+          source,
+          providerPerson
+            ? "ambiguous_provider_manager_person"
+            : "missing_provider_manager_person",
+        );
+      if (!sameImportedPerson(providerPerson, source, "Provider manager"))
+        return conflictRow(
+          rowNumber,
+          source,
+          "provider_manager_exact_match_conflict",
+        );
+      const providerMemberships = providerManagers.get(providerId) || [];
+      const matches = providerMemberships.filter(
+        (membership) =>
+          membership.personId === providerPerson.personId ||
+          (normalized(membership.email) === providerManagerEmail &&
+            (membership.status !== "inactive" || !membership.personId)),
+      );
+      const activeMatches = matches.filter(
+        (item) => item.status !== "inactive",
+      );
+      const [providerManagerExisting, ...otherMatches] = activeMatches.length
+        ? activeMatches
+        : matches;
+      if (otherMatches.length) {
         return conflictRow(
           rowNumber,
           source,
@@ -1550,7 +1730,12 @@ function planRows(rows, catalog) {
       }
       if (
         providerManagerExisting &&
-        !sameImportedPerson(providerManagerExisting, source, "Provider manager")
+        (providerManagerExisting.personId !== providerPerson.personId ||
+          !sameImportedPerson(
+            providerManagerExisting,
+            source,
+            "Provider manager",
+          ))
       ) {
         return conflictRow(
           rowNumber,
@@ -1571,20 +1756,27 @@ function planRows(rows, catalog) {
         id:
           providerManagerExisting?.managerId ||
           providerManagerExisting?.membershipId ||
-          stableId(`${providerId}|${providerManagerEmail}|provider-manager`),
+          stableId(`${providerId}|${providerPerson.personId}|provider-manager`),
         action: providerManagerExisting ? "reuse" : "create",
+        personId: providerPerson.personId,
+        phone: providerPerson.phone || "",
+        phoneExtension: providerPerson.phoneExtension || "",
         email: providerManagerEmail,
       };
       if (!providerManagerExisting) {
-        providerManagers.set(providerManagerKey, {
-          providerId,
-          managerId: providerManager.id,
-          email: providerManagerEmail,
-          firstName: source["Provider manager first name"],
-          lastName: source["Provider manager last name"],
-          phone: source["Provider manager phone"],
-          phoneExtension: source["Provider manager extension"],
-        });
+        providerManagers.set(providerId, [
+          ...providerMemberships,
+          {
+            providerId,
+            managerId: providerManager.id,
+            personId: providerPerson.personId,
+            email: providerManagerEmail,
+            firstName: source["Provider manager first name"],
+            lastName: source["Provider manager last name"],
+            phone: providerManager.phone,
+            phoneExtension: providerManager.phoneExtension,
+          },
+        ]);
       }
       if (department.action === "create") {
         plannedDepartmentCreates.add(department.id);
@@ -1876,7 +2068,7 @@ function activeMatch(Key, expression, names, values) {
 }
 
 /** @param {string} csv */
-function parseCsv(csv) {
+export function parseCsv(csv) {
   /** @type {string[][]} */
   const records = [];
   let record = [];
@@ -2140,6 +2332,19 @@ function csvCell(value) {
 }
 /** @param {string} reason */
 function guidance(reason) {
+  if (
+    ["missing_site_manager_person", "missing_provider_manager_person"].includes(
+      reason,
+    )
+  )
+    return "Create the person profile before previewing the assignment again.";
+  if (
+    [
+      "ambiguous_site_manager_person",
+      "ambiguous_provider_manager_person",
+    ].includes(reason)
+  )
+    return "Resolve the active profiles sharing this email, then preview again.";
   return reason === "missing_required_value"
     ? "Complete every required column and upload again."
     : reason === "changed_after_preview" ||

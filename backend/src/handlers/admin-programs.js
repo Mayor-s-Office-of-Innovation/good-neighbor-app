@@ -9,6 +9,7 @@ import {
   updatePersonRecord,
   personRecord,
   personPut,
+  personEmailChange,
   registerPeopleChanges,
 } from "../lib/people.js";
 import { managerSiteScope } from "../lib/manager-site-scope.js";
@@ -59,7 +60,9 @@ export const createProgram = (event) =>
     if (!name) return jsonResponse(400, { error: "name_required" });
     if (!providerId) return jsonResponse(400, { error: "provider_required" });
     let firstStaff =
-      body.firstStaff === undefined ? null : normalizeContact(body.firstStaff);
+      body.firstStaff === undefined
+        ? null
+        : normalizeContact(body.firstStaff, { preserveEmail: true });
     if (firstStaff) {
       if (!firstStaff.firstName || !firstStaff.lastName)
         return jsonResponse(400, { error: "name_required" });
@@ -148,7 +151,7 @@ export const createProgram = (event) =>
       );
       if (source.Item?.status !== "active")
         return jsonResponse(400, { error: "invalid_staff_source" });
-      firstStaff = normalizeContact(source.Item);
+      firstStaff = normalizeContact(source.Item, { preserveEmail: true });
       if (
         !firstStaff.firstName ||
         !firstStaff.lastName ||
@@ -189,13 +192,17 @@ export const createProgram = (event) =>
       name,
       providerId,
       providerName: provider.Item.name,
-      contact: normalizeContact(body.contact ?? firstStaff),
+      contact:
+        body.contact == null && firstStaff
+          ? firstStaff
+          : normalizeContact(body.contact),
       status: "active",
       migrationPlaceholder: body.migrationPlaceholder === true,
       needsReview: body.needsReview === true,
       createdAt: now,
       updatedAt: now,
     };
+    /** @type {Record<string, any> | null} */
     const user = firstStaff
       ? {
           pk: `PROGRAM#${programId}`,
@@ -214,6 +221,12 @@ export const createProgram = (event) =>
         }
       : null;
     const personChanges = user ? await registerPeopleChanges([put(user)]) : [];
+    const emailChange =
+      user && user.personId === user.userId
+        ? await personEmailChange(user.email)
+        : null;
+    if (emailChange?.matches.length)
+      return jsonResponse(409, { error: "person_email_in_use" });
     try {
       await ddb.send(
         new TransactWriteCommand({
@@ -227,6 +240,7 @@ export const createProgram = (event) =>
             }),
             ...(user ? [put(user)] : []),
             ...personChanges,
+            ...(emailChange ? [emailChange.write] : []),
             put({
               pk: `PROVIDER#${providerId}`,
               sk: `PROGRAM#${programId}`,
@@ -277,6 +291,13 @@ export const createProgram = (event) =>
       ) {
         return jsonResponse(409, { error: "program_already_exists" });
       }
+      if (
+        emailChange &&
+        user &&
+        cancellation.name === "TransactionCanceledException" &&
+        (await personEmailChange(user.email)).matches.length
+      )
+        return jsonResponse(409, { error: "person_email_in_use" });
       throw error;
     }
     return jsonResponse(201, { program, ...(user ? { user } : {}) });
@@ -417,7 +438,10 @@ export const assignProgramToProvider = (event) =>
 export const createProgramUser = (event) =>
   adminOnly(event, async (body) => {
     const programId = event.pathParameters?.programId ?? "";
-    if (adminPrincipal(event).role !== ADMIN_GROUPS.supervisor) {
+    const supervisor = adminPrincipal(event).role === ADMIN_GROUPS.supervisor;
+    if (!supervisor) {
+      if (body.personId)
+        return jsonResponse(403, { error: "supervisor_required" });
       const siteId = String(body.siteId || "");
       const denied = await authorizeSiteChanges(event, [siteId]);
       if (denied) return denied;
@@ -437,14 +461,19 @@ export const createProgramUser = (event) =>
       )
         return jsonResponse(403, { error: "site_assignment_required" });
     }
-    const contact = normalizeContact(body);
+    const selected = body.personId
+      ? await getPerson(String(body.personId))
+      : null;
+    if (body.personId && selected?.status !== "active")
+      return jsonResponse(404, { error: "person_not_found" });
+    const contact = normalizeContact(selected || body, { preserveEmail: true });
     if (!contact.firstName || !contact.lastName) {
       return jsonResponse(400, { error: "name_required" });
     }
     if (!isEmail(contact.email)) {
       return jsonResponse(400, { error: "valid_email_required" });
     }
-    if (!contact.phone) {
+    if (!contact.phone && !selected) {
       return jsonResponse(400, { error: "phone_required" });
     }
     const program = await ddb.send(
@@ -456,6 +485,27 @@ export const createProgramUser = (event) =>
     if (!program.Item || program.Item.status === "inactive") {
       return jsonResponse(404, { error: "program_not_found" });
     }
+    for (const source of selected?.sources ?? []) {
+      if (
+        source.pk !== `PROGRAM#${programId}` ||
+        !source.sk.startsWith("USER#")
+      )
+        continue;
+      const { Item: user } = await ddb.send(
+        new GetCommand({
+          TableName: getDynamoTableName(),
+          Key: source,
+          ConsistentRead: true,
+        }),
+      );
+      if (user?.status === "active" && user.personId === selected?.personId)
+        return jsonResponse(200, { user });
+    }
+    const emailChange = selected
+      ? null
+      : await personEmailChange(contact.email);
+    if (emailChange?.matches.length)
+      return jsonResponse(409, { error: "person_email_in_use" });
     const userId = randomUUID();
     const now = new Date().toISOString();
     const user = {
@@ -472,21 +522,41 @@ export const createProgramUser = (event) =>
       createdAt: now,
       updatedAt: now,
     };
-    const person = personRecord(
-      {
-        ...user,
-        primaryProgramId: programId,
-        primaryProviderId: program.Item.providerId,
-      },
-      userId,
-      [{ pk: user.pk, sk: user.sk }],
-    );
+    const person = selected
+      ? {
+          ...selected,
+          siteManager: selected.siteManager || user.siteManager,
+          sources: [...selected.sources, { pk: user.pk, sk: user.sk }],
+          revision: randomUUID(),
+        }
+      : personRecord(
+          {
+            ...user,
+            primaryProgramId: programId,
+            primaryProviderId: program.Item.providerId,
+          },
+          userId,
+          [{ pk: user.pk, sk: user.sk }],
+        );
     Object.assign(user, { personId: person.personId });
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [put(user), personPut(person)],
-      }),
-    );
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            put(user),
+            personPut(person, selected?.revision),
+            ...(emailChange ? [emailChange.write] : []),
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.name === "TransactionCanceledException"
+      )
+        return jsonResponse(409, { error: "program_staff_conflict" });
+      throw error;
+    }
     return jsonResponse(201, { user });
   });
 
@@ -495,7 +565,7 @@ export const updateProgramUser = (event) =>
   adminOnly(event, async (body) => {
     const programId = event.pathParameters?.programId ?? "";
     const userId = event.pathParameters?.userId ?? "";
-    const contact = normalizeContact(body);
+    const contact = normalizeContact(body, { preserveEmail: true });
     if (!contact.firstName || !contact.lastName) {
       return jsonResponse(400, { error: "name_required" });
     }
@@ -536,7 +606,8 @@ export const updateProgramUser = (event) =>
     }
     if (current.Item.personId) {
       const person = await getPerson(current.Item.personId);
-      if (!person) return jsonResponse(409, { error: "person_not_found" });
+      if (!person || person.status === "inactive")
+        return jsonResponse(409, { error: "person_not_found" });
       if (
         principal.role !== ADMIN_GROUPS.supervisor &&
         person.sources.some((/** @type {{pk:string,sk:string}} */ source) =>
@@ -558,7 +629,18 @@ export const updateProgramUser = (event) =>
         const denied = await authorizeSiteChanges(event, sites);
         if (denied) return denied;
       }
-      await updatePersonRecord(person, contact, principal.subject);
+      try {
+        await updatePersonRecord(person, contact, principal.subject);
+      } catch (error) {
+        if (error instanceof Error && error.message === "person_email_in_use")
+          return jsonResponse(409, { error: "person_email_in_use" });
+        if (
+          error instanceof Error &&
+          error.name === "TransactionCanceledException"
+        )
+          return jsonResponse(409, { error: "person_update_conflict" });
+        throw error;
+      }
       if (body.isPrimaryContact === undefined)
         return jsonResponse(200, { user: { ...current.Item, ...contact } });
     }
@@ -1139,8 +1221,8 @@ function clean(value) {
     .slice(0, 200);
 }
 
-/** @param {unknown} value */
-function normalizeContact(value) {
+/** @param {unknown} value @param {{preserveEmail?: boolean}} [options] */
+function normalizeContact(value, { preserveEmail = false } = {}) {
   const contact = /** @type {Record<string, unknown>} */ (
     value && typeof value === "object" ? value : {}
   );
@@ -1149,13 +1231,15 @@ function normalizeContact(value) {
     lastName: clean(contact.lastName),
     phone: clean(contact.phone),
     phoneExtension: clean(contact.phoneExtension),
-    email: clean(contact.email).toLocaleLowerCase("en-US"),
+    email: preserveEmail
+      ? normalizeEmail(String(contact.email ?? ""))
+      : clean(contact.email).toLocaleLowerCase("en-US"),
   };
 }
 
 /** @param {string} value @returns {boolean} */
 function isEmail(value) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  return value.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 /** @param {unknown} provided @param {string} fallback */

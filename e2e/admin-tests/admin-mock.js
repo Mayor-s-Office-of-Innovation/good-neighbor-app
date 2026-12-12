@@ -963,6 +963,22 @@ function writeReply(data, request, exec) {
     const text = (/** @type {unknown} */ value) => String(value ?? "").trim();
     const programId = text(body.programId);
     const userId = text(body.userId);
+    const input = body.newPerson;
+    const requestId = input ? text(body.requestId) : "";
+    const existing =
+      requestId &&
+      (data.siteItems[siteId] || []).find(
+        (item) => item.personCreateRequestId === requestId,
+      );
+    if (existing)
+      return {
+        json: {
+          membership: existing,
+          person: data.people.find(
+            (item) => item.personId === existing.personId,
+          ),
+        },
+      };
     let personId = text(body.personId);
     if (personId && (body.userId || body.programId))
       return badRequest("invalid_program_staff");
@@ -972,6 +988,27 @@ function writeReply(data, request, exec) {
         (item) => item.personId === id,
       );
     let person = personId ? findPerson(personId) : undefined;
+    if (input) {
+      if (
+        !input.allowSharedEmail &&
+        data.people.some(
+          (item) =>
+            item.status === "active" &&
+            text(item.email).toLowerCase() === text(input.email).toLowerCase(),
+        )
+      )
+        return { status: 409, json: { error: "person_email_in_use" } };
+      personId = `person-${data.people.length + 1}`;
+      person = {
+        ...input,
+        personId,
+        email: text(input.email).toLowerCase(),
+        siteManager: true,
+        status: "active",
+        createdAt: now,
+        sources: [],
+      };
+    }
     if (personId && person?.status !== "active")
       return { status: 404, json: { error: "person_not_found" } };
     /** @param {Record<string, any>} record */
@@ -1053,6 +1090,7 @@ function writeReply(data, request, exec) {
       type: "managerMembership",
       membershipId,
       siteId,
+      ...(input ? { personCreateRequestId: requestId } : {}),
       ...(programId ? { programId } : {}),
       ...(userId ? { userId } : {}),
       ...(person
@@ -1071,8 +1109,19 @@ function writeReply(data, request, exec) {
       createdAt: now,
       updatedAt: now,
     };
+    if (input && person) {
+      person.sources = [{ pk: `SITE#${siteId}`, sk: membership.sk }];
+      data.people.push({
+        ...person,
+        personId,
+        firstName: text(person.firstName),
+        lastName: text(person.lastName),
+        email,
+        status: "active",
+      });
+    }
     items.push(membership);
-    return { status: 201, json: { membership } };
+    return { status: 201, json: { membership, ...(input ? { person } : {}) } };
   }
   // admin-manager-memberships.js deactivateManagerMembership.
   if (

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   BatchGetCommand,
   GetCommand,
@@ -7,17 +8,22 @@ import {
   adminOnly,
   adminPrincipal,
   authorizeSiteChanges,
+  supervisorOnly,
 } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import {
   getPerson,
+  personCreateRequest,
+  personEmailChange,
   personPut,
   personRecord,
   updatePersonRecord,
+  validPersonContact,
 } from "../lib/people.js";
 import { getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
 import { assignedSiteIds } from "../lib/assignment-pointers.js";
+import { staffRemovalContactGuard } from "../lib/staff-contact-guard.js";
 import { jsonResponse } from "../http.js";
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -107,7 +113,9 @@ async function providerManagerAssignments(people) {
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const createPerson = (event) =>
   adminOnly(event, async (body) => {
-    if (adminPrincipal(event).role !== "compliance-supervisor") {
+    const principal = adminPrincipal(event);
+    const supervisor = principal.role === "compliance-supervisor";
+    if (!supervisor) {
       const denied = await authorizeSiteChanges(event, [
         String(body.siteId || ""),
       ]);
@@ -116,17 +124,43 @@ export const createPerson = (event) =>
         return jsonResponse(403, { error: "supervisor_required" });
     }
     const person = personRecord({ ...body, siteManager: true });
-    if (
-      !person.firstName ||
-      !person.lastName ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(person.email) ||
-      person.firstName.length > 100 ||
-      person.lastName.length > 100 ||
-      person.email.length > 320 ||
-      person.phone.length > 40 ||
-      person.phoneExtension.length > 20
-    )
+    if (!validPersonContact(person))
       return jsonResponse(400, { error: "invalid_person_contact" });
+    const requestId = String(body.requestId ?? "");
+    if (
+      body.requestId !== undefined &&
+      !/^[a-zA-Z0-9_-]{16,128}$/.test(requestId)
+    )
+      return jsonResponse(400, { error: "invalid_request_id" });
+    const request = requestId
+      ? await personCreateRequest(
+          principal.subject,
+          `people:${body.siteId ?? ""}`,
+          requestId,
+          person,
+          supervisor && body.allowSharedEmail === true,
+        )
+      : null;
+    const replay = async () => {
+      const prior = await request?.read();
+      if (!prior) return null;
+      if (prior.fingerprint !== request?.fingerprint)
+        return jsonResponse(409, { error: "idempotency_key_conflict" });
+      const existing = await getPerson(prior.personId);
+      return existing?.status === "active"
+        ? jsonResponse(200, { person: existing })
+        : jsonResponse(409, { error: "person_update_conflict" });
+    };
+    const prior = request ? await replay() : null;
+    if (prior) return prior;
+    const emailChange = await personEmailChange(person.email);
+    if (
+      emailChange.matches.length &&
+      !(supervisor && body.allowSharedEmail === true)
+    )
+      return (
+        (await replay()) || jsonResponse(409, { error: "person_email_in_use" })
+      );
     const affiliationChecks = [];
     for (const [id, prefix] of [
       [person.primaryProviderId, "PROVIDER"],
@@ -154,11 +188,28 @@ export const createPerson = (event) =>
       });
     }
     // Creation has no assignments and grants no app access.
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [personPut(person), ...affiliationChecks],
-      }),
-    );
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            personPut(person),
+            emailChange.write,
+            ...affiliationChecks,
+            ...(request ? [request.write(person.personId)] : []),
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.name !== "TransactionCanceledException"
+      )
+        throw error;
+      return (
+        (await replay()) ||
+        jsonResponse(409, { error: "person_create_conflict" })
+      );
+    }
     return jsonResponse(201, { person });
   });
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -186,6 +237,7 @@ export const updatePerson = (event) =>
       if (
         [
           "invalid_person_contact",
+          "person_email_in_use",
           "affiliation_not_found",
           "person_source_conflict",
           "person_update_limit_exceeded",
@@ -286,3 +338,143 @@ export async function authorizePersonUpdate(event, person, body) {
   }
   return null;
 }
+
+/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+export const archivePerson = (event) =>
+  supervisorOnly(event, async (body) => {
+    const person = await getPerson(event.pathParameters?.personId);
+    if (!person) return jsonResponse(404, { error: "person_not_found" });
+    if (person.status === "inactive")
+      return jsonResponse(200, { archived: true });
+    if (body.expectedRevision !== person.revision || !person.revision)
+      return jsonResponse(409, { error: "person_update_conflict" });
+
+    const table = getDynamoTableName();
+    const now = new Date().toISOString();
+    const actor = adminPrincipal(event).subject;
+    const sources = /** @type {{pk: string, sk: string}[]} */ (
+      person.sources ?? []
+    );
+    if (sources.length > 98)
+      return jsonResponse(409, { error: "person_archive_source_limit" });
+
+    const programChanges = new Map();
+    const guards = await Promise.all(
+      sources.map(async (Key) => {
+        const { Item } = await ddb.send(
+          new GetCommand({
+            TableName: table,
+            Key,
+            ConsistentRead: true,
+          }),
+        );
+        if (Item?.personId !== undefined && Item.personId !== person.personId)
+          return null;
+        const names = { "#status": "status" };
+        const values = {
+          ":personId": person.personId,
+          ":inactive": "inactive",
+        };
+        if (Key.sk.startsWith("USER#") && Item && Item.status !== "inactive") {
+          if (
+            Item.status !== "active" ||
+            Number(Item.siteAssignmentCount || 0) !== 0
+          )
+            return null;
+          const programId = Key.pk.slice("PROGRAM#".length);
+          const { change } = await staffRemovalContactGuard(
+            table,
+            programId,
+            { ...Item, userId: Key.sk.slice("USER#".length) },
+            false,
+          );
+          if (!change) return null;
+          const previousChange = programChanges.get(programId);
+          if (previousChange) {
+            const observed = change.Update.ExpressionAttributeValues;
+            const previous = previousChange.Update.ExpressionAttributeValues;
+            if (
+              observed[":previous"] !== previous[":previous"] ||
+              observed[":version"] !== previous[":version"]
+            )
+              return null;
+          } else {
+            programChanges.set(programId, change);
+          }
+          return {
+            Update: {
+              TableName: table,
+              Key,
+              UpdateExpression: "SET #status = :inactive, updatedAt = :now",
+              ConditionExpression:
+                "personId = :personId AND #status = :active AND (attribute_not_exists(siteAssignmentCount) OR siteAssignmentCount = :zero)",
+              ExpressionAttributeNames: names,
+              ExpressionAttributeValues: {
+                ...values,
+                ":active": "active",
+                ":zero": 0,
+                ":now": now,
+              },
+            },
+          };
+        }
+        if (Item && Item.status !== "inactive") return null;
+        return {
+          ConditionCheck: {
+            TableName: table,
+            Key,
+            ConditionExpression:
+              "attribute_not_exists(pk) OR (#status = :inactive AND (attribute_not_exists(personId) OR personId = :personId))",
+            ExpressionAttributeNames: names,
+            ExpressionAttributeValues: values,
+          },
+        };
+      }),
+    );
+    if (guards.some((guard) => guard === null))
+      return jsonResponse(409, { error: "person_has_active_assignments" });
+    if (sources.length + programChanges.size > 98)
+      return jsonResponse(409, { error: "person_archive_source_limit" });
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            personPut(
+              {
+                ...person,
+                status: "inactive",
+                revision: randomUUID(),
+                archivedAt: now,
+                archivedBy: actor,
+                updatedAt: now,
+                updatedBy: actor,
+              },
+              person.revision,
+            ),
+            {
+              Put: {
+                TableName: table,
+                Item: {
+                  pk: `PERSON#${person.personId}`,
+                  sk: `AUDIT#${now}#${randomUUID()}`,
+                  type: "personAudit",
+                  eventType: "person_archived",
+                  actor,
+                },
+              },
+            },
+            ...programChanges.values(),
+            ...guards.filter((guard) => guard !== null),
+          ],
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.name === "TransactionCanceledException"
+      )
+        return jsonResponse(409, { error: "person_update_conflict" });
+      throw error;
+    }
+    return jsonResponse(200, { archived: true });
+  });

@@ -321,6 +321,11 @@ export const adminApi = {
       method: "PATCH",
       body: JSON.stringify(values),
     }),
+  archivePerson: (id, expectedRevision) =>
+    adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ expectedRevision }),
+    }),
   revokePersonDevices: (id, confirmation) =>
     adminFetch(`/admin/v1/people/${encodeURIComponent(id)}/devices:revoke`, {
       method: "POST",
@@ -342,6 +347,11 @@ export const adminApi = {
           email: person.email,
         }),
       },
+    ),
+  createPersonAtSite: (siteId, newPerson, requestId) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/manager-memberships`,
+      { method: "POST", body: JSON.stringify({ newPerson, requestId }) },
     ),
   listPrograms: () => adminFetch("/admin/v1/programs"),
   listCityProgramManagers: () => adminFetch("/admin/v1/program-managers"),

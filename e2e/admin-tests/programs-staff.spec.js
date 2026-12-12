@@ -29,3 +29,48 @@ test("?addStaff=1 opens the add-staff dialog and the new staff member appears", 
     siteManager: false,
   });
 });
+
+test("a supervisor selects an existing profile when the email is already in use", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page);
+  api.on("POST", /users$/, (request) =>
+    request.body.personId
+      ? { status: 201, json: { user: { personId: request.body.personId } } }
+      : { status: 409, json: { error: "person_email_in_use" } },
+  );
+  api.on("GET", /^people$/, {
+    json: {
+      people: [
+        {
+          personId: "existing-person",
+          firstName: "Riley",
+          lastName: "Existing",
+          email: "riley@example.test",
+          status: "active",
+        },
+      ],
+    },
+  });
+  await page.goto("/programs/p1?addStaff=1&tab=staff");
+  const dialog = page.locator("#add-program-staff-dialog");
+  const form = page.locator("#program-staff-form");
+  await fill(form, "staff-first-name", "Riley");
+  await fill(form, "staff-last-name", "Existing");
+  await fill(form, "staff-phone", "4155550103");
+  await fill(form, "staff-email", "riley@example.test");
+  await form.locator("button[type='submit']").click();
+  const picker = form.locator('[name="staff-existing-person"]');
+  await expect(picker).toBeVisible();
+  await fill(form, "staff-email", "different@example.test");
+  await expect(picker).toBeHidden();
+  await fill(form, "staff-email", "riley@example.test");
+  await form.locator("button[type='submit']").click();
+  await picker.click();
+  await page.getByRole("option", { name: "Riley Existing" }).click();
+  await form.locator("button[type='submit']").click();
+  await expect(dialog).not.toBeVisible();
+  expect(api.calls("POST", /users$/)[2].body).toEqual({
+    personId: "existing-person",
+  });
+});

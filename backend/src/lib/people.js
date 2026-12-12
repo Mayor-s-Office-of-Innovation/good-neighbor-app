@@ -2,7 +2,121 @@ import { randomUUID, createHash } from "node:crypto";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
-import { emailHash } from "../handlers/setup-codes.js";
+import { emailHash, provisioningVerifier } from "../handlers/setup-codes.js";
+import { queryAllItems } from "./query-all-items.js";
+
+/**
+ * Fence additions to an email's active profiles. Read the guard before the
+ * catalog so concurrent transactions cannot both act on an empty result.
+ * Existing profiles need no backfill. The guard stores no contact details.
+ * @param {string} email
+ * @param {string} [excludePersonId]
+ */
+export async function personEmailChange(email, excludePersonId) {
+  const TableName = getDynamoTableName();
+  const Key = {
+    pk: `PERSON_EMAIL_GUARD#${await emailHash(email)}`,
+    sk: "#META",
+  };
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName, Key, ConsistentRead: true }),
+  );
+  const { Items = [] } = await queryAllItems({
+    TableName,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: { ":pk": "PEOPLE", ":prefix": "PERSON#" },
+    ConsistentRead: true,
+  });
+  const matches = Items.filter(
+    (person) =>
+      person.status === "active" &&
+      person.personId !== excludePersonId &&
+      String(person.email ?? "")
+        .trim()
+        .toLowerCase() === email,
+  );
+  /** @type {NonNullable<import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]>[number]} */
+  const write = {
+    Put: {
+      TableName,
+      Item: { ...Key, revision: randomUUID() },
+      ConditionExpression: Item
+        ? "revision = :seen"
+        : "attribute_not_exists(pk)",
+      ...(Item
+        ? { ExpressionAttributeValues: { ":seen": Item.revision } }
+        : {}),
+    },
+  };
+  return { matches, write };
+}
+
+/** @param {Record<string, any>} person */
+export function validPersonContact(person) {
+  return Boolean(
+    person.firstName?.trim() &&
+      person.lastName?.trim() &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(person.email) &&
+      person.firstName.length <= 100 &&
+      person.lastName.length <= 100 &&
+      person.email.length <= 320 &&
+      person.phone.length <= 40 &&
+      person.phoneExtension.length <= 20,
+  );
+}
+
+/** @param {string} actor @param {string} scope @param {string} requestId
+ * @param {Record<string, any>} contact @param {boolean} allowSharedEmail
+ */
+export async function personCreateRequest(
+  actor,
+  scope,
+  requestId,
+  contact,
+  allowSharedEmail,
+) {
+  const TableName = getDynamoTableName();
+  const id = createHash("sha256")
+    .update(JSON.stringify([actor, scope, requestId]))
+    .digest("hex");
+  const Key = { pk: `PERSON_CREATE#${id}`, sk: "#META" };
+  const fingerprint = await provisioningVerifier(
+    "request",
+    JSON.stringify([
+      contact.firstName,
+      contact.lastName,
+      contact.email,
+      contact.phone,
+      contact.phoneExtension,
+      contact.primaryProviderId,
+      contact.primaryProgramId,
+      allowSharedEmail,
+    ]),
+  );
+  const read = async () =>
+    (await ddb.send(new GetCommand({ TableName, Key, ConsistentRead: true })))
+      .Item;
+  return {
+    read,
+    fingerprint,
+    /** @param {string} personId @param {string} [membershipId] */
+    write(personId, membershipId) {
+      return {
+        Put: {
+          TableName,
+          Item: {
+            ...Key,
+            fingerprint,
+            personId,
+            ...(membershipId ? { membershipId } : {}),
+            expiresAt: Math.floor(Date.now() / 1000) + 30 * 86400,
+          },
+          ConditionExpression: "attribute_not_exists(pk)",
+        },
+      };
+    },
+  };
+}
 
 /** @param {string} personId */
 export const personKey = (personId) => ({
@@ -161,6 +275,16 @@ export async function preparePersonUpdate(person, input, actor) {
   }
   /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
   const writes = [personPut(next, person.revision), ...affiliationChecks];
+  if (
+    contact.email !==
+    String(person.email ?? "")
+      .trim()
+      .toLowerCase()
+  ) {
+    const emailChange = await personEmailChange(contact.email, person.personId);
+    if (emailChange.matches.length) throw new Error("person_email_in_use");
+    writes.push(emailChange.write);
+  }
   for (const source of person.sources || []) {
     const { Item: row } = await ddb.send(
       new GetCommand({

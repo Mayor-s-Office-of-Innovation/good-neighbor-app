@@ -120,6 +120,23 @@ issue. Support can identify simulation from the ticket's stored delivery mode an
 `SIM-` reference. Analytics exclude simulations from City-escalation counts/lists
 while retaining ordinary task activity and raw provenance.
 
+## Archiving a person
+
+Compliance Supervisors can open a person's profile and choose **Archive person**
+after removing their active Site and Provider Manager assignments. Removing a
+role uses the existing access controls and device-revocation flow. Archiving
+hides the profile and its unused Program contact entries from active selection
+while retaining the person ID, historical roles, and audit events.
+
+## CSV imports and person profiles
+
+Create any missing Site Manager and Provider Manager profiles before previewing
+a CSV. The import matches each email to one active person across all programs
+and providers. Missing or ambiguous matches require review. After resolving
+them, generate a fresh preview. Applying a row links its roles and Program
+contact entries to those existing person IDs. The separate City Program Manager
+directory keeps its existing import behavior.
+
 ## CSV imports with additional Program managers
 
 Repeated rows for the same Site, Provider, and Program can add another Program

@@ -149,19 +149,16 @@ test("creating a new manager from the Site saves the person and assigns them", a
   await fillNewManager();
   await click('#new-site-manager-dialog button[type="submit"]');
   assert.equal($("#new-site-manager-dialog").open, false);
-  const person = api.calls("POST", /^people$/)[0].body;
-  assert.deepEqual([person.firstName, person.siteId], ["Riley", "s1"]);
-  const membership = api.calls("POST", /^sites\/s1\/manager-memberships$/)[0]
-    .body;
-  assert.deepEqual(
-    [membership.personId, membership.name],
-    ["person-4", "Riley New"],
-  );
+  assert.equal(api.calls("POST", /^people$/).length, 0);
+  const [request] = api.calls("POST", /^sites\/s1\/manager-memberships$/);
+  assert.equal(request.body.newPerson.firstName, "Riley");
+  assert.ok(request.body.requestId);
 });
 
 test("a failed person create shows the staff error and keeps the dialog", async () => {
   await openSite("/sites/s1", {
-    setup: (api) => api.fail("POST", /^people$/, 500, "unexpected"),
+    setup: (api) =>
+      api.fail("POST", /^sites\/s1\/manager-memberships$/, 500, "unexpected"),
   });
   await openNewManager();
   await fillNewManager();
@@ -178,34 +175,36 @@ test("a failed person create shows the staff error and keeps the dialog", async 
   assert.equal($("#new-site-manager-dialog").open, false);
 });
 
-test("a failed assignment after create retries without a second person", async () => {
+test("a failed create-and-assign retries with the same request ID", async () => {
+  let attempts = 0;
   const { api } = await openSite("/sites/s1", {
     setup: (api) =>
-      api.fail("POST", /^sites\/s1\/manager-memberships$/, 409, "conflict"),
+      api.on("POST", /^sites\/s1\/manager-memberships$/, () =>
+        ++attempts === 1
+          ? { status: 409, json: { error: "conflict" } }
+          : undefined,
+      ),
   });
   await openNewManager();
   await fillNewManager();
   await click('#new-site-manager-dialog button[type="submit"]');
   assert.equal(
     $("#new-site-manager-dialog [data-form-save-error]").textContent.trim(),
-    t("admin.siteManagers.assignmentError"),
+    t("admin.programs.staffSaveError"),
   );
-  api.on("POST", /^sites\/s1\/manager-memberships$/, {
-    json: { membership: { membershipId: "m30" } },
-  });
   await click('#new-site-manager-dialog button[type="submit"]');
   assert.equal($("#new-site-manager-dialog").open, false);
-  assert.equal(api.calls("POST", /^people$/).length, 1);
+  assert.equal(api.calls("POST", /^people$/).length, 0);
   const assignments = api.calls("POST", /^sites\/s1\/manager-memberships$/);
   assert.equal(assignments.length, 2);
-  assert.equal(assignments[1].body.personId, "person-4");
+  assert.equal(assignments[0].body.requestId, assignments[1].body.requestId);
 });
 
 test("the new manager dialog cannot be dismissed while saving", async () => {
   const held = gate();
   const { api } = await openSite("/sites/s1", {
     setup: (api) =>
-      api.on("POST", /^people$/, async () => {
+      api.on("POST", /^sites\/s1\/manager-memberships$/, async () => {
         await held.promise;
         return undefined;
       }),
@@ -221,7 +220,7 @@ test("the new manager dialog cannot be dismissed while saving", async () => {
   held.release();
   await settle();
   assert.equal($("#new-site-manager-dialog").open, false);
-  assert.equal(api.calls("POST", /^people$/).length, 1);
+  assert.equal(api.calls("POST", /^sites\/s1\/manager-memberships$/).length, 1);
 });
 
 test("a Site reload failure after creating a manager shows the error", async () => {
