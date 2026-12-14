@@ -34,15 +34,14 @@ function row(task, history) {
     type="button"
     data-link-task="${escapeAttr(task.taskId)}"
   >
-    <span class="cl-row__text">
-      <span class="cl-row__title">${escapeHtml(taskCardTitle(task))}</span>
-      <span class="cl-row__sub"
-        >${escapeHtml(reference(task))}
-        ${statusTickerMarkup(task, { history })}</span
-      >
-    </span>
+    <span class="cl-row__title">${escapeHtml(taskCardTitle(task))}</span>
     <span class="cl-row__verb" aria-hidden="true"
       >${escapeHtml(t("complaintLink.link"))}</span
+    >
+    <span class="cl-row__sub"
+      ><span>${escapeHtml(reference(task))}</span> ${statusTickerMarkup(task, {
+        history,
+      })}</span
     >
   </button>`;
 }
@@ -53,13 +52,7 @@ function linkedCard(task) {
     class="cl-card"
     data-linked-card="${escapeAttr(task.taskId)}"
   >
-    <span class="cl-row__text">
-      <span class="cl-row__title">${escapeHtml(taskCardTitle(task))}</span>
-      <span class="cl-row__sub"
-        >${escapeHtml(reference(task))}
-        ${statusTickerMarkup(task, { history: isHistory(task) })}</span
-      >
-    </span>
+    <span class="cl-row__title">${escapeHtml(taskCardTitle(task))}</span>
     <button
       class="cl-row__verb cl-card__unlink"
       type="button"
@@ -67,6 +60,11 @@ function linkedCard(task) {
     >
       ${escapeHtml(t("complaintLink.unlink"))}
     </button>
+    <span class="cl-row__sub"
+      ><span>${escapeHtml(reference(task))}</span> ${statusTickerMarkup(task, {
+        history: isHistory(task),
+      })}</span
+    >
     <span class="cl-card__flash" hidden
       ><wa-icon name="check" aria-hidden="true"></wa-icon>${escapeHtml(
         t("complaintLink.linkedFlash"),
