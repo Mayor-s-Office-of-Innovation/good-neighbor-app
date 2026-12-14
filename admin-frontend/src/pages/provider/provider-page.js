@@ -153,7 +153,27 @@ export class AdminProviderPage extends HTMLElement {
       void loadManagersForSearch(this.catalog);
   }
 
-  render() {
+  /** @param {string} [savedFormId] */
+  render(savedFormId) {
+    const draftForms =
+      this.renderedVisit === this.visit
+        ? [
+            ...this.querySelectorAll('[data-dirty-form][data-is-dirty="true"]'),
+          ].filter((form) => form.id && form.id !== savedFormId)
+        : [];
+    const pending =
+      this.renderedVisit === this.visit
+        ? [
+            ["#provider-program-form", "program-id"],
+            ["[data-assign-existing-provider-person]", "person-id"],
+            ["[data-transfer-provider-manager]", "target-provider"],
+            ["[data-transfer-provider-manager]", "confirmation"],
+          ].flatMap(([selector, name]) => {
+            if (selector === `#${savedFormId}`) return [];
+            const control = this.querySelector(`${selector} [name="${name}"]`);
+            return control?.value ? [[selector, name, control.value]] : [];
+          })
+        : [];
     this.renderedVisit = this.visit;
     const route = this.route;
     if (!route || !this.shows(route)) {
@@ -166,10 +186,24 @@ export class AdminProviderPage extends HTMLElement {
         : route.name === "provider"
           ? providerView(/** @type {any} */ (this.state))
           : providerManagerDetailView(this.state, route.membershipId);
+    for (const form of draftForms)
+      this.querySelector(`#${CSS.escape(form.id)}`)?.replaceWith(form);
+    for (const [selector, name, value] of pending) {
+      const control = this.querySelector(`${selector} [name="${name}"]`);
+      if (
+        control &&
+        (control.localName !== "wa-select" ||
+          [...control.querySelectorAll("wa-option")].some(
+            (option) => option.getAttribute("value") === value,
+          ))
+      )
+        control.value = value;
+    }
     const details = this.querySelector("#provider-details-form");
     if (details instanceof HTMLFormElement) syncProviderDetailsForm(details);
     const record = this.querySelector("#provider-manager-record-form");
-    if (record instanceof HTMLFormElement) syncDirtyForm(record, true);
+    if (record instanceof HTMLFormElement && !draftForms.includes(record))
+      syncDirtyForm(record, true);
     this.querySelectorAll("[data-revoke-provider-devices]").forEach((form) =>
       syncRevokeButton(/** @type {HTMLElement} */ (form)),
     );

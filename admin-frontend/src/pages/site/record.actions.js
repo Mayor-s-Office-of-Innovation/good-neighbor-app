@@ -196,7 +196,7 @@ export const siteRecordActions = {
         if (this.state.siteSaveError) {
           showFormSaveError(form, this.state.siteSaveError);
         } else if (visit === this.visit) {
-          this.render();
+          this.render(section === "lead-program" ? "leadProgram" : section);
         }
       }
     } catch (error) {

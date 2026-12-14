@@ -3,7 +3,11 @@
 import { START_UP_LISTS } from "../../admin-catalog.js";
 import { mixActions } from "../../mix-actions.js";
 import { escapeHtml, formatTimestamp } from "../../dom.js";
-import { hasDirtyForm, syncSiteDetailsForm } from "../../form-state.js";
+import {
+  controlValue,
+  hasDirtyForm,
+  syncSiteDetailsForm,
+} from "../../form-state.js";
 import {
   bindEnrollmentCodeExpiry,
   clearEnrollmentCodeView,
@@ -210,7 +214,15 @@ export class AdminSitePage extends HTMLElement {
     );
   }
 
-  render() {
+  /** @param {string} [savedDetailsSection] */
+  render(savedDetailsSection) {
+    const restoreDetails =
+      this.renderedVisit === this.visit
+        ? retainSiteDetails(
+            this.querySelector("#site-details-form"),
+            savedDetailsSection,
+          )
+        : null;
     this.renderedVisit = this.visit;
     this.managerSearchCleanup?.();
     const site = this.route && this.shows(this.route) ? this.state.site : null;
@@ -245,6 +257,7 @@ export class AdminSitePage extends HTMLElement {
     );
     const page = /** @type {SitePageElement} */ (this);
     prepareSiteRecord(page);
+    restoreDetails?.(this.querySelector("#site-details-form"));
     prepareSiteOversight(page);
     prepareTrackedForms(page);
     prepareSiteCompliance(page);
@@ -257,6 +270,58 @@ export class AdminSitePage extends HTMLElement {
   applyCapabilities() {
     applySiteCapabilities(this, this.state);
   }
+}
+
+/** Restore the other edited sections after a same-visit update. */
+function retainSiteDetails(form, savedSection) {
+  if (!form || savedSection === "all") return null;
+  const baseline = JSON.parse(form.dataset.sectionInitialValues || "{}");
+  const edited = JSON.parse(form.dataset.editedSections || "[]").filter(
+    (section) => {
+      if (section === savedSection || !baseline[section]) return false;
+      const changes = JSON.parse(baseline[section]).some(
+        ([name, value]) => controlValue(form, name) !== value,
+      );
+      const query = form.querySelector("[data-address-query]");
+      return (
+        changes ||
+        (section === "address" &&
+          query &&
+          query.value !== query.getAttribute("value"))
+      );
+    },
+  );
+  if (!edited.length) return null;
+  const sections = edited.map((section) => {
+    const selector = `[data-site-draft-section="${section}"]`;
+    const fieldset = form.querySelector(selector);
+    const values = [...(fieldset?.querySelectorAll("[name]") || [])].map(
+      (control) => [control.name, control.value],
+    );
+    return { section, selector, fieldset, values };
+  });
+  return (next) => {
+    if (!next) return;
+    const initial = JSON.parse(next.dataset.sectionInitialValues || "{}");
+    for (const { section, selector, fieldset, values } of sections) {
+      // Keep the live address editor, including manual-entry state and listeners.
+      if (section === "address" && fieldset)
+        next.querySelector(selector)?.replaceWith(fieldset);
+      else {
+        for (const [name, value] of values) {
+          const control = next.querySelector(`[name="${name}"]`);
+          if (!control) continue;
+          control.value = value;
+          if (name === "lead-program-id")
+            control.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      initial[section] = baseline[section];
+    }
+    next.dataset.sectionInitialValues = JSON.stringify(initial);
+    next.dataset.editedSections = JSON.stringify(edited);
+    syncSiteDetailsForm(next);
+  };
 }
 
 mixActions(

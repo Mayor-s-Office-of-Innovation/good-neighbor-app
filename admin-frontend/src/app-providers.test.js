@@ -115,7 +115,11 @@ test("a provider adopts an available Program and the list reloads", async () => 
   assert.equal($(addProgram).disabled, true);
   await fill(programSelect, "p3");
   assert.equal($(addProgram).disabled, false);
+  const name = '#provider-details-form [name="provider-name"]';
+  await fill(name, "Draft Provider Name");
   await click(addProgram);
+  assert.equal($(name).value, "Draft Provider Name");
+  assert.equal($("#provider-details-form [data-save-button]").disabled, false);
   assert.ok(!missing('a[data-route][href="/programs/p3"]'));
   assert.deepEqual(api.calls("POST", /^providers\/v1\/programs$/)[0].body, {
     programId: "p3",

@@ -128,7 +128,7 @@ function siteEditor(state) {
   const hasAddress = Boolean(site.address || streetLineFromParts(address));
   return `<div class="panel__head"><h2>${escapeHtml(t("admin.sites.detailsTitle"))}</h2></div>
   <form id="site-details-form" class="site-details-form" data-read-only="${!canEditSite(state)}" data-dirty-form>
-    <fieldset>
+    <fieldset data-site-draft-section="details">
       <legend>Site name and public contact</legend>
       <div class="form-grid form-grid--one" data-site-details-fields>
         ${formInput("site-name", "Site name", site.name, { required: true, autocomplete: "organization" })}
@@ -140,7 +140,7 @@ function siteEditor(state) {
         <button class="btn-primary" type="submit" data-save-site-details disabled>${state.siteSaving ? "Saving…" : "Save changes"}</button>
       </div>
     </fieldset>
-    <fieldset>
+    <fieldset data-site-draft-section="address">
       <legend>Address</legend>
       <div data-address-container>
         ${
@@ -160,7 +160,7 @@ function siteEditor(state) {
         }
       </div>
     </fieldset>
-    <fieldset>
+    <fieldset data-site-draft-section="leadProgram">
       <legend>${escapeHtml(t("admin.relationships.siteAffiliations"))}</legend>
       <div class="form-grid form-grid--one">
         <wa-select name="lead-provider-id" label="${escapeHtml(t("admin.relationships.leadProvider"))}" data-initial-value="${escapeHtml(site.providerId)}">${state.providers

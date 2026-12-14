@@ -26,8 +26,18 @@ it("snapshots the selected manager, sender, and active provider managers across 
   );
   expect(email.to).toBe("site@example.org");
   expect(email.cc).toEqual(["sender@example.org", "provider@example.org"]);
-  expect(email.text).toContain("Dear Sam,");
-  expect(email.text).toContain("Pat Lee at San Francisco's DPH");
+  expect(email.text)
+    .toBe(`The Department of Public Health has updated the perimeter check requirements for your site under the Good Neighbor Policy. The update was issued by Pat Lee at DPH.
+
+Please review the attached letter. It explains why the requirements changed and what is expected of your site.
+
+If you have questions, contact your program manager. Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
+
+- Good Neighbor app team
+
+- For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
+- For Good Neighbor compliance support for your site, please contact your City program manager.
+- If you don't already have access to the Good Neighbor app, contact your site manager.`);
   expect(send).toHaveBeenCalledTimes(2);
 });
 
@@ -79,7 +89,7 @@ it("CCs other active site managers using current staff addresses and deduplicate
     { siteId: "site", providerId: "provider", name: "Main" },
     { email: "selected@example.org", firstName: "Sam" },
     { email: "sender@example.org", firstName: "Pat", lastName: "Lee" },
-    "DPH",
+    "Department of Homelessness and Supportive Housing (HSH)",
   );
   expect(email.to).toBe("selected@example.org");
   expect(email.cc).toEqual([
@@ -88,8 +98,7 @@ it("CCs other active site managers using current staff addresses and deduplicate
     "current@example.org",
     "other@example.org",
   ]);
-  expect(email.text).toContain("Dear Sam,\n\n");
-  expect(email.text).toContain("\n\nThe attached letter");
-  expect(email.text).toContain("\n\nThank you");
-  expect(email.text).toContain("\n\n- Good Neighbor app team");
+  expect(email.text).toMatch(
+    /^The Department of Homelessness and Supportive Housing has updated .* Pat Lee at HSH\./,
+  );
 });

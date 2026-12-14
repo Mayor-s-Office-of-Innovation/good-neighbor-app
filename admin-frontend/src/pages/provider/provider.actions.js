@@ -76,7 +76,7 @@ export const providerActions = {
         ...result.provider,
       };
       this.state.siteSaveMessage = "";
-      this.render();
+      this.render(form.id);
     } catch (error) {
       feedback.failure(error);
       throw error;
@@ -114,7 +114,7 @@ export const providerActions = {
         "membershipId",
       );
       this.state.siteSaveMessage = "";
-      this.render();
+      this.render(form.id);
     } catch (error) {
       feedback.failure(error);
       throw error;
@@ -259,12 +259,13 @@ export const providerActions = {
     try {
       if (!this.state.provider) return;
       const providerId = this.state.provider.providerId;
+      const visit = this.visit;
       const programId = formValue(new FormData(form), "program-id");
       if (!programId) return;
       await adminApi.assignProgramToProvider(providerId, programId);
       feedback.success();
       this.catalog.setPrograms((await adminApi.listPrograms()).programs || []);
-      this.render();
+      if (visit === this.visit) this.render(form.id);
     } catch (error) {
       feedback.failure(error);
       throw error;
