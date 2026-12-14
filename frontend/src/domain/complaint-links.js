@@ -14,21 +14,57 @@ function readAll() {
   }
 }
 
-/** @param {string} complaintId @returns {string} linked taskId or "" */
-export function getLinkedTaskId(complaintId) {
-  return String(readAll()[complaintId] || "");
+/**
+ * One street problem can spawn several task cards, so a complaint links to
+ * any number of issues. Early builds stored a single id; reads migrate it.
+ * @param {string} complaintId
+ * @returns {string[]} linked taskIds
+ */
+export function getLinkedTaskIds(complaintId) {
+  const value = readAll()[complaintId];
+  if (Array.isArray(value)) return value.map(String);
+  return value ? [String(value)] : [];
 }
 
-/** @param {string} complaintId @param {string} taskId Empty unlinks. */
-export function setLinkedTaskId(complaintId, taskId) {
+/** @param {string} complaintId @param {string[]} taskIds Empty clears. */
+function write(complaintId, taskIds) {
   try {
     const all = readAll();
-    if (taskId) all[complaintId] = taskId;
+    if (taskIds.length) all[complaintId] = taskIds;
     else delete all[complaintId];
     globalThis.localStorage?.setItem(STORE_KEY, JSON.stringify(all));
   } catch {
     // Private windows may refuse storage; the link then lasts the page view.
   }
+}
+
+/** @param {string} complaintId @param {string} taskId */
+export function addLinkedTask(complaintId, taskId) {
+  const ids = getLinkedTaskIds(complaintId);
+  if (!ids.includes(taskId)) write(complaintId, [...ids, taskId]);
+}
+
+/** @param {string} complaintId @param {string} taskId */
+export function removeLinkedTask(complaintId, taskId) {
+  write(
+    complaintId,
+    getLinkedTaskIds(complaintId).filter((id) => id !== taskId),
+  );
+}
+
+/**
+ * The reverse read, for the issue side: complaints linked to a task.
+ * @param {string} taskId
+ * @returns {string[]} complaintIds
+ */
+export function complaintsLinkedTo(taskId) {
+  const all = readAll();
+  return Object.keys(all).filter((complaintId) =>
+    (Array.isArray(all[complaintId])
+      ? all[complaintId]
+      : [all[complaintId]]
+    ).includes(taskId),
+  );
 }
 
 const STOP = new Set([

@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
 import {
-  getLinkedTaskId,
-  setLinkedTaskId,
+  getLinkedTaskIds,
+  addLinkedTask,
+  removeLinkedTask,
+  complaintsLinkedTo,
   rankRelatedTasks,
 } from "./complaint-links.js";
 
@@ -31,12 +33,31 @@ const stale = {
 
 beforeEach(() => localStorage.clear());
 
-it("stores and clears a link per complaint", () => {
-  expect(getLinkedTaskId("c1")).toBe("");
-  setLinkedTaskId("c1", "t-mattress");
-  expect(getLinkedTaskId("c1")).toBe("t-mattress");
-  setLinkedTaskId("c1", "");
-  expect(getLinkedTaskId("c1")).toBe("");
+it("stores several links per complaint and removes one at a time", () => {
+  expect(getLinkedTaskIds("c1")).toEqual([]);
+  addLinkedTask("c1", "t-mattress");
+  addLinkedTask("c1", "t-tags");
+  addLinkedTask("c1", "t-tags");
+  expect(getLinkedTaskIds("c1")).toEqual(["t-mattress", "t-tags"]);
+  removeLinkedTask("c1", "t-mattress");
+  expect(getLinkedTaskIds("c1")).toEqual(["t-tags"]);
+  removeLinkedTask("c1", "t-tags");
+  expect(getLinkedTaskIds("c1")).toEqual([]);
+});
+
+it("migrates a single stored id from the earlier one-link build", () => {
+  localStorage.setItem("gn.complaintLinks", JSON.stringify({ c1: "t-old" }));
+  expect(getLinkedTaskIds("c1")).toEqual(["t-old"]);
+  addLinkedTask("c1", "t-new");
+  expect(getLinkedTaskIds("c1")).toEqual(["t-old", "t-new"]);
+});
+
+it("finds the complaints linked to a task", () => {
+  addLinkedTask("c1", "t-mattress");
+  addLinkedTask("c2", "t-mattress");
+  addLinkedTask("c3", "t-tags");
+  expect(complaintsLinkedTo("t-mattress")).toEqual(["c1", "c2"]);
+  expect(complaintsLinkedTo("t-missing")).toEqual([]);
 });
 
 it("ranks theme matches ahead of date-only matches", () => {

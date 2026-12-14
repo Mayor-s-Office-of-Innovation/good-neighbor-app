@@ -19,6 +19,7 @@ import {
 } from "./duplicate-issue.templates.js";
 import { localizedAnalyzerText } from "../i18n/analyzer.js";
 import { taskRoute } from "../domain/task-route.js";
+import { complaintsLinkedTo } from "../domain/complaint-links.js";
 import { taskActionLabel } from "../domain/task-action-labels.js";
 import { historyDuration, historyEnteredAt } from "../domain/task-history.js";
 import "./analysis-results.css";
@@ -794,6 +795,36 @@ export function taskAnalysisCard({
 }
 
 /**
+ * The issue side of a complaint link: in-progress cards carry a quiet jump
+ * to the complaint(s) a neighbor logged about this problem. To-do cards do
+ * not — there is nothing being done yet to show.
+ * @param {Record<string, any>} task
+ */
+function linkedComplaintButton(task) {
+  const ids = complaintsLinkedTo(task.taskId || "");
+  if (!ids.length) return "";
+  const href =
+    ids.length === 1
+      ? `/complaints/${encodeURIComponent(ids[0])}`
+      : "/complaints";
+  return html`<a
+    class="btn-card analysis-card__complaint"
+    href="${escapeAttr(href)}"
+  >
+    <wa-icon name="link" aria-hidden="true"></wa-icon
+    ><span
+      >${escapeHtml(
+        t(
+          ids.length > 1
+            ? "complaintLink.viewComplaints"
+            : "complaintLink.viewComplaint",
+        ),
+      )}</span
+    >
+  </a>`;
+}
+
+/**
  * @param {string | number | Date} value
  * @param {string | number | Date} [now]
  */
@@ -1196,6 +1227,9 @@ function completedEvidenceCard(
                 >
                   ${escapeHtml(t("taskUpdate.markResolved"))}
                 </button>`
+              : ""}
+            ${!readOnly && tickerTask?.status === "in_progress"
+              ? linkedComplaintButton(tickerTask)
               : ""}
             ${filingNote
               ? html`<p class="analysis-card__filing-note">

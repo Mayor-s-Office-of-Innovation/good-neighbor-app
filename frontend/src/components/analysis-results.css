@@ -1398,3 +1398,24 @@ html.wa-dark .analysis-error__illustration {
 .history-card__copy [data-status-ticker="awaitingProof"] > wa-icon {
   margin-top: 0.25rem;
 }
+
+/* The issue-side complaint jump: a quiet capsule on in-progress cards. */
+.analysis-card__complaint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  min-height: 2.75rem;
+  margin-top: 0.5rem;
+  padding: 0 1.25rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.analysis-card__complaint wa-icon {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}

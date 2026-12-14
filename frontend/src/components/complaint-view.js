@@ -43,6 +43,7 @@ import {
   bindComplaintLink,
   flashLinked,
 } from "./complaint-link.js";
+import { getLinkedTaskIds } from "../domain/complaint-links.js";
 
 const ACCEPT = ".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.txt";
 const DESCRIPTION_MAX = 4000;
@@ -297,7 +298,9 @@ class ComplaintView extends HTMLElement {
             [formatMonthDay(item.createdAt), formatTime(item.createdAt)]
               .filter(Boolean)
               .join(" · "),
-          )}
+          )}${getLinkedTaskIds(item.complaintId).length
+            ? ` · <wa-icon class="complaint-row__linked" name="link" aria-label="${escapeAttr(t("complaintLink.linkedAria"))}"></wa-icon>`
+            : ""}
         </p>
       </a>
       <div class="complaint-row__actions">
@@ -776,7 +779,7 @@ ${escapeHtml(draft.description)}</textarea
     }
   }
 
-  async _renderDetail(id, { justLinked = false, quiet = false } = {}) {
+  async _renderDetail(id, { justLinkedTask = "", quiet = false } = {}) {
     // Quiet re-renders keep the current screen (the slot's own "Linking…"
     // state) until the fresh data is ready, instead of flashing a loader.
     if (!quiet)
@@ -835,10 +838,13 @@ ${escapeHtml(draft.description)}</textarea
     bindComplaintLink(this, {
       complaint,
       tasks,
-      onChange: (linked) =>
-        void this._renderDetail(id, { justLinked: linked, quiet: true }),
+      onChange: (linkedTaskId) =>
+        void this._renderDetail(id, {
+          justLinkedTask: linkedTaskId,
+          quiet: true,
+        }),
     });
-    if (justLinked) flashLinked(this);
+    if (justLinkedTask) flashLinked(this, justLinkedTask);
     this.querySelectorAll("[data-media]").forEach((button) =>
       button.addEventListener("click", async () => {
         button.disabled = true;

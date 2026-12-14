@@ -11,10 +11,24 @@
   align-items: flex-start;
 }
 
+/* complaint-view lays .flow out as a flex item; without this the section's
+   intrinsic width inflates the column past the shell and clips the right edge. */
+.flow:has(.complaint-link) {
+  min-width: 0;
+}
+
+.cl-state {
+  margin: 0 0 -0.25rem;
+  font-size: var(--wa-font-size-s, 0.875rem);
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--text-secondary, #4a4a4a);
+}
+
 .cl-slot {
   width: 100%;
   box-sizing: border-box;
-  border: 1.5px dashed #c9caca;
+  border: 1.5px dashed var(--card-outline, #c9caca);
   border-radius: 1rem;
   padding: 1rem 1.25rem 1.25rem;
 }
@@ -52,6 +66,7 @@
 }
 
 .cl-row__text {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -62,6 +77,7 @@
   font-size: 1.15rem;
   font-weight: 600;
   line-height: 1.2;
+  overflow-wrap: anywhere;
   color: var(--text, #171717);
 }
 
@@ -148,10 +164,13 @@
   display: flex;
   align-items: center;
   gap: 1rem;
-  border: 1px solid #c9caca;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  border: 1px solid var(--card-outline, #c9caca);
   border-radius: 1rem;
   padding: 1.25rem;
-  background: #fff;
+  background: var(--surface, #fff);
 }
 
 .cl-card__flash[hidden] {
@@ -166,7 +185,7 @@
   justify-content: center;
   gap: 0.5rem;
   border-radius: inherit;
-  background: color-mix(in srgb, #fff 92%, transparent);
+  background: color-mix(in srgb, var(--surface, #fff) 92%, transparent);
   font-weight: 650;
   /* The same success green as the app's Updated ✓ confirmation. */
   color: var(--wa-color-success-on-quiet, var(--c-ok, #0a5027));
@@ -184,7 +203,18 @@
   border-radius: 1.25rem 1.25rem 0 0;
   padding: 0.75rem 1.5rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
-  background: #fff;
+  background: var(--surface, #fff);
+  color: var(--text, #171717);
+}
+
+.cl-sheet[open] {
+  animation: cl-sheet-up 0.25s ease;
+}
+
+@keyframes cl-sheet-up {
+  from {
+    translate: 0 100%;
+  }
 }
 
 .cl-sheet::backdrop {
@@ -195,7 +225,7 @@
   width: 2.5rem;
   height: 0.25rem;
   border-radius: 999px;
-  background: #d4d4d4;
+  background: var(--c-line, #d4d4d4);
   margin: 0 auto 1rem;
 }
 
@@ -227,9 +257,11 @@
   box-sizing: border-box;
   min-height: 44px;
   padding: 0 1rem;
-  border: 1px solid #c9caca;
+  border: 1px solid var(--card-outline, #c9caca);
   border-radius: 0.75rem;
   font: inherit;
+  background: var(--surface, #fff);
+  color: var(--text, #171717);
 }
 
 .cl-group {
