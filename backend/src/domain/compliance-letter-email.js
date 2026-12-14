@@ -15,7 +15,10 @@ function departmentLabels(department) {
   if (suffix) {
     const [, abbreviation] = suffix;
     return {
-      name: departmentNames[abbreviation] || label.slice(0, suffix.index),
+      name:
+        Object.entries(departmentNames).find(
+          ([key]) => key === abbreviation,
+        )?.[1] || label.slice(0, suffix.index),
       abbreviation,
     };
   }
@@ -29,6 +32,19 @@ function departmentLabels(department) {
   return known
     ? { name: known[1], abbreviation: known[0] }
     : { name: label, abbreviation: label };
+}
+
+/** Shared sign-off and support links for perimeter check notices. */
+export function complianceEmailClosing(programManagerEmail = "") {
+  const email = programManagerEmail.trim();
+  const contact = email ? ` at ${email}` : "";
+  return `Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
+
+- Good Neighbor app team
+
+- For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
+- For Good Neighbor compliance support for your site, please contact your City program manager${contact}.
+- If you don't already have access to the Good Neighbor app, contact your site manager.`;
 }
 
 /** Snapshot recipients and copy so a resend uses the original message.
@@ -123,13 +139,7 @@ export async function complianceLetterEmail(
 
 Please review the attached letter. It explains why the requirements changed and what is expected of your site.
 
-Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
-
-- Good Neighbor app team
-
-- For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
-- For Good Neighbor compliance support for your site, please contact your City program manager at ${programManagerEmail}.
-- If you don't already have access to the Good Neighbor app, contact your site manager.`;
+${complianceEmailClosing(programManagerEmail)}`;
   return {
     providerManagerNames: [...new Set(providerManagerNames)],
     to,
