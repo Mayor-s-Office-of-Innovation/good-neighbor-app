@@ -103,6 +103,14 @@ const statusKeys = {
   delivery_unknown: "deliveryUnknown",
   delivery_failed: "deliveryFailed",
 };
+const finishedDelivery = new Set(["accepted", "manual", "existing"]);
+const invitationDate = (record) =>
+  record.invitedAt
+    ? formatDateTime(record.invitedAt, {
+        dateStyle: "short",
+        timeStyle: "short",
+      })
+    : t("training.inviteNoDate");
 const inviteStatus = (attendee) => {
   const state = Object.hasOwn(statusKeys, attendee.invitationStatus)
     ? attendee.invitationStatus
@@ -290,17 +298,46 @@ class TrainingPage extends HTMLElement {
     if (!this.data || (this.refreshing && !force) || (this.busy && !force))
       return;
     const visit = this.visit;
+    // Provisioning checkpoints can advance without updating the session revision.
+    const watchInvitations =
+      !force && this.view === "invitations"
+        ? this.data.attendees
+            .filter(
+              (record) =>
+                record.invitation &&
+                !finishedDelivery.has(record.invitationStatus),
+            )
+            .map((record) => record.id)
+        : [];
     const request = adminApi.trainingSession(
       this.route.id,
       force ? undefined : this.data.session.revision,
+      watchInvitations,
     );
     this.refreshing = request;
     try {
       const data = await request;
-      if (visit !== this.visit || request !== this.refreshing || data.unchanged)
-        return;
+      if (visit !== this.visit || request !== this.refreshing) return;
       const previousStatus = this.data.session.status;
-      this.data = { ...this.data, ...data };
+      const previousAttendees = this.data.attendees;
+      if (data.unchanged) {
+        if (!data.deliveryUpdates?.length) return;
+        const updates = new Map(
+          data.deliveryUpdates.map((update) => [update.id, update]),
+        );
+        this.data.attendees = previousAttendees.map((record) =>
+          updates.has(record.id)
+            ? { ...record, ...updates.get(record.id) }
+            : record,
+        );
+      } else this.data = { ...this.data, ...data };
+      if (
+        !force &&
+        this.view === "invitations" &&
+        this.refreshInvitationProgress(previousAttendees)
+      )
+        return;
+      if (data.unchanged) return;
       if (
         this.view === "checkIn" &&
         previousStatus !== this.data.session.status
@@ -313,6 +350,74 @@ class TrainingPage extends HTMLElement {
     } finally {
       if (this.refreshing === request) this.refreshing = null;
     }
+  }
+
+  refreshInvitationProgress(previousAttendees) {
+    const previous = new Map(
+      previousAttendees.map((record) => [record.id, record]),
+    );
+    const changed = this.data.attendees.filter((record) => {
+      const prior = previous.get(record.id);
+      return (
+        prior &&
+        (prior.invitationStatus !== record.invitationStatus ||
+          prior.invitedAt !== record.invitedAt)
+      );
+    });
+    if (!changed.length) return false;
+
+    const active =
+      this.selection?.kind === "invite" ? this.selection.record : null;
+    const updatedSelection = changed.find((record) => record.id === active?.id);
+    const focused = document.activeElement;
+    if (!active || updatedSelection) {
+      const focusWasInList = this.querySelector(
+        "[data-training-live]",
+      )?.contains(focused);
+      const reviewId = focused?.dataset?.id ?? active?.id;
+      const phone = this.querySelector(
+        '[data-form="invite"] [name="invitePhone"]',
+      );
+      const phoneValue = phone?.value;
+      if (updatedSelection) {
+        if (finishedDelivery.has(updatedSelection.invitationStatus))
+          this.selection = null;
+        else this.selection.record = updatedSelection;
+      }
+      this.render();
+      const nextPhone = this.querySelector(
+        '[data-form="invite"] [name="invitePhone"]',
+      );
+      if (nextPhone && phoneValue !== undefined) nextPhone.value = phoneValue;
+      if (focusWasInList) {
+        const replacement =
+          focused === phone && nextPhone
+            ? nextPhone
+            : reviewId &&
+              this.querySelector(
+                `[data-action="invite"][data-id="${CSS.escape(reviewId)}"]`,
+              );
+        (
+          replacement ||
+          this.querySelector('[data-form="invite"] h2') ||
+          this.querySelector("h1")
+        )?.focus();
+      }
+    } else {
+      for (const record of changed) {
+        const row = this.querySelector(
+          `[data-invitation-row="${CSS.escape(record.id)}"]`,
+        );
+        if (!row) continue;
+        row.querySelector("[data-invitation-date]").textContent =
+          invitationDate(record);
+        row.querySelector("[data-invitation-status]").outerHTML =
+          inviteStatus(record);
+        if (finishedDelivery.has(record.invitationStatus))
+          row.querySelector('[data-action="invite"]')?.remove();
+      }
+    }
+    return true;
   }
 
   render() {
@@ -918,16 +1023,8 @@ class TrainingPage extends HTMLElement {
         const finished = ["accepted", "manual", "existing"].includes(
           record.invitationStatus,
         );
-        const date = record.invitedAt
-          ? h(
-              formatDateTime(record.invitedAt, {
-                dateStyle: "short",
-                timeStyle: "short",
-              }),
-            )
-          : tr("inviteNoDate");
-        return `<li><div class="training-invitation-row">
-        <span>${date}</span>
+        return `<li><div class="training-invitation-row" data-invitation-row="${h(record.id)}">
+        <span data-invitation-date>${h(invitationDate(record))}</span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><strong>${h(name(details))}</strong></span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><span>${h(details.email)}</span></span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><span>${tr(`role${trainingRoles.indexOf(details.role)}`)}</span></span>

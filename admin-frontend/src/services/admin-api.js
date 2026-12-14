@@ -295,13 +295,17 @@ export const adminApi = {
     adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?roster=1`, {
       cache: "no-store",
     }),
-  trainingSession: async (id, revision) => {
+  trainingSession: async (id, revision, watchInvitations = []) => {
     const path = `/admin/v1/training/${encodeURIComponent(id)}`;
     const options = { cache: /** @type {RequestCache} */ ("no-store") };
+    const params = new URLSearchParams();
+    if (revision !== undefined && watchInvitations.length <= 32) {
+      params.set("revision", revision);
+      if (watchInvitations.length)
+        params.set("watchInvitations", watchInvitations.join(","));
+    }
     const data = await adminFetch(
-      revision === undefined
-        ? path
-        : `${path}?revision=${encodeURIComponent(revision)}`,
+      params.size ? `${path}?${params}` : path,
       options,
     );
     let cursor = data.cursor;

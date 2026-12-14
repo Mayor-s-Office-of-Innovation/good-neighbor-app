@@ -13,6 +13,8 @@ import {
   trainingPut,
   trainingWrite,
   trainingBumpRevision,
+  trainingAttendanceWrites,
+  trainingPersonAttendance,
 } from "../lib/training-store.js";
 import {
   cleanTrainingValue,
@@ -287,19 +289,25 @@ async function trainingProgress(sessions, providerId) {
 export const trainingSessions = (event) =>
   adminOnly(event, async (body) => {
     if (event.requestContext.http.method === "GET") {
+      const query = event.queryStringParameters;
+      const personId = query?.attendance;
+      if (personId) {
+        if (!uuid.test(personId))
+          return problem(400, "training_invalid_action");
+        const attendance = await trainingPersonAttendance(
+          personId,
+          async () => {
+            const sessions = (await trainingRows(directory)).map(summary);
+            const history = await trainingAttendance(sessions, personId);
+            return history.get(personId) ?? [];
+          },
+        );
+        return jsonResponse(200, { attendance });
+      }
       const sessions = (await trainingRows(directory)).map(summary);
       sessions.sort(
         (a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name),
       );
-      const query = event.queryStringParameters;
-      if (query?.attendance) {
-        if (!uuid.test(query.attendance))
-          return problem(400, "training_invalid_action");
-        const attendance = await trainingAttendance(sessions, query.attendance);
-        return jsonResponse(200, {
-          attendance: attendance.get(query.attendance) ?? [],
-        });
-      }
       if (query?.progress === "1")
         return jsonResponse(
           200,
@@ -447,9 +455,28 @@ export const trainingSession = (event) =>
           ),
         });
       }
-      const { revision, cursor } = event.queryStringParameters ?? {};
-      if (!cursor && revision === String(meta.revision))
-        return jsonResponse(200, { unchanged: true });
+      const { revision, cursor, watchInvitations } =
+        event.queryStringParameters ?? {};
+      if (!cursor && revision === String(meta.revision)) {
+        if (!watchInvitations) return jsonResponse(200, { unchanged: true });
+        const ids = [...new Set(watchInvitations.split(","))];
+        if (ids.length > 32 || ids.some((attendeeId) => !uuid.test(attendeeId)))
+          return problem(400, "training_invalid_action");
+        const records = await Promise.all(
+          ids.map((attendeeId) =>
+            trainingGet(pk, `LIVE#ATTENDEE#${attendeeId}`),
+          ),
+        );
+        const deliveryUpdates = await Promise.all(
+          records
+            .filter((record) => record !== undefined)
+            .map(async (record) => ({
+              id: record.id,
+              ...(await readInvitationDelivery(id, record)),
+            })),
+        );
+        return jsonResponse(200, { unchanged: true, deliveryUpdates });
+      }
       if (cursor && !/^LIVE#(?:ATTENDEE|NOTE)#[0-9a-f-]{36}$/i.test(cursor))
         return problem(400, "training_invalid_action");
       /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandOutput} */
@@ -467,29 +494,10 @@ export const trainingSession = (event) =>
         attendees: await Promise.all(
           records
             .filter((record) => record.sk.startsWith("LIVE#ATTENDEE#"))
-            .map(async (record) => {
-              const attendee = publicRow(record);
-              if (
-                record.invitation &&
-                !["accepted", "manual", "existing"].includes(
-                  record.invitationStatus,
-                )
-              ) {
-                const delivery = await trainingInvitationDelivery(
-                  id,
-                  record.invitation.id,
-                );
-                if (
-                  delivery.invitationStatus === "not_submitted" &&
-                  ["delivery_failed", "delivery_unknown"].includes(
-                    record.invitationStatus,
-                  )
-                )
-                  return attendee;
-                return { ...attendee, ...delivery };
-              }
-              return attendee;
-            }),
+            .map(async (record) => ({
+              ...publicRow(record),
+              ...(await readInvitationDelivery(id, record)),
+            })),
         ),
         notes: records
           .filter((record) => record.sk.startsWith("LIVE#NOTE#"))
@@ -582,6 +590,29 @@ function eventbriteAdditions(roster, contacts) {
     additions.push({ id: randomUUID(), eventbrite: true, details: [contact] });
   }
   return additions;
+}
+
+/** @param {string} sessionId @param {Row} record */
+async function readInvitationDelivery(sessionId, record) {
+  const saved = {
+    invitationStatus: record.invitationStatus,
+    invitedAt: record.invitedAt ?? record.invitation?.createdAt,
+  };
+  if (
+    !record.invitation ||
+    ["accepted", "manual", "existing"].includes(record.invitationStatus)
+  )
+    return saved;
+  const delivery = await trainingInvitationDelivery(
+    sessionId,
+    record.invitation.id,
+  );
+  if (
+    delivery.invitationStatus === "not_submitted" &&
+    ["delivery_failed", "delivery_unknown"].includes(record.invitationStatus)
+  )
+    return saved;
+  return { ...saved, ...delivery };
 }
 
 /** @param {Row} row */
@@ -882,6 +913,7 @@ async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
     trainingPut(attendee),
     ...keys.map((key) => trainingPut({ pk: meta.pk, sk: key })),
     ...personChecks,
+    ...trainingAttendanceWrites(personId, meta, attendee),
   ]);
   return saved ? jsonResponse(201, { attendee: publicRow(attendee) }) : null;
 }

@@ -32,6 +32,7 @@ import {
 import {
   trainingGet,
   trainingBumpRevision,
+  trainingAttendanceWrites,
   trainingPut,
   trainingRows,
   trainingWrite,
@@ -313,6 +314,7 @@ export async function trainingAttendeeAction(event, meta, body) {
           },
         },
         [
+          ...trainingAttendanceWrites(person.personId, meta, attendee),
           {
             ConditionCheck: {
               TableName: getDynamoTableName(),
@@ -453,7 +455,12 @@ export async function trainingAttendeeAction(event, meta, body) {
           [index]: { personId: person.personId, status: "saved" },
         },
       },
-      writes,
+      [
+        ...writes,
+        ...(linkedId
+          ? []
+          : trainingAttendanceWrites(person.personId, meta, attendee)),
+      ],
     );
   }
   if (!attendee.needsInvite && !attendee.invitation)

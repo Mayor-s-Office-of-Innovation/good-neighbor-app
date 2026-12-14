@@ -1520,3 +1520,65 @@ test.each([false, true])(
     expect(document.querySelector("[data-training-match-dialog]")).toBeNull();
   },
 );
+
+test("an open invitation review refreshes when mail completes without a session revision change", async () => {
+  let status = "sending";
+  const attendee = {
+    id: "10000000-0000-4000-8000-000000000011",
+    needsInvite: true,
+    invitation: true,
+    details: [
+      {
+        firstName: "Sample",
+        lastName: "Person",
+        email: "sample@example.invalid",
+        role: "Site manager",
+      },
+    ],
+  };
+  const { api } = await mountAdmin(
+    `/training/${session.id}?view=invitations&invite=${attendee.id}`,
+    {
+      setup: (mock) => {
+        mock.on("GET", /^training\/.*\?roster=1$/, { json: { roster: [] } });
+        mock.on("GET", /^training\/.*\?targets=1$/, {
+          json: { sites: [], providers: [] },
+        });
+        mock.on(
+          "GET",
+          /^training\/[^?]+(?:\?revision=\d+.*)?$/,
+          ({ search }) => ({
+            json: search
+              ? {
+                  unchanged: true,
+                  ...(new URLSearchParams(search).has("watchInvitations")
+                    ? {
+                        deliveryUpdates: [
+                          { id: attendee.id, invitationStatus: status },
+                        ],
+                      }
+                    : {}),
+                }
+              : {
+                  session,
+                  attendees: [{ ...attendee, invitationStatus: status }],
+                  notes: [],
+                },
+          }),
+        );
+      },
+    },
+  );
+  await waitFor(() =>
+    document.querySelector('[data-invitation-status="sending"]'),
+  );
+  expect(document.querySelector('[data-form="invite"]')).toBeTruthy();
+  status = "accepted";
+  await $("training-page").refresh();
+  expect(
+    document.querySelector('[data-invitation-status="accepted"]'),
+  ).toBeTruthy();
+  expect(document.querySelector('[data-form="invite"]')).toBeNull();
+  await $("training-page").refresh();
+  expect(api.calls("GET", /\?revision=1$/)).toHaveLength(1);
+});
