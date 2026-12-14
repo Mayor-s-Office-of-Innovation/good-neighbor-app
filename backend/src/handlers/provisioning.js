@@ -96,6 +96,18 @@ export async function trainingProvisioning(
   return row ? operationResult(id, row) : problem(404, "operation_not_found");
 }
 
+/** Read the delivery checkpoint without sending or changing an invitation.
+ * @param {string} sessionId @param {string} invitationId
+ */
+export async function trainingInvitationDelivery(sessionId, invitationId) {
+  const row = await get(operationKey(`training:${sessionId}`, invitationId));
+  if (!row) return { invitationStatus: "not_submitted" };
+  const { status } = operationBody(invitationId, row);
+  return status === "complete"
+    ? { invitationStatus: "accepted", invitedAt: row.updatedAt }
+    : { invitationStatus: status };
+}
+
 /**
  * Fence a rejected attempt in the same transaction that clears its Training
  * reservation. A retry may have started since the failure was returned.

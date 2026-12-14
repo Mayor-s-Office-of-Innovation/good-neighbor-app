@@ -271,6 +271,16 @@ export const adminApi = {
     adminFetch(`/admin/v1/providers${directory ? "?directory=1" : ""}`),
   trainingSessions: () =>
     adminFetch("/admin/v1/training", { cache: "no-store" }),
+  trainingAttendance: (personId) =>
+    adminFetch(
+      `/admin/v1/training?attendance=${encodeURIComponent(personId)}`,
+      { cache: "no-store" },
+    ),
+  trainingProgress: (providerId) =>
+    adminFetch(
+      `/admin/v1/training?progress=1${providerId ? `&provider=${encodeURIComponent(providerId)}` : ""}`,
+      { cache: "no-store" },
+    ),
   createTraining: (values) =>
     adminFetch("/admin/v1/training", {
       method: "POST",

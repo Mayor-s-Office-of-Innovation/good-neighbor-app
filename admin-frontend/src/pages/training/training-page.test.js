@@ -1337,3 +1337,71 @@ test("reads implicit spreadsheet coordinates and keeps explicit gaps", async () 
   const { rows } = await readWorkbook(zip([...files]));
   expect(rows).toEqual([["A", "B"], [], [undefined, "C"], ["D", "E"]]);
 });
+
+test("progress links from the provider comparison to individual check-in dates", async () => {
+  const provider = {
+    providerId: "sample",
+    name: "Sample Provider",
+    count: 1,
+    latest: "2026-11-02T20:00:00.000Z",
+  };
+  await mountAdmin("/training?view=progress", {
+    setup: (mock) => {
+      mock.on("GET", /^training\?progress=1/, ({ search }) => ({
+        json: {
+          providers: [
+            {
+              ...provider,
+              people: new URLSearchParams(search).has("provider")
+                ? [
+                    {
+                      personId: "sample-person",
+                      name: "Sample Person",
+                      latest: provider.latest,
+                    },
+                  ]
+                : [],
+            },
+          ],
+        },
+      }));
+    },
+  });
+  await click(
+    'training-page a[href="/training?view=progress&provider=sample"]',
+  );
+  await waitFor(() =>
+    document.querySelector('training-page a[href="/managers/sample-person"]'),
+  );
+  expect($('training-page a[href="/managers/sample-person"]').textContent).toBe(
+    "Sample Person",
+  );
+});
+
+test("Progress finds a site and sorts site counts in both directions", async () => {
+  await mountAdmin("/training?view=progress", {
+    setup: (mock) => {
+      mock.on("GET", /^training\?progress=1$/, {
+        json: {
+          providers: [],
+          sites: [
+            { siteId: "a", name: "Alpha", count: 1 },
+            { siteId: "b", name: "Bravo", count: 3 },
+            { siteId: "c", name: "Charlie", count: 0 },
+          ],
+        },
+      });
+    },
+  });
+  const visibleSites = () =>
+    [...document.querySelectorAll("tbody tr:not([hidden]) a")].map(
+      (link) => link.textContent,
+    );
+  await waitFor(() => document.querySelector("[data-sort-count]"));
+  await click("[data-sort-count]");
+  expect(visibleSites()).toEqual(["Bravo", "Alpha", "Charlie"]);
+  await click("[data-sort-count]");
+  expect(visibleSites()).toEqual(["Charlie", "Alpha", "Bravo"]);
+  await fill("[data-progress-search]", "BRAV");
+  expect(visibleSites()).toEqual(["Bravo"]);
+});

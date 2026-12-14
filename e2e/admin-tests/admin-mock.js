@@ -276,6 +276,12 @@ export function adminData() {
  */
 function defaultReply(data, role, request) {
   const { method, path: p, search } = request;
+  if (
+    method === "GET" &&
+    p === "training" &&
+    new URLSearchParams(search).has("attendance")
+  )
+    return { json: { attendance: [] } };
   const exec = pathMatcher(p);
   if (!exec) return badPath;
   const supervisor = role === "compliance-supervisor";

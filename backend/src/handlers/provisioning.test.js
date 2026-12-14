@@ -1586,3 +1586,187 @@ function applyUpdate(update) {
   }
   rows.set(key(update.Key), row);
 }
+
+describe("training attendance and invitation reporting", () => {
+  const ids = [
+    "10000000-0000-4000-8000-000000000001",
+    "10000000-0000-4000-8000-000000000002",
+  ];
+  const personId = "10000000-0000-4000-8000-000000000003";
+
+  it("counts linked check-ins once under the current provider and shows session history", async () => {
+    /** @param {Record<string, any>} row */
+    const seed = (row) => rows.set(key(row), row);
+    for (const [index, id] of ids.entries()) {
+      const date = `2026-11-0${index + 1}`;
+      seed({
+        pk: "TRAINING_SESSIONS",
+        sk: id,
+        id,
+        name: `Workshop ${index}`,
+        date,
+      });
+      seed({
+        pk: `TRAINING#${id}`,
+        sk: "LIVE#ATTENDEE#one",
+        checkedInAt: `${date}T20:00:00.000Z`,
+        ...(index
+          ? { corrections: { 0: { personId, status: "saved" } } }
+          : { personId }),
+        details: [
+          { role: "Site team member", providerId: "former", siteId: "site-a" },
+        ],
+      });
+      seed({
+        pk: `TRAINING#${id}`,
+        sk: "LIVE#ATTENDEE#unlinked",
+        checkedInAt: `${date}T20:00:00.000Z`,
+      });
+    }
+    seed({
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      name: "Sample Person",
+      primaryProviderId: "current",
+    });
+    seed({
+      pk: "PROVIDER_SEARCH#ACTIVE",
+      sk: "former",
+      providerId: "former",
+      name: "Former",
+    });
+    seed({
+      pk: "PROVIDER_SEARCH#ACTIVE",
+      sk: "current",
+      providerId: "current",
+      name: "Current",
+    });
+    seed({
+      pk: "SITE_SEARCH#ACTIVE",
+      sk: "site-a",
+      siteId: "site-a",
+      siteName: "Sample Site",
+      providerId: "former",
+      providerName: "Former",
+    });
+    seed({
+      pk: "SITE_SEARCH#ACTIVE",
+      sk: "site-b",
+      siteId: "site-b",
+      siteName: "Second Site",
+      providerId: "current",
+      providerName: "Current",
+    });
+    const route = "GET /admin/v1/training";
+    const summary = await request(route, {
+      supervisor: true,
+      query: { progress: "1" },
+    });
+    expect(summary.body.providers).toMatchObject([
+      {
+        providerId: "current",
+        count: 1,
+        latest: "2026-11-02T20:00:00.000Z",
+        people: [],
+      },
+      { providerId: "former", count: 0 },
+    ]);
+    expect(summary.body.sites).toMatchObject([
+      { siteId: "site-a", count: 1, latest: "2026-11-02T20:00:00.000Z" },
+      { siteId: "site-b", count: 0 },
+    ]);
+    const detail = await request(route, {
+      supervisor: true,
+      query: { progress: "1", provider: "current" },
+    });
+    expect(detail.body.providers[0].people).toMatchObject([
+      { personId, latest: "2026-11-02T20:00:00.000Z" },
+    ]);
+    const history = await request(route, {
+      supervisor: true,
+      query: { attendance: personId },
+    });
+    expect(
+      history.body.attendance.map(
+        (/** @type {{sessionId:string}} */ entry) => entry.sessionId,
+      ),
+    ).toEqual([...ids].reverse());
+  });
+
+  it("links an older walk-in to a verified directory match without updating the person", async () => {
+    const [id] = ids;
+    const pk = `TRAINING#${id}`;
+    const meta = { pk, sk: "#META", id, revision: 1 };
+    rows.set(key(meta), meta);
+    const person = {
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      status: "active",
+      revision: 2,
+      email,
+    };
+    rows.set(key(person), person);
+    const attendee = {
+      pk,
+      sk: "LIVE#ATTENDEE#one",
+      id: "one",
+      revision: 1,
+      details: [{ email }],
+      originals: [],
+      checkedInAt: "2026-11-01T20:00:00.000Z",
+    };
+    rows.set(key(attendee), attendee);
+    const result = await request("POST /admin/v1/training", {
+      supervisor: true,
+      body: {
+        sessionId: id,
+        action: "linkAttendance",
+        attendeeId: attendee.id,
+        attendeeRevision: 1,
+        personId,
+        personRevision: 2,
+        detailIndex: 0,
+      },
+    });
+    expect(result.status).toBe(200);
+    expect(rows.get(key(attendee))?.corrections).toEqual({
+      0: { personId, status: "linked" },
+    });
+    expect(rows.get(key(person))).toEqual(person);
+  });
+
+  it("reads the mail checkpoint when the attendee outcome is stale without resending", async () => {
+    const [id] = ids;
+    const pk = `TRAINING#${id}`;
+    const meta = { pk, sk: "#META", id };
+    rows.set(key(meta), meta);
+    const invitationId = "10000000-0000-4000-8000-000000000004";
+    const attendee = {
+      pk,
+      sk: "LIVE#ATTENDEE#one",
+      invitationStatus: "pending",
+      invitation: { id: invitationId, payload: { email } },
+    };
+    rows.set(key(attendee), attendee);
+    const hash = createHash("sha256")
+      .update(JSON.stringify([`training:${id}`, invitationId]))
+      .digest("hex");
+    const checkpoint = {
+      pk: `PROVISIONING#${hash}`,
+      sk: "#META",
+      stage: "complete",
+      updatedAt: "2026-11-03T20:00:00.000Z",
+    };
+    rows.set(key(checkpoint), checkpoint);
+    const result = await request("GET /admin/v1/training/{sessionId}", {
+      supervisor: true,
+      params: { sessionId: id },
+    });
+    expect(result.body.attendees).toMatchObject([
+      { invitationStatus: "accepted", invitedAt: checkpoint.updatedAt },
+    ]);
+    expect(sendSiteInvitation).not.toHaveBeenCalled();
+  });
+});

@@ -7,7 +7,11 @@ import {
   matchesProgramManager,
 } from "./program-manager-filter.js";
 import { escapeHtml } from "../../dom.js";
-import { batch311Header, batch311Checkbox } from "./site-311-batch.js";
+import {
+  batch311Button,
+  batch311Header,
+  batch311Checkbox,
+} from "./site-311-batch.js";
 
 /**
  * @typedef {import("../../admin-types.js").AdminState} AdminState
@@ -61,7 +65,7 @@ export function directoryView(state, route) {
       </div>
     </form>
     <div id="directory-results">
-    ${search && section === "sites" && state.capabilities?.createEntities === true ? batch311Header() : ""}
+    ${search && section === "sites" && state.capabilities?.createEntities === true ? batch311Button() + batch311Header() : ""}
     ${search && section !== "provider-managers" ? globalDirectorySearch(state, search) : ""}
     ${section === "provider-managers" ? providerManagerDirectoryView(state, search) : ""}
     ${!search && section === "sites" ? siteDirectory(state, filterParams) : ""}
@@ -134,7 +138,10 @@ function siteDirectory(state, selected) {
         <h2 class="visually-hidden" id="sites-title">Sites</h2>
         <p class="muted">${filtered.length} ${filtered.length === 1 ? "site" : "sites"}</p>
       </div>
-      <a class="btn-link" href="/sites/new" data-route>Add new site</a>
+      <div class="row">
+        ${state.capabilities.createEntities === true ? batch311Button() : ""}
+        <a class="btn-link" href="/sites/new" data-route>Add new site</a>
+      </div>
     </div>
     ${state.capabilities.createEntities === true ? batch311Header() : ""}
     <form id="site-directory-filters" class="directory-filters" aria-label="Filter sites">

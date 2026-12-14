@@ -2387,6 +2387,10 @@ app-toasts {
   }
 }
 
+.places-modal[data-311-list] {
+  width: min(38rem, calc(100vw - 32px));
+}
+
 .site-311-help {
   position: relative;
   justify-self: start;

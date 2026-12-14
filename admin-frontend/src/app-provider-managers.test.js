@@ -25,6 +25,7 @@ const managers = /^providers\/v1\/manager-memberships$/;
 
 /** The Provider page's reads and its manager writes; any other request fails a page test. */
 const providerCalls = [
+  /^GET training\?attendance=[^&]+$/,
   /^GET providers\/[^/]+$/,
   /^GET providers\/[^/]+\/(manager-memberships|grants)$/,
   /^GET people$/,

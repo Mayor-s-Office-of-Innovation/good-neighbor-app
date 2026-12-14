@@ -1,3 +1,4 @@
+import { trainingAttendancePanel } from "../training/training-progress.js";
 import { providerManagerPath } from "../../provider-manager-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml, formatTimestamp } from "../../dom.js";
@@ -61,6 +62,7 @@ export function providerView(state) {
     <nav class="entity-tabs" aria-label="${escapeHtml(t("admin.providerManagers.providerTabs"))}">
       <a href="/providers/${encodeURIComponent(provider.providerId)}?section=details" data-route ${access ? "" : 'aria-current="page"'}>${escapeHtml(t("admin.providerManagers.providerDetails"))}</a>
       ${state.capabilities.manageProviderManagers ? `<a href="/providers/${encodeURIComponent(provider.providerId)}?section=access" data-route ${access ? 'aria-current="page"' : ""}>${escapeHtml(t("admin.providerManagers.appAccess"))}</a>` : ""}
+      <a href="/training?view=progress&amp;provider=${encodeURIComponent(provider.providerId)}" data-route>${escapeHtml(t("training.progress"))}</a>
     </nav>
     ${
       access
@@ -156,6 +158,7 @@ export function providerManagerDetailView(state, membershipId) {
     return `<p role="alert">${escapeHtml(t("admin.providerManagers.notFound"))}</p>`;
   return `<section class="site-page site-record"><nav class="entity-breadcrumb" aria-label="${escapeHtml(t("admin.breadcrumb.label"))}"><a href="/provider-managers" data-route>${escapeHtml(t("admin.providerManagers.title"))}</a><span aria-hidden="true"> › </span><a href="/providers/${encodeURIComponent(state.provider.providerId)}?section=details" data-route>${escapeHtml(state.provider.name)}</a></nav>
     <h1 tabindex="-1">${escapeHtml(manager.name)}</h1>
+    ${trainingAttendancePanel(manager.personId)}
     ${(state.people || []).some((person) => person.personId === manager.personId) ? `<a class="btn-link" href="/managers/${encodeURIComponent(manager.personId)}" data-route>${escapeHtml(t("admin.managers.personProfile"))}</a>` : ""}
     <form id="provider-manager-record-form" class="site-details-form" data-provider-manager-form data-dirty-form>
       <h2>${escapeHtml(t("admin.providerManagers.details"))}</h2>

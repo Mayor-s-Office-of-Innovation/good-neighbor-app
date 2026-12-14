@@ -18,11 +18,18 @@ export async function trainingGet(pk, sk) {
   ).Item;
 }
 
-/** @param {string} pk @param {string} [prefix] */
-export async function trainingRows(pk, prefix) {
+/**
+ * @param {string} pk
+ * @param {string} [prefix]
+ * @param {string} [projection]
+ * @param {Record<string, string>} [names]
+ */
+export async function trainingRows(pk, prefix, projection, names) {
   const { Items } = await queryAllItems({
     TableName: getDynamoTableName(),
     ConsistentRead: true,
+    ProjectionExpression: projection,
+    ExpressionAttributeNames: names,
     KeyConditionExpression: prefix
       ? "pk = :pk AND begins_with(sk, :sk)"
       : "pk = :pk",

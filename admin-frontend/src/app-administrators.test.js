@@ -628,3 +628,38 @@ test("a redraw after the URL moves on still draws the route open() was given", a
   page.render();
   assert.ok(!missing("admin-users-page h1"));
 });
+
+test("a matched contact's prefilled details can be changed before inviting", async () => {
+  const { api } = await openAdminUsersPage("/administrators/new", {
+    setup: (api) => {
+      api.on("POST", /^admin-users\/lookup$/, {
+        json: {
+          profile: {
+            firstName: "Imported",
+            lastName: "Contact",
+            phone: "415-555-0100",
+            departmentId: "d1",
+          },
+        },
+      });
+      api.on("POST", /^admin-users$/, {
+        json: {
+          user: { username: "ivy", email: "ivy@example.org" },
+          invitationStatus: "invited",
+        },
+      });
+    },
+  });
+  await fill('#admin-user-form [name="email"]', "ivy@example.org");
+  const email = $('#admin-user-form [name="email"]');
+  email.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  assert.equal($('#admin-user-form [name="firstName"]').value, "Imported");
+  await fill('#admin-user-form [name="firstName"]', "Ivy");
+  await fill('#admin-user-form [name="phone"]', "415-555-0199");
+  await submit("#admin-user-form");
+  const { body } = api.calls("POST", /^admin-users$/)[0];
+  assert.equal(body.firstName, "Ivy");
+  assert.equal(body.lastName, "Contact");
+  assert.equal(body.editDirectoryProfile, true);
+});

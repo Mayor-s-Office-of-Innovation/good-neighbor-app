@@ -3,6 +3,7 @@ import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
 import { jsonResponse } from "../http.js";
+import { trainingInvitationDelivery } from "./provisioning.js";
 import { assignedSiteIds } from "../lib/assignment-pointers.js";
 import { getPerson } from "../lib/people.js";
 import { adminOnly, adminPrincipal } from "../lib/admin-auth.js";
@@ -152,6 +153,136 @@ async function managerSnapshot(person, manager, selectedSite) {
   return { ...contact, ...(siteId ? { siteId } : {}) };
 }
 
+/**
+ * @param {Row[]} sessions
+ * @param {string} [personId]
+ * @param {Map<string, Map<string, string>>} [siteAttendance]
+ */
+async function trainingAttendance(sessions, personId, siteAttendance) {
+  /** @type {Map<string, {sessionId:string, name:string, checkedInAt:string}[]>} */
+  const attendance = new Map();
+  // Limit concurrent reads and request only fields used by attendance reporting.
+  for (let index = 0; index < sessions.length; index += 8) {
+    const records = await Promise.all(
+      sessions.slice(index, index + 8).map(async (session) => ({
+        session,
+        attendees: await trainingRows(
+          partition(session.id),
+          "LIVE#ATTENDEE#",
+          siteAttendance
+            ? "personId, checkedInAt, corrections, details"
+            : "personId, checkedInAt, corrections",
+        ),
+      })),
+    );
+    for (const { session, attendees } of records) {
+      for (const row of attendees) {
+        if (!row.checkedInAt) continue;
+        if (siteAttendance) {
+          for (const [index, detail] of (row.details ?? []).entries()) {
+            const linked = row.corrections?.[index]?.personId ?? row.personId;
+            if (!linked || !detail.siteId) continue;
+            const people = siteAttendance.get(detail.siteId) ?? new Map();
+            if (row.checkedInAt > (people.get(linked) ?? ""))
+              people.set(linked, row.checkedInAt);
+            siteAttendance.set(detail.siteId, people);
+          }
+        }
+        const linkedPeople = new Set([
+          row.personId,
+          ...Object.values(row.corrections ?? {}).map(
+            (/** @type {Row} */ correction) => correction.personId,
+          ),
+        ]);
+        for (const linked of linkedPeople) {
+          if (!linked || (personId && linked !== personId)) continue;
+          const history = attendance.get(linked) ?? [];
+          const prior = history.find((entry) => entry.sessionId === session.id);
+          if (!prior)
+            history.push({
+              sessionId: session.id,
+              name: session.name,
+              checkedInAt: row.checkedInAt,
+            });
+          else if (prior.checkedInAt < row.checkedInAt)
+            prior.checkedInAt = row.checkedInAt;
+          attendance.set(linked, history);
+        }
+      }
+    }
+  }
+  for (const history of attendance.values())
+    history.sort((a, b) => b.checkedInAt.localeCompare(a.checkedInAt));
+  return attendance;
+}
+
+/** @param {Row[]} sessions @param {string | undefined} providerId */
+async function trainingProgress(sessions, providerId) {
+  /** @type {Map<string, Map<string, string>>} */
+  const siteAttendance = new Map();
+  const [attendance, people, providers, sites] = await Promise.all([
+    trainingAttendance(sessions, undefined, siteAttendance),
+    trainingRows(
+      "PEOPLE",
+      "PERSON#",
+      "personId, #name, primaryProviderId, #status",
+      { "#name": "name", "#status": "status" },
+    ),
+    trainingRows("PROVIDER_SEARCH#ACTIVE"),
+    trainingRows("SITE_SEARCH#ACTIVE"),
+  ]);
+  const byProvider = new Map();
+  for (const person of people) {
+    if (!person.primaryProviderId || person.status === "inactive") continue;
+    const latest = attendance.get(person.personId)?.[0]?.checkedInAt;
+    if (!latest) continue;
+    const group = byProvider.get(person.primaryProviderId) ?? {
+      count: 0,
+      latest: "",
+      people: [],
+    };
+    group.count++;
+    if (latest > group.latest) group.latest = latest;
+    if (providerId === person.primaryProviderId)
+      group.people.push({
+        personId: person.personId,
+        name: person.name,
+        latest,
+      });
+    byProvider.set(person.primaryProviderId, group);
+  }
+  const providerRows = providers
+    .filter((provider) => !providerId || provider.providerId === providerId)
+    .map(({ providerId, name }) => ({
+      providerId,
+      name,
+      count: 0,
+      latest: "",
+      people: [],
+      ...byProvider.get(providerId),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const activePeople = new Set(
+    people
+      .filter((person) => person.status !== "inactive")
+      .map((person) => person.personId),
+  );
+  const siteRows = sites
+    .filter((site) => !providerId || site.providerId === providerId)
+    .map(({ siteId, siteName, providerName }) => {
+      let latest = "";
+      let count = 0;
+      for (const [personId, checkedInAt] of siteAttendance.get(siteId) ?? []) {
+        if (!activePeople.has(personId)) continue;
+        count++;
+        if (checkedInAt > latest) latest = checkedInAt;
+      }
+      return { siteId, name: siteName, providerName, count, latest };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { providers: providerRows, sites: siteRows };
+}
+
 /** @param {Event} event */
 export const trainingSessions = (event) =>
   adminOnly(event, async (body) => {
@@ -160,6 +291,20 @@ export const trainingSessions = (event) =>
       sessions.sort(
         (a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name),
       );
+      const query = event.queryStringParameters;
+      if (query?.attendance) {
+        if (!uuid.test(query.attendance))
+          return problem(400, "training_invalid_action");
+        const attendance = await trainingAttendance(sessions, query.attendance);
+        return jsonResponse(200, {
+          attendance: attendance.get(query.attendance) ?? [],
+        });
+      }
+      if (query?.progress === "1")
+        return jsonResponse(
+          200,
+          await trainingProgress(sessions, query.provider),
+        );
       return jsonResponse(200, { sessions });
     }
     if (body.action !== undefined) {
@@ -319,9 +464,33 @@ export const trainingSession = (event) =>
       );
       return jsonResponse(200, {
         session: summary(meta),
-        attendees: records
-          .filter((record) => record.sk.startsWith("LIVE#ATTENDEE#"))
-          .map(publicRow),
+        attendees: await Promise.all(
+          records
+            .filter((record) => record.sk.startsWith("LIVE#ATTENDEE#"))
+            .map(async (record) => {
+              const attendee = publicRow(record);
+              if (
+                record.invitation &&
+                !["accepted", "manual", "existing"].includes(
+                  record.invitationStatus,
+                )
+              ) {
+                const delivery = await trainingInvitationDelivery(
+                  id,
+                  record.invitation.id,
+                );
+                if (
+                  delivery.invitationStatus === "not_submitted" &&
+                  ["delivery_failed", "delivery_unknown"].includes(
+                    record.invitationStatus,
+                  )
+                )
+                  return attendee;
+                return { ...attendee, ...delivery };
+              }
+              return attendee;
+            }),
+        ),
         notes: records
           .filter((record) => record.sk.startsWith("LIVE#NOTE#"))
           .map(publicRow),
@@ -330,6 +499,7 @@ export const trainingSession = (event) =>
     }
     if (
       body.action === "correct" ||
+      body.action === "linkAttendance" ||
       body.action === "invite" ||
       body.action === "inviteStatus" ||
       body.action === "manualInvite"

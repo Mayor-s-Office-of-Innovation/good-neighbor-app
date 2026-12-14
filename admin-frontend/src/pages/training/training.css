@@ -371,3 +371,54 @@ training-page .training-roster-help-copy p {
 .training-page [data-training-create-status] {
   margin: 0;
 }
+
+.training-page [data-progress-search] {
+  max-inline-size: min(28rem, 100%);
+}
+
+[data-training-progress-table] {
+  min-inline-size: 0;
+  margin-block: var(--wa-space-m);
+}
+
+[data-training-progress-table] table {
+  inline-size: 100%;
+  table-layout: fixed;
+  background: var(--surface);
+}
+
+[data-training-progress-table] thead th:first-child {
+  inline-size: 45%;
+}
+
+[data-training-progress-table] :is(th, td, [data-sort-count]) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-training-progress-table] caption {
+  text-align: start;
+  font-weight: 650;
+}
+
+[data-training-progress-table] :is(caption, th, td, [data-sort-count]) {
+  font-size: var(--wa-font-size-m);
+  line-height: var(--wa-line-height-normal);
+  vertical-align: middle;
+}
+
+[data-training-progress-table] [data-sort-count] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  font-weight: inherit;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  text-align: start;
+}
+
+[data-training-progress-table] .training-progress-sort-arrow {
+  flex: none;
+  font-size: 1.35em;
+  line-height: 1;
+}
