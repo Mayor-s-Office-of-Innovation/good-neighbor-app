@@ -43,9 +43,10 @@
 
 .cl-row {
   width: 100%;
-  /* Web Awesome pins native buttons to the form-control height; these rows
-     are two lines tall. */
+  /* Web Awesome styles native buttons as form controls: pinned height and
+     white-space nowrap. These rows are multi-line text. */
   height: auto;
+  white-space: normal;
   display: flex;
   align-items: center;
   /* Daylight between the title column and the trailing capsule. */
@@ -93,6 +94,7 @@
 
 .cl-row__verb {
   margin-left: auto;
+  white-space: nowrap;
   flex: 0 0 auto;
   min-height: 2.25rem;
   display: inline-flex;
