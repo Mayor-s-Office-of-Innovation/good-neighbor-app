@@ -110,9 +110,10 @@ export async function complianceLetterEmail(
     }
   }
   const to = String(manager.email).trim().toLowerCase();
+  const programManagerEmail = String(generator.email).trim();
   const cc = [
     ...new Set(
-      [String(generator.email), ...providerEmails, ...siteEmails]
+      [programManagerEmail, ...providerEmails, ...siteEmails]
         .map((email) => email.trim().toLowerCase())
         .filter((email) => email && email !== to),
     ),
@@ -122,12 +123,12 @@ export async function complianceLetterEmail(
 
 Please review the attached letter. It explains why the requirements changed and what is expected of your site.
 
-If you have questions, contact your program manager. Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
+Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
 
 - Good Neighbor app team
 
 - For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
-- For Good Neighbor compliance support for your site, please contact your City program manager.
+- For Good Neighbor compliance support for your site, please contact your City program manager at ${programManagerEmail}.
 - If you don't already have access to the Good Neighbor app, contact your site manager.`;
   return {
     providerManagerNames: [...new Set(providerManagerNames)],

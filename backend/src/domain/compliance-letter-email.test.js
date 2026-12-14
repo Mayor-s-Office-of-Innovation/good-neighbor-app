@@ -31,12 +31,12 @@ it("snapshots the selected manager, sender, and active provider managers across 
 
 Please review the attached letter. It explains why the requirements changed and what is expected of your site.
 
-If you have questions, contact your program manager. Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
+Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
 
 - Good Neighbor app team
 
 - For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
-- For Good Neighbor compliance support for your site, please contact your City program manager.
+- For Good Neighbor compliance support for your site, please contact your City program manager at sender@example.org.
 - If you don't already have access to the Good Neighbor app, contact your site manager.`);
   expect(send).toHaveBeenCalledTimes(2);
 });
