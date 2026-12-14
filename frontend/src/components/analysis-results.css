@@ -327,6 +327,51 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
+/* The category icon beside the heading, one size always: a wrapped title
+   fills the block beside it, a one-line title centres on the icon. Everything
+   in em: the heading sizes off --wa-font-size-xl and the icon tracks it. */
+.analysis-card h3:has(.analysis-card__category) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.24em;
+  overflow-wrap: anywhere;
+  padding-left: 2.8em;
+}
+
+.analysis-card h3 .analysis-card__category {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 2.24em;
+  height: 2.24em;
+  overflow: hidden;
+}
+
+.analysis-card h3 .analysis-card__category img {
+  /* Absolute positioning already makes these block boxes; a display here
+     would outrank the single-class theme toggles below. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.analysis-card__category--dark {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--light {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--dark {
+  display: block;
+}
+
 .analysis-card--standard h3 {
   color: var(--text);
 }
@@ -398,6 +443,11 @@ html.wa-dark .analysis-card__clear-copy a {
   display: grid;
   gap: 0.625rem;
   margin-top: 1rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.875rem;
+  border-radius: 0.75rem;
+  background: var(--surface-2);
 }
 
 .analysis-card__question-prompt {
@@ -791,6 +841,14 @@ artifact-photo img {
 
   .analysis-card__media {
     order: 2;
+  }
+
+  /* The question band runs the card's full width on phones. */
+  .analysis-card__question {
+    margin-inline: -1.5rem;
+    width: calc(100% + 3rem);
+    padding-inline: 1.5rem;
+    border-radius: 0;
   }
 
   .analysis-card__actions {
@@ -1397,6 +1455,20 @@ html.wa-dark .analysis-error__illustration {
 }
 .history-card__copy [data-status-ticker="awaitingProof"] > wa-icon {
   margin-top: 0.25rem;
+}
+
+/* "Waiting on you" — open questions gathered above the check trays. The tint
+   is the existing flag amber, paired with the ticker's warning text color. */
+.analysis-tray--waiting .analysis-tray__cards {
+  background: var(--c-flag-bg);
+}
+
+/* "You answered X" — the session's receipt on a card that just left Waiting. */
+.analysis-card__answered {
+  margin: 0.75rem 0 0;
+  color: var(--text-secondary);
+  font-size: var(--wa-font-size-s, 0.875rem);
+  line-height: 1.6;
 }
 
 /* The issue-side complaint jump: a quiet capsule on in-progress cards. */
