@@ -68,6 +68,7 @@ export class AdminSitePage extends HTMLElement {
       assignedUsers: [],
       assignedComplianceManagers: [],
       availableSiteUsers: [],
+      providerManagerAssignments: [],
       siteTerms: [],
       letterEmailHistory: [],
       letterEmailUncertain: false,

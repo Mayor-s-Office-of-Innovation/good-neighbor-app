@@ -308,7 +308,11 @@ export const providerActions = {
       canManage ? adminApi.listPeople() : null,
     ]);
     if (visit !== this.visit) return false;
-    if (people) this.state.people = people.people || [];
+    if (people) {
+      this.state.people = people.people || [];
+      this.state.providerManagerAssignments =
+        people.providerManagerAssignments || [];
+    }
     this.state.provider = data.provider;
     this.state.providerManagers = managers.managers || [];
     this.state.providerManagerEnrollments = managers.enrollments || [];

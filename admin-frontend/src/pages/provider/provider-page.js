@@ -63,6 +63,7 @@ export class AdminProviderPage extends HTMLElement {
       providerManagerGrantErrors: {},
       /** @type {any[]} */
       people: [],
+      providerManagerAssignments: [],
       siteSaveMessage: "",
       /** @type {any} */
       enrollmentCodeView: undefined,

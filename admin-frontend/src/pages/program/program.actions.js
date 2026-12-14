@@ -4,6 +4,7 @@ import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
 import { adminErrorMessage } from "../../admin-error-messages.js";
 import { navigate } from "../../router.js";
+import { saveWithFeedback } from "../../save-feedback.js";
 import {
   formValue,
   showFormSaveError,
@@ -36,7 +37,12 @@ export const programActions = {
    */
   async loadProgram(programId) {
     const visit = this.visit;
-    const data = await adminApi.getProgram(programId);
+    const [data, directory] = await Promise.all([
+      adminApi.getProgram(programId),
+      this.session.capabilities.createEntities
+        ? adminApi.listPeople().catch(() => ({ failed: true }))
+        : null,
+    ]);
     const program = {
       ...data.program,
       sites: data.sites,
@@ -48,6 +54,7 @@ export const programActions = {
     };
     if (visit !== this.visit) return false;
     this.state.program = program;
+    this.staffDirectory = directory;
     return true;
   },
   /** ?addStaff=1 comes from links that send the user here to add staff. */
@@ -120,6 +127,28 @@ export const programActions = {
       throw error;
     }
   },
+  async assignProgramStaff(form) {
+    const programId = this.state.program.programId;
+    const personId = formValue(new FormData(form), "manager-user-id");
+    if (!personId || !this.session.capabilities.createEntities) return;
+    const visit = this.visit;
+    await saveWithFeedback(form, async () => {
+      await adminApi.createProgramUser(programId, { personId });
+      actionFeedback("admin.toast.staffAdded").success();
+      this.catalog.invalidate("managers");
+      try {
+        if (visit === this.visit && (await this.loadProgram(programId))) {
+          this.render();
+          this.querySelector(
+            "[data-assign-program-staff] [data-manager-search]",
+          )?.focus();
+        }
+      } catch (error) {
+        this.reportError(error);
+      }
+    });
+  },
+
   async addProgramStaff(form) {
     const feedback = actionFeedback("admin.toast.staffAdded");
     try {

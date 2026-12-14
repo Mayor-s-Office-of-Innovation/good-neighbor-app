@@ -360,6 +360,9 @@ export const siteRecordActions = {
     const people =
       peopleResult?.people || (sameSite ? this.state.people || [] : []);
     this.state.people = people;
+    if (peopleResult)
+      this.state.providerManagerAssignments =
+        peopleResult.providerManagerAssignments || [];
     if (needsRoster)
       this.state.availableSiteUsers = [
         ...people.map((person) => ({ ...person, userId: person.personId })),

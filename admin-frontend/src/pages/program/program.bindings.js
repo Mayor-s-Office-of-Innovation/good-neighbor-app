@@ -46,6 +46,10 @@ export const programEvents = {
     "[data-remove-extension]": (page, button) => removeExtension(button),
   },
   submit: {
+    "[data-assign-program-staff]": (page, form, event) => {
+      event.preventDefault();
+      void page.assignProgramStaff(asForm(form));
+    },
     "[data-program-details-form]": (page, control, event) => {
       event.preventDefault();
       const form = asForm(control);

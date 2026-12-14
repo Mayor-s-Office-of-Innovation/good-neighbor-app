@@ -11,6 +11,7 @@ import {
   pageText,
   settle,
   submit,
+  tick,
   window,
   missing,
   focused,
@@ -70,6 +71,7 @@ function programData() {
 
 /** The Program page's own reads and saves; any other request fails a page test. */
 const programCalls = [
+  /^GET people$/,
   /^GET programs\/[^/]+$/,
   /^GET sites\/[^/?]+\?roster=1$/,
   /^PATCH programs\/[^/]+$/,
@@ -719,5 +721,59 @@ test("a program page's breadcrumb names the program as the current page", async 
   assert.equal(
     $(`${crumbs} [aria-current="page"]`).textContent,
     t("admin.breadcrumb.program"),
+  );
+});
+
+test("assign existing staff finds both manager roles and links the selected person", async () => {
+  const data = programData();
+  const manager = {
+    personId: "existing-manager",
+    firstName: "Casey",
+    lastName: "Example",
+    email: "casey@example.org",
+    siteManager: true,
+  };
+  data.siteItems.s1.push({
+    type: "managerMembership",
+    personId: manager.personId,
+    status: "active",
+  });
+  const { api } = await openProgramPage("/programs/p1", {
+    data,
+    setup(api) {
+      api.on("GET", /^people$/, {
+        json: {
+          people: [manager],
+          providerManagerAssignments: [
+            { personId: manager.personId, status: "active" },
+          ],
+        },
+      });
+      api.on("POST", /^programs\/p1\/users$/, () => {
+        const user = { ...manager, userId: "new-program-staff" };
+        data.programUsers.p1.push(user);
+        return { json: { user } };
+      });
+    },
+  });
+  const formSelector = "[data-assign-program-staff]";
+  await fill(`${formSelector} [data-manager-search]`, "Casey");
+  await tick(250);
+  const option = $(`${formSelector} [data-manager-option]`);
+  assert.equal(option.closest("li").hidden, false);
+  assert.ok(option.textContent.includes(t("admin.managers.roleSite")));
+  assert.ok(option.textContent.includes(t("admin.managers.roleProvider")));
+  await click(option);
+  await click(`${formSelector} button[type="submit"]`);
+  assert.deepEqual(
+    api.calls("POST", /^programs\/p1\/users$/).map(({ body }) => body),
+    [{ personId: manager.personId }],
+  );
+  assert.ok(staffRow("Casey Example")?.querySelector('a[href="/sites/s1"]'));
+  assert.equal(
+    document.querySelector(
+      `${formSelector} [data-manager-option="existing-manager"]`,
+    ),
+    null,
   );
 });
