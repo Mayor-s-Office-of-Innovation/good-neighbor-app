@@ -159,7 +159,9 @@ function sheet(related, tasks) {
 export function bindComplaintLink(root, { complaint, tasks, onChange }) {
   const section = root.querySelector("[data-complaint-link-section]");
   if (!section) return;
-  const dialog = section.querySelector(".cl-sheet");
+  const dialog = /** @type {HTMLDialogElement | null} */ (
+    section.querySelector(".cl-sheet")
+  );
   const link = (taskId) => {
     if (dialog?.open) dialog.close();
     // The slot itself holds the moment: "Linking…" in place, then the card.
@@ -197,11 +199,18 @@ export function bindComplaintLink(root, { complaint, tasks, onChange }) {
   dialog?.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
   });
-  const search = section.querySelector("[data-sheet-search]");
+  const search = /** @type {HTMLInputElement | null} */ (
+    section.querySelector("[data-sheet-search]")
+  );
   search?.addEventListener("input", () => {
     const query = search.value.trim().toLowerCase();
-    const groups = section.querySelector("[data-sheet-groups]");
-    const results = section.querySelector("[data-sheet-results]");
+    const groups = /** @type {HTMLElement | null} */ (
+      section.querySelector("[data-sheet-groups]")
+    );
+    const results = /** @type {HTMLElement | null} */ (
+      section.querySelector("[data-sheet-results]")
+    );
+    if (!groups || !results) return;
     if (!query) {
       groups.hidden = false;
       results.hidden = true;
@@ -235,7 +244,9 @@ export function bindComplaintLink(root, { complaint, tasks, onChange }) {
  * @param {HTMLElement} root
  */
 export function flashLinked(root) {
-  const flash = root.querySelector(".cl-card__flash");
+  const flash = /** @type {HTMLElement | null} */ (
+    root.querySelector(".cl-card__flash")
+  );
   if (!flash) return;
   flash.hidden = false;
   setTimeout(() => {
