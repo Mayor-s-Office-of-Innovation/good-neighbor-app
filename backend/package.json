@@ -76,7 +76,7 @@
   "devDependencies": {
     "@eslint/js": "9.9.1",
     "@types/aws-lambda": "8.10.145",
-    "@types/node": "26.6.5",
+    "@types/node": "26.6.11",
     "concurrently": "10.0.7",
     "dynamodb-admin": "5.3.3",
     "dynamodb-local": "0.0.38",
