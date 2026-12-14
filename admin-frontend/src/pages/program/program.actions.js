@@ -14,6 +14,21 @@ import { loadProgramStaff } from "./program-staff.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 
 export const programActions = {
+  /** Keep unsaved program details and their version through staff-only redraws. */
+  renderStaffRefresh() {
+    const draftForm = this.querySelector(
+      '#program-details-form[data-is-dirty="true"]',
+    );
+    const draftName = draftForm?.querySelector('[name="program-name"]')?.value;
+    const draftVersion = draftForm?.dataset.expectedUpdatedAt;
+    this.render();
+    if (draftName !== undefined) {
+      const detailsForm = this.querySelector("#program-details-form");
+      detailsForm.querySelector('[name="program-name"]').value = draftName;
+      detailsForm.dataset.expectedUpdatedAt = draftVersion;
+      syncDirtyForm(detailsForm);
+    }
+  },
   async refreshProgramStaff(programId) {
     const visit = this.visit;
     const result = await adminApi.getProgram(programId);
@@ -28,7 +43,7 @@ export const programActions = {
         ...user,
       })),
     };
-    this.render();
+    this.renderStaffRefresh();
   },
   /**
    * Read the Program and its staff; false when open() or leave() ran again first.
@@ -138,7 +153,7 @@ export const programActions = {
       this.catalog.invalidate("managers");
       try {
         if (visit === this.visit && (await this.loadProgram(programId))) {
-          this.render();
+          this.renderStaffRefresh();
           this.querySelector(
             "[data-assign-program-staff] [data-manager-search]",
           )?.focus();
@@ -253,7 +268,8 @@ export const programActions = {
     try {
       const result = await adminApi.updateProgram(program.programId, {
         name: formValue(new FormData(form), "program-name"),
-        expectedUpdatedAt: program.updatedAt || "",
+        expectedUpdatedAt:
+          form.dataset.expectedUpdatedAt ?? program.updatedAt ?? "",
       });
       this.catalog.addProgram(result.program);
       this.catalog.invalidate("managers");

@@ -56,7 +56,7 @@ export function programView(program, canAddStaff = false, directory = null) {
     </div>
     ${
       canAddStaff
-        ? `<form id="program-details-form" data-program-details-form class="site-details-form" data-dirty-form>
+        ? `<form id="program-details-form" data-program-details-form class="site-details-form" data-dirty-form data-expected-updated-at="${escapeHtml(program.updatedAt || "")}">
       ${formInput("program-name", t("admin.programs.name"), program.name, { required: true, autocomplete: "organization" })}
       <button class="btn-primary" type="submit" data-save-button disabled>${escapeHtml(t("common.save"))}</button>
     </form>${discardChangesDialog()}`
