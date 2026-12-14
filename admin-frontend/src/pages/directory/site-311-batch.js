@@ -20,7 +20,11 @@ export function batch311Header() {
     </button>
     <p id="site-311-hint" class="site-311-help__hint" popover>${escapeHtml(t("admin.batch311.hint"))}</p>
   </div>
-  <dialog class="places-modal" data-311-list aria-labelledby="site-311-list-title">
+  <div id="site-311-batch"></div>`;
+}
+
+export function batch311Dialog() {
+  return `<dialog class="places-modal" data-311-list aria-labelledby="site-311-list-title">
     <div class="places-modal__card">
       <h2 class="places-modal__title" id="site-311-list-title">${escapeHtml(t("admin.batch311.fromList"))}</h2>
       <div class="form-grid">
@@ -36,8 +40,7 @@ export function batch311Header() {
         <button type="button" class="btn-outline" data-close-311-list>${escapeHtml(t("common.cancel"))}</button>
       </div>
     </div>
-  </dialog>
-  <div id="site-311-batch"></div>`;
+  </dialog>`;
 }
 
 export function batch311Checkbox(state, site) {

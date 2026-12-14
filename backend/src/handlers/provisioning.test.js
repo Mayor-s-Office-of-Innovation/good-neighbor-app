@@ -1770,3 +1770,105 @@ describe("training attendance and invitation reporting", () => {
     expect(sendSiteInvitation).not.toHaveBeenCalled();
   });
 });
+
+it.each([0, 1, 2])(
+  "handles a roster check-in with %i matching directory people",
+  async (count) => {
+    const affiliation = seedTrainingAffiliations();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const personIds = [
+      "2c252a9b-77ec-4d79-8450-d87be6468c85",
+      "3c252a9b-77ec-4d79-8450-d87be6468c85",
+    ];
+    const pk = `TRAINING#${sessionId}`;
+    const details = {
+      firstName: "Sample",
+      lastName: "Manager",
+      email,
+      phone: "415-555-0199",
+      role: "Site manager",
+      provider: "Example Provider",
+      program: "Example Program",
+      siteName: "Example Site",
+      ...affiliation,
+    };
+    for (const row of [
+      {
+        pk,
+        sk: "#META",
+        id: sessionId,
+        status: "open",
+        revision: 1,
+        groupCount: 1,
+        capacity: 5,
+      },
+      {
+        pk: "TRAINING_SESSIONS",
+        sk: sessionId,
+        id: sessionId,
+        name: "Test training",
+        date: "2026-12-14",
+      },
+      { pk, sk: "ROSTER#0", people: [{ id: attendeeId, details: [details] }] },
+      ...personIds.slice(0, count).map((personId) => ({
+        pk: "PEOPLE",
+        sk: `PERSON#${personId}`,
+        personId,
+        status: "active",
+        revision: 1,
+        firstName: details.firstName,
+        lastName: details.lastName,
+        email,
+        primaryProviderId: affiliation.providerId,
+      })),
+    ])
+      rows.set(key(row), row);
+    const route = "POST /admin/v1/training";
+    const body = {
+      sessionId,
+      action: "checkIn",
+      attendeeId,
+      details: [details],
+    };
+    let checkIn = await request(route, { supervisor: true, body });
+    if (count === 2) {
+      expect(checkIn).toMatchObject({
+        status: 409,
+        body: {
+          error: "training_roster_person_ambiguous",
+          candidates: personIds.map((personId) => ({ personId })),
+        },
+      });
+      expect(rows.has(key({ pk, sk: `LIVE#ATTENDEE#${attendeeId}` }))).toBe(
+        false,
+      );
+      const wrongPerson = await request(route, {
+        supervisor: true,
+        body: { ...body, personId: "4c252a9b-77ec-4d79-8450-d87be6468c85" },
+      });
+      expect(wrongPerson).toMatchObject({
+        status: 409,
+        body: { error: "training_person_mismatch" },
+      });
+      checkIn = await request(route, {
+        supervisor: true,
+        body: { ...body, personId: personIds[1] },
+      });
+    }
+    expect(checkIn.status).toBe(201);
+    const personId = personIds[count - 1];
+    expect(checkIn.body.attendee.personId).toBe(personId);
+    if (personId) {
+      expect(rows.has(key({ pk, sk: `PERSON_ID#${personId}` }))).toBe(true);
+      const history = await request("GET /admin/v1/training", {
+        supervisor: true,
+        query: { attendance: personId },
+      });
+      expect(history.body.attendance).toMatchObject([{ sessionId }]);
+    }
+    const replay = await request(route, { supervisor: true, body });
+    expect(replay.status).toBe(200);
+    expect(replay.body.attendee.personId).toBe(personId);
+  },
+);

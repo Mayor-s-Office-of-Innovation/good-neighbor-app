@@ -1405,3 +1405,118 @@ test("Progress finds a site and sorts site counts in both directions", async () 
   await fill("[data-progress-search]", "BRAV");
   expect(visibleSites()).toEqual(["Bravo"]);
 });
+
+test.each([false, true])(
+  "a roster check-in prompts only for an ambiguous directory match (%s)",
+  async (ambiguous) => {
+    const details = {
+      firstName: "Sample",
+      lastName: "Manager",
+      email: "shared@example.invalid",
+      phone: "+1 (415) 555-0100",
+      role: "Site manager",
+      provider: "Example Provider",
+      program: "Example Program",
+      siteName: "Example Site",
+      siteId: "s1",
+      providerId: "v1",
+      programId: "p1",
+    };
+    const roster = [{ id: "rostered", details: [details] }];
+    const candidates = [
+      {
+        personId: "person-1",
+        firstName: "Sample",
+        lastName: "One",
+        email: details.email,
+        primaryProviderId: "v1",
+      },
+      {
+        personId: "person-2",
+        firstName: "Sample",
+        lastName: "Two",
+        email: details.email,
+        primaryProviderId: "v2",
+      },
+    ];
+    const { api } = await mountAdmin(`/training/${session.id}`, {
+      setup: (mock) => {
+        mock.on("GET", /^training\/.*\?roster=1$/, { json: { roster } });
+        mock.on("GET", /^training\/.*\?managers=1$/, {
+          json: { managers: [] },
+        });
+        mock.on("GET", /^training\/.*\?targets=1$/, {
+          json: {
+            providers: [
+              { providerId: "v1", name: details.provider },
+              { providerId: "v2", name: "Other Provider" },
+            ],
+            sites: [
+              {
+                siteId: "s1",
+                name: details.siteName,
+                providerId: "v1",
+                leadProgramId: "p1",
+              },
+            ],
+          },
+        });
+        mock.on("GET", /^sites\/s1\?view=settings$/, {
+          json: {
+            items: [{ sk: "#META", providerId: "v1", leadProgramId: "p1" }],
+          },
+        });
+        mock.on("GET", /^programs$/, {
+          json: {
+            programs: [
+              { programId: "p1", name: details.program, providerId: "v1" },
+            ],
+          },
+        });
+        mock.on("GET", /^training\/[^?]+$/, {
+          json: { session, attendees: [], notes: [] },
+        });
+        mock.on("POST", /^training$/, ({ body }) =>
+          ambiguous && !body.personId
+            ? {
+                status: 409,
+                json: { error: "training_roster_person_ambiguous", candidates },
+              }
+            : {
+                json: {
+                  attendee: {
+                    id: "rostered",
+                    personId: body.personId ?? "person-1",
+                  },
+                },
+              },
+        );
+      },
+    });
+    await waitFor(() => document.querySelector('wa-input[name="search"]'));
+    await fill('wa-input[name="search"]', "Sample");
+    await click('[data-action="review"]');
+    await waitFor(() => document.querySelector('[data-form="checkIn"]'));
+    await waitFor(
+      () => !$('[data-form="checkIn"] button[type="submit"]').disabled,
+    );
+    await submit('[data-form="checkIn"]');
+    if (ambiguous) {
+      await waitFor(() =>
+        document.querySelector("[data-training-match-dialog]"),
+      );
+      expect(api.calls("POST", /^training$/)).toHaveLength(1);
+      const dialog = $("[data-training-match-dialog]");
+      expect(dialog.textContent).toContain("Other Provider");
+      await click('[data-training-match-dialog] input[value="person-2"]');
+      dialog.close("existing");
+      await waitFor(() => api.calls("POST", /^training$/).length === 2);
+      expect(api.calls("POST", /^training$/)[1].body.personId).toBe("person-2");
+    }
+    await waitFor(
+      () => new URLSearchParams(location.search).get("view") === "attendance",
+    );
+    expect(api.calls("POST", /^training$/)).toHaveLength(ambiguous ? 2 : 1);
+    expect(document.querySelector("[data-training-match-dialog]")).toBeNull();
+  },
+);

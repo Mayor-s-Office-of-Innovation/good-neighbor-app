@@ -649,37 +649,33 @@ async function checkIn(meta, body) {
     !details.every((detail) => trainingCheckInRoles.includes(detail.role))
   )
     return problem(400, "training_invalid_details");
-  const personId = String(body.personId ?? "");
-  if (personId && !uuid.test(personId))
+  const requestedPersonId = String(body.personId ?? "");
+  if (requestedPersonId && !uuid.test(requestedPersonId))
     return problem(400, "training_invalid_details");
+  let personId = requestedPersonId;
   const identity = trainingIdentity(details[0]);
   const keys = [
     `IDENTITY#${createHash("sha256").update(identity).digest("hex")}`,
-    ...(personId ? [`PERSON_ID#${personId}`] : []),
   ];
+  if (requestedPersonId) keys.push(`PERSON_ID#${requestedPersonId}`);
+  /** @param {Row} attendee */
+  const sameCheckIn = (attendee) =>
+    (!requestedPersonId || attendee.personId === requestedPersonId) &&
+    JSON.stringify(attendee.details.map(trainingDetails)) ===
+      JSON.stringify(details);
   const prior = async () => {
     const existing = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
-    if (existing) {
-      const same =
-        (existing.personId ?? "") === personId &&
-        JSON.stringify(existing.details.map(trainingDetails)) ===
-          JSON.stringify(details);
-      return same
+    if (existing)
+      return sameCheckIn(existing)
         ? jsonResponse(200, { attendee: publicRow(existing) })
         : problem(409, "training_already_checked_in");
-    }
     const claimed = await Promise.all(
       keys.map((key) => trainingGet(meta.pk, key)),
     );
     if (claimed.some(Boolean)) {
       // The first read may have preceded the winning transaction for this ID.
       const winner = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
-      if (
-        winner &&
-        (winner.personId ?? "") === personId &&
-        JSON.stringify(winner.details.map(trainingDetails)) ===
-          JSON.stringify(details)
-      )
+      if (winner && sameCheckIn(winner))
         return jsonResponse(200, { attendee: publicRow(winner) });
       return problem(409, "training_already_checked_in");
     }
@@ -690,9 +686,57 @@ async function checkIn(meta, body) {
     const duplicate = await prior();
     if (duplicate) return duplicate;
     if (meta.status !== "open") return problem(409, "training_closed");
-    roster ??= (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
-      chunk.people.map(eligibleRosterPerson),
-    );
+    if (!roster) {
+      roster = (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
+        chunk.people.map(eligibleRosterPerson),
+      );
+      if (roster.some((record) => record.id === id)) {
+        const candidates = (
+          await trainingRows(
+            "PEOPLE",
+            "PERSON#",
+            "personId, firstName, lastName, email, primaryProviderId, primaryProgramId, #status",
+            { "#status": "status" },
+          )
+        ).filter(
+          (person) =>
+            person.status === "active" &&
+            String(person.email ?? "")
+              .trim()
+              .toLowerCase() === details[0].email,
+        );
+        if (requestedPersonId) {
+          if (
+            !candidates.some((person) => person.personId === requestedPersonId)
+          )
+            return problem(409, "training_person_mismatch");
+        } else if (candidates.length > 1) {
+          return jsonResponse(409, {
+            error: "training_roster_person_ambiguous",
+            candidates: candidates.map(
+              ({
+                personId,
+                firstName,
+                lastName,
+                email,
+                primaryProviderId,
+                primaryProgramId,
+              }) => ({
+                personId,
+                firstName,
+                lastName,
+                email,
+                primaryProviderId,
+                primaryProgramId,
+              }),
+            ),
+          });
+        } else if (candidates.length === 1) {
+          personId = candidates[0].personId;
+          keys.push(`PERSON_ID#${personId}`);
+        }
+      }
+    }
     const result = await tryCheckIn(
       meta,
       id,
@@ -760,13 +804,39 @@ async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
   )
     return problem(400, "training_affiliations_invalid");
   let managerOriginal;
+  /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
+  const personChecks = [];
   if (personId) {
-    if (!uuid.test(personId) || baseline)
-      return problem(400, "training_invalid_details");
     const person = await getPerson(personId);
-    const manager = person && managerDetails(person);
-    if (!manager) return problem(409, "training_person_mismatch");
-    managerOriginal = await managerSnapshot(person, manager, details[0].siteId);
+    if (baseline) {
+      if (
+        person?.status !== "active" ||
+        String(person.email ?? "")
+          .trim()
+          .toLowerCase() !== details[0].email
+      )
+        return problem(409, "training_person_mismatch");
+      personChecks.push({
+        ConditionCheck: {
+          TableName: getDynamoTableName(),
+          Key: { pk: person.pk, sk: person.sk },
+          ConditionExpression: "#status = :active AND email = :email",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":active": "active",
+            ":email": person.email,
+          },
+        },
+      });
+    } else {
+      const manager = person && managerDetails(person);
+      if (!manager) return problem(409, "training_person_mismatch");
+      managerOriginal = await managerSnapshot(
+        person,
+        manager,
+        details[0].siteId,
+      );
+    }
   }
   if (
     !baseline &&
@@ -811,6 +881,7 @@ async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
     trainingPut({ ...meta, revision: meta.revision + 1 }, meta.revision),
     trainingPut(attendee),
     ...keys.map((key) => trainingPut({ pk: meta.pk, sk: key })),
+    ...personChecks,
   ]);
   return saved ? jsonResponse(201, { attendee: publicRow(attendee) }) : null;
 }

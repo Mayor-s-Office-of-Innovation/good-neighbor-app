@@ -107,6 +107,11 @@ async function parseAdminResponse(path, init) {
       /** @type {any} */ (err).detail = body.message;
     }
     if (body?.report) /** @type {any} */ (err).report = body.report;
+    if (
+      body?.error === "training_roster_person_ambiguous" &&
+      Array.isArray(body.candidates)
+    )
+      /** @type {any} */ (err).candidates = body.candidates;
     throw err;
   }
   return body;

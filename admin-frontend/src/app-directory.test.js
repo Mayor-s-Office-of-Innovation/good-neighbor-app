@@ -763,3 +763,33 @@ test("a pasted 311 list stages only matched sites and requires a separate save",
   assert.equal(api.calls("PUT", /deliberate-311$/).length, 1);
   assert.equal(api.data.sites[0].deliberate311ProductionEnabled, false);
 });
+
+test("a pending manager search refresh preserves the open 311 modal and its preview", async () => {
+  /** @type {ReturnType<typeof holdPeople>} */
+  let held;
+  const { api } = await openDirectoryPage("/sites?q=Alex", {
+    setup: (api) => (held = holdPeople(api)),
+  });
+  const site = api.data.sites[0];
+  await click("[data-open-311-list]");
+  await fill("[data-311-input]", site.name);
+  await click("[data-preview-311]");
+  const dialog = $("dialog[data-311-list]");
+  held.release();
+  await settle();
+  assert.equal(
+    $(resultStatus).textContent,
+    t("admin.directory.resultCount", { count: 1 }),
+  );
+  assert.equal($("dialog[data-311-list]"), dialog);
+  assert.equal(dialog.open, true);
+  assert.equal($("[data-311-input]").value, site.name);
+  assert.equal(
+    $("[data-preview-311]").textContent,
+    t("admin.batch311.confirmMatches"),
+  );
+  await click("[data-preview-311]");
+  assert.equal(dialog.open, false);
+  await click("[data-save-311]");
+  assert.equal(api.data.sites[0].deliberate311ProductionEnabled, false);
+});

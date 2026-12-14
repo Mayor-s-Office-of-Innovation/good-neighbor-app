@@ -9,6 +9,7 @@ import {
 import { escapeHtml } from "../../dom.js";
 import {
   batch311Button,
+  batch311Dialog,
   batch311Header,
   batch311Checkbox,
 } from "./site-311-batch.js";
@@ -72,6 +73,7 @@ export function directoryView(state, route) {
     ${!search && section === "providers" ? providerDirectory(state.providers) : ""}
     ${!search && section === "managers" ? siteManagerDirectory(state, { program: params.get("program") || "", site: params.get("site") || "" }, search) : ""}
     </div>
+    ${section === "sites" && state.capabilities.createEntities === true ? batch311Dialog() : ""}
   </section>`;
 }
 

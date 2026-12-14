@@ -1335,12 +1335,42 @@ class TrainingPage extends HTMLElement {
   async finishCheckIn({ id, details, personId }) {
     if (this.data.session.status !== "open") throw new Error("training_closed");
     const visit = this.visit;
-    const { attendee } = await adminApi.saveTraining(this.route.id, {
-      action: "checkIn",
-      attendeeId: id,
-      details,
-      personId,
-    });
+    const values = { action: "checkIn", attendeeId: id, details, personId };
+    let result;
+    try {
+      result = await adminApi.saveTraining(this.route.id, values);
+    } catch (error) {
+      if (
+        error.message !== "training_roster_person_ambiguous" ||
+        !error.candidates?.length
+      )
+        throw error;
+      if (visit !== this.visit) return;
+      const directory = this.selection?.directory;
+      const choice = await this.confirmAttendee(
+        error.candidates.map((person) => ({
+          id: person.personId,
+          details: [
+            {
+              ...person,
+              provider: directory?.providers.find(
+                (row) => row.providerId === person.primaryProviderId,
+              )?.name,
+              program: directory?.programs.find(
+                (row) => row.programId === person.primaryProgramId,
+              )?.name,
+            },
+          ],
+        })),
+        { roster: true },
+      );
+      if (!choice || visit !== this.visit) return;
+      result = await adminApi.saveTraining(this.route.id, {
+        ...values,
+        personId: choice,
+      });
+    }
+    const { attendee } = result;
     if (visit !== this.visit) return;
     this.selection = null;
     if (attendee.needsInvite) {
@@ -1348,7 +1378,7 @@ class TrainingPage extends HTMLElement {
     } else this.switchView("attendance");
   }
 
-  confirmAttendee(candidates) {
+  confirmAttendee(candidates, { roster = false } = {}) {
     const singleMatch = candidates.length === 1 ? candidates[0] : null;
     const template = document.createElement("template");
     template.innerHTML = `<dialog class="places-modal" data-training-match-dialog aria-labelledby="training-match-title">
@@ -1357,7 +1387,7 @@ class TrainingPage extends HTMLElement {
         <div class="training-match-options">${candidates
           .map((record) => {
             const details = record.details[0];
-            const contact = `<span><strong>${h(name(details))}</strong> ${h(details.email ?? "")}</span>`;
+            const contact = `<span><strong>${h(name(details))}</strong> ${h([details.email, details.provider, details.program].filter(Boolean).join(" · "))}</span>`;
             return singleMatch
               ? contact
               : `<label><input type="radio" name="candidate" value="${h(record.id)}">${contact}</label>`;
@@ -1365,7 +1395,7 @@ class TrainingPage extends HTMLElement {
           .join("")}</div>
         <div class="places-modal__actions">
           <button type="submit" class="btn-primary" value="existing" ${singleMatch ? "" : "disabled"}>${tr("checkInMatch")}</button>
-          <button type="submit" class="btn-secondary" value="different">${tr("differentPerson")}</button>
+          <button type="submit" class="btn-secondary" value="${roster ? "cancel" : "different"}">${tr(roster ? "cancel" : "differentPerson")}</button>
         </div>
       </form>
     </dialog>`;
