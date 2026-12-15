@@ -160,16 +160,14 @@ export async function trainingPersonAttendance(personId, loadLegacy) {
     const TableName = getDynamoTableName();
     for (let index = 0; index < history.length; index += 8) {
       await Promise.all(
-        history
-          .slice(index, index + 8)
-          .map((entry) =>
-            ddb.send(
-              new PutCommand({
-                TableName,
-                Item: attendanceItem(personId, entry),
-              }),
-            ),
+        history.slice(index, index + 8).map((entry) =>
+          ddb.send(
+            new PutCommand({
+              TableName,
+              Item: attendanceItem(personId, entry),
+            }),
           ),
+        ),
       );
     }
     await ddb.send(new PutCommand({ TableName, Item: marker }));
