@@ -10,7 +10,6 @@ import { capturePhoto } from "./capture-photo.templates.js";
 import { needsResolutionProof } from "../domain/home-tasks.js";
 import { artifactPhoto } from "./artifact-photo.templates.js";
 import { cardDescription } from "./card-description.js";
-import { categoryIconMarkup, matchCategory } from "./category-icon.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import { statusTickerMarkup } from "./status-ticker.js";
 import { duplicateUiEnabled } from "../services/feature-flags.js";
@@ -20,7 +19,6 @@ import {
 } from "./duplicate-issue.templates.js";
 import { localizedAnalyzerText } from "../i18n/analyzer.js";
 import { taskRoute } from "../domain/task-route.js";
-import { complaintsLinkedTo } from "../domain/complaint-links.js";
 import { taskActionLabel } from "../domain/task-action-labels.js";
 import { historyDuration, historyEnteredAt } from "../domain/task-history.js";
 import "./analysis-results.css";
@@ -629,7 +627,6 @@ function renderAnalysisCardEntries(
             actionKind: task.kind || "",
             phoneNumber: task.phoneNumber || "",
             tickerTask: task,
-            categorySource: condition,
             taskId: task.taskId || "",
             conditionId: task.conditionId || condition.conditionId || "",
             metaLabel: newTaskMetaLabel(task),
@@ -737,7 +734,6 @@ function conditionEvidenceCard(item, sessionCheckId, condition) {
     conditionId: condition.conditionId || "",
     editableDescription: condition.description || "",
     question: condition.needsAnswer,
-    categorySource: condition,
   });
 }
 
@@ -853,36 +849,6 @@ export function taskAnalysisCard({
     shortId: taskDisplayReference(task),
     filingNote: readOnly ? "" : filing311FailureMessage(task),
   });
-}
-
-/**
- * The issue side of a complaint link: in-progress cards carry a quiet jump
- * to the complaint(s) a neighbor logged about this problem. To-do cards do
- * not — there is nothing being done yet to show.
- * @param {Record<string, any>} task
- */
-function linkedComplaintButton(task) {
-  const ids = complaintsLinkedTo(task.taskId || "");
-  if (!ids.length) return "";
-  const href =
-    ids.length === 1
-      ? `/complaints/${encodeURIComponent(ids[0])}`
-      : "/complaints";
-  return html`<a
-    class="btn-card analysis-card__complaint"
-    href="${escapeAttr(href)}"
-  >
-    <wa-icon name="link" aria-hidden="true"></wa-icon
-    ><span
-      >${escapeHtml(
-        t(
-          ids.length > 1
-            ? "complaintLink.viewComplaints"
-            : "complaintLink.viewComplaint",
-        ),
-      )}</span
-    >
-  </a>`;
 }
 
 /**
@@ -1171,7 +1137,6 @@ function completedEvidenceCard(
     includeDelete = includeEditDelete,
     isNew = true,
     tickerTask = null,
-    categorySource = null,
     createdAt = item.uploadedAt || item.createdAt || "",
     shortId = "",
     footerTimeLabel = "",
@@ -1191,11 +1156,6 @@ function completedEvidenceCard(
       : actionKind === "escalation"
         ? " analysis-card__primary--escalation"
         : "";
-  const category = matchCategory(tickerTask) || matchCategory(categorySource);
-  const headingIcon = categoryIconMarkup(
-    category?.[0],
-    "analysis-card__category",
-  );
   const analysisId = item.analysis?.sourceAnalysis?.analysisId || "";
   const artifactId = item.analysis?.artifactId || "";
   const checkId =
@@ -1246,7 +1206,7 @@ function completedEvidenceCard(
         <div class="analysis-card__layout">
           <div class="analysis-card__content">
             <p class="analysis-card__place">${escapeHtml(cardPlace(item))}</p>
-            <h3>${headingIcon}${escapeHtml(heading)}</h3>
+            <h3>${escapeHtml(heading)}</h3>
             ${duplicateNote
               ? html`<p class="analysis-card__duplicate-note">
                     ${t("duplicate.note", { issue: "\uFFFC" })
@@ -1306,9 +1266,6 @@ function completedEvidenceCard(
                 >
                   ${escapeHtml(t("taskUpdate.markResolved"))}
                 </button>`
-              : ""}
-            ${!readOnly && tickerTask?.status === "in_progress"
-              ? linkedComplaintButton(tickerTask)
               : ""}
             ${filingNote
               ? html`<p class="analysis-card__filing-note">
