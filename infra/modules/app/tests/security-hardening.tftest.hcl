@@ -348,6 +348,14 @@ run "storage_and_transport_hardening" {
   }
 
   assert {
+    condition = (
+      aws_cognito_user_pool.users.user_pool_tier == "PLUS"
+      && one(aws_cognito_user_pool.users.user_pool_add_ons).advanced_security_mode == "AUDIT"
+    )
+    error_message = "Cognito must record authentication events in Plus audit-only mode."
+  }
+
+  assert {
     condition     = contains(one(aws_cognito_user_pool.users.user_attribute_update_settings).attributes_require_verification_before_update, "email")
     error_message = "Cognito user pool must require email verification before updating an email attribute."
   }
