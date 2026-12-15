@@ -407,3 +407,9 @@
 .complaints__list :focus-visible {
   scroll-margin-block-start: var(--complaints-header-height, 18rem);
 }
+
+.complaint-row__linked {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  vertical-align: -0.08em;
+}

@@ -40,7 +40,7 @@ test.describe("today view", () => {
 
       await trigger.click();
       await refreshHome(page);
-      await page.locator(".home-lead").click({ position: { x: 1, y: 1 } });
+      await page.locator(".home-identity__site").click();
       await expect(menu).toBeHidden();
       await trigger.click();
       await care.focus();
