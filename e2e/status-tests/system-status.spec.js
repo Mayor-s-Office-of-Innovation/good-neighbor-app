@@ -4,6 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 const sampleSite = {
   siteId: "one",
   name: "Example Site",
+  providerName: "Example & Partners",
   counts: {
     submissions: 2,
     checks: 2,
@@ -106,6 +107,7 @@ test("supervisor navigation, status drilldowns, filters and previews", async ({
   await expect(page.locator("#status-title")).toHaveText(
     t("admin.status.title"),
   );
+  await expect(page.locator(".status-page .site-back-link")).toHaveCount(0);
   await expect(page.locator(".status-row")).toHaveCount(8);
   await page.screenshot({
     path: "/tmp/system-status-overview.png",
@@ -143,6 +145,64 @@ test("manager cannot open status or see its navigation link", async ({
   await expect(page).toHaveURL(/\/sites$/);
   await expect(page.locator("system-status-view")).toHaveCount(0);
   await expect(page.locator('a[href="/system-status"]')).toHaveCount(0);
+});
+test("sorts by submissions and returns to Status from both health views", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route("**/admin/v1/system-status", (route) =>
+    route.fulfill({
+      json: {
+        ...summary,
+        sites: [
+          sampleSite,
+          {
+            ...sampleSite,
+            siteId: "two",
+            name: "Alpha",
+            counts: { ...sampleSite.counts, submissions: 0 },
+          },
+          { ...sampleSite, siteId: "three", name: "Zulu" },
+        ],
+      },
+    }),
+  );
+  await page.goto("/system-status/network");
+  const names = page.locator(".status-site-heading h3");
+  await expect(names).toHaveText(["Example Site", "Zulu", "Alpha"]);
+  await expect(page.locator(".status-site-identity small").first()).toHaveText(
+    sampleSite.providerName,
+  );
+  const sort = page.locator("#status-sort");
+  const width = () => sort.evaluate((element) => element.clientWidth);
+  const activityWidth = await width();
+  await sort.click();
+  await page.getByRole("option", { name: t("admin.status.siteName") }).click();
+  await expect.poll(width).toBeLessThan(activityWidth);
+  await sort.click();
+  await page
+    .getByRole("option", { name: t("admin.status.fewestSubmissions") })
+    .click();
+  await expect(names).toHaveText(["Alpha", "Example Site", "Zulu"]);
+  await sort.click();
+  await page
+    .getByRole("option", { name: t("admin.status.mostSubmissions") })
+    .click();
+  await expect(names).toHaveText(["Example Site", "Zulu", "Alpha"]);
+  const back = page.locator("#status-panel-status").getByRole("link", {
+    name: t("admin.status.back"),
+  });
+  await expect(back).toHaveText("");
+  await back.press("Enter");
+  await expect(page.locator("#status-row-network")).toBeVisible();
+  await page.locator("#status-row-analysis").click();
+  await expect(names).toHaveText(["Alpha", "Example Site", "Zulu"]);
+  await expect(back).toBeVisible();
+  await page.locator("#status-tab-control").click();
+  await expect(page.locator("a[data-status-route]")).toHaveCount(0);
+  await page.locator("#status-tab-status").click();
+  await expect(page).toHaveURL(/\/system-status$/);
+  await expect(page.locator("#status-row-analysis")).toBeVisible();
 });
 test("health view is accessible and fits mobile", async ({ page }) => {
   await setup(page);
@@ -184,9 +244,23 @@ test("health indicators explain their thresholds on hover and focus", async ({
   await expect(analysis).not.toHaveAttribute("open", "");
   for (const kind of ["network", "analysis"]) {
     await page.goto(`/system-status/${kind}`);
-    await expect(page.locator(".status-page")).toContainText(
-      t("admin.status.today"),
+    await expect(page.locator("h1#status-title")).toHaveText(
+      t("admin.status.title"),
     );
+    await expect(
+      page.locator(".status-detail-heading .site-back-link + h2"),
+    ).toHaveText(t(`admin.status.${kind}`));
+    const info = page.locator(
+      ".status-detail-header .status-updated #status-window-info",
+    );
+    const tooltip = page.locator('wa-tooltip[for="status-window-info"]');
+    await info.hover();
+    await expect(tooltip).toHaveAttribute("open", "");
+    await expect(tooltip).toHaveText(t("admin.status.today"));
+    await page.keyboard.press("Escape");
+    await expect(tooltip).not.toHaveAttribute("open", "");
+    await info.focus();
+    await expect(tooltip).toHaveAttribute("open", "");
   }
 });
 

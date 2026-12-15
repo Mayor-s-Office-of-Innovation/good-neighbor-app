@@ -60,7 +60,7 @@ class SystemStatus extends HTMLElement {
   controlLoading = false;
   controlSaving = false;
   filter = "all";
-  sort = "name";
+  sorts = new Map([["network", "descending"]]);
   pages = new Map();
   busySites = new Map();
   generations = new Map();
@@ -79,7 +79,9 @@ class SystemStatus extends HTMLElement {
     this.pages = this.viewPages.get(kind) || new Map();
     this.filter = "all";
     this.render();
-    this.querySelector("#status-title")?.focus();
+    this.querySelector(
+      this.kind ? "#status-detail-title" : "#status-title",
+    )?.focus();
   }
 
   connectedCallback() {
@@ -152,7 +154,7 @@ class SystemStatus extends HTMLElement {
         this.controlDraft === this.control?.enabled;
     }
     if (event.target.id === "status-sort") {
-      this.sort = event.target.value;
+      this.sorts.set(this.kind, event.target.value);
       this.render();
     }
   };
@@ -172,6 +174,11 @@ class SystemStatus extends HTMLElement {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.dataset.statusTab) {
+      if (this.kind && button.dataset.statusTab === "status") {
+        this.tab = "status";
+        navigate("/system-status");
+        return;
+      }
       this.tab = button.dataset.statusTab;
       this.render();
       this.querySelector(`#status-tab-${this.tab}`)?.focus();
@@ -433,12 +440,27 @@ class SystemStatus extends HTMLElement {
       data.sites.reduce((n, site) => n + site.counts[kind], 0);
     const row = (kind, value, state) =>
       `<a id="status-row-${kind}" class="status-row" data-status-route href="/system-status/${kind}">${state ? dot(kind, state) : ""}<span class="status-row-title">${label(kind)}</span><span class="status-row-value">${value}</span><span aria-hidden="true">›</span></a>${state ? `<wa-tooltip for="status-row-${kind}">${label(`${kind}Tooltip.${state}`)}</wa-tooltip>` : ""}`;
-    this.innerHTML = `<section class="status-page" aria-labelledby="status-title"><a class="site-back-link" data-status-route href="${this.kind ? "/system-status" : "/sites"}">‹ ${this.kind ? label("title") : e(t("admin.breadcrumb.admin"))}</a><div class="panel__head"><h1 id="status-title" tabindex="-1">${label(this.kind || "title")}</h1><button class="btn-icon status-refresh" id="status-refresh" type="button" aria-busy="${this.loading}" aria-disabled="${this.loading}" aria-label="${label("refresh")}" title="${label("refresh")}"><wa-icon name="rotate" aria-hidden="true"></wa-icon></button></div>
+    const updated = data
+      ? e(t("admin.status.updated", { time: formatTime(data.now) }))
+      : "";
+    const windowText = label(
+      this.kind === "network" ? "networkWindow" : "today",
+    );
+    const backLink = `<a class="site-back-link" data-status-route href="/system-status" aria-label="${label("back")}" title="${label("back")}"><wa-icon name="chevron-left" aria-hidden="true"></wa-icon></a>`;
+    this.innerHTML = `<section class="status-page" aria-labelledby="status-title"><div class="panel__head"><h1 id="status-title" tabindex="-1">${label("title")}</h1><button class="btn-icon status-refresh" id="status-refresh" type="button" aria-busy="${this.loading}" aria-disabled="${this.loading}" aria-label="${label("refresh")}" title="${label("refresh")}"><wa-icon name="rotate" aria-hidden="true"></wa-icon></button></div>
       <div class="entity-tabs status-tabs" role="tablist" aria-label="${label("title")}">${["status", "control"].map((tab) => `<button type="button" class="btn-secondary" role="tab" id="status-tab-${tab}" data-status-tab="${tab}" aria-selected="${this.tab === tab}" aria-controls="status-panel-${tab}" tabindex="${this.tab === tab ? 0 : -1}">${e(t(`admin.status.tab.${tab}`))}</button>`).join("")}</div>
       ${
         this.tab === "control"
           ? this.controlPanel()
           : `<section role="tabpanel" id="status-panel-status" aria-labelledby="status-tab-status">
+      ${
+        this.kind
+          ? `<div class="status-detail-header">
+        <div class="status-detail-heading">${backLink}<h2 id="status-detail-title" tabindex="-1">${label(this.kind)}</h2></div>
+        ${data ? `<div class="status-updated muted">${updated}<button type="button" class="btn-plain" id="status-window-info" aria-label="${windowText}"><wa-icon name="circle-info" aria-hidden="true"></wa-icon></button><wa-tooltip for="status-window-info">${windowText}</wa-tooltip></div>` : ""}
+      </div>`
+          : ""
+      }
       ${this.error ? loadError(this.error, { partial: Boolean(data) }) : ""}
       ${
         !data
@@ -446,8 +468,7 @@ class SystemStatus extends HTMLElement {
             ? ""
             : `<p role="status">${label(this.loading ? "loading" : "noData")}</p>`
           : `
-      <p class="muted">${e(t("admin.status.updated", { time: formatTime(data.now) }))}</p>
-      ${this.kind ? this.details() : `<h2>${label("health")}</h2><div class="status-list">${row("network", percent(data.network.percent), data.network.state)}${row("analysis", percent(data.analysis.percent), data.analysis.state)}</div><p class="muted">${e(t("admin.status.pending", { count: data.pending }))}</p><h2>${label("activity")}</h2><div class="status-list">${activities.map((kind) => row(kind, kind === "duplicates" && !data.duplicatesAvailable && !total(kind) ? label("unavailable") : number(total(kind)))).join("")}</div>`}`
+      ${this.kind ? this.details() : `<p class="muted">${updated}</p><h2>${label("health")}</h2><div class="status-list">${row("network", percent(data.network.percent), data.network.state)}${row("analysis", percent(data.analysis.percent), data.analysis.state)}</div><p class="muted">${e(t("admin.status.pending", { count: data.pending }))}</p><h2>${label("activity")}</h2><div class="status-list">${activities.map((kind) => row(kind, kind === "duplicates" && !data.duplicatesAvailable && !total(kind) ? label("unavailable") : number(total(kind)))).join("")}</div>`}`
       }
       </section>`
       }
@@ -477,28 +498,32 @@ class SystemStatus extends HTMLElement {
   details() {
     const kind = this.kind,
       data = this.data;
-    let sites = [...data.sites];
-    if (this.sort !== "name")
-      sites.sort((a, b) => {
-        const metric = (s) =>
-          kind === "analysis"
-            ? (s.analysis.percent ?? -1)
-            : s.counts.submissions;
-        return (
-          (metric(a) - metric(b)) * (this.sort === "ascending" ? 1 : -1) ||
-          a.name.localeCompare(b.name)
-        );
-      });
-    else sites.sort((a, b) => a.name.localeCompare(b.name));
-    return `<p class="muted">${label(kind === "network" ? "networkWindow" : "today")}</p>${kind === "duplicates" && !data.duplicatesAvailable ? `<p>${label("unavailable")}</p>` : ""}
-    ${["network", "analysis"].includes(kind) ? `<wa-select id="status-sort" label="${label("sort")}" value="${this.sort}"><wa-option value="name" ${this.sort === "name" ? "selected" : ""}>${label("siteName")}</wa-option><wa-option value="descending" ${this.sort === "descending" ? "selected" : ""}>${label("highest")}</wa-option><wa-option value="ascending" ${this.sort === "ascending" ? "selected" : ""}>${label("lowest")}</wa-option></wa-select>` : ""}
+    const sort = this.sorts.get(kind) || "name";
+    const metric = (site) =>
+      kind === "analysis"
+        ? (site.analysis.percent ?? -1)
+        : site.counts.submissions;
+    const sites = [...data.sites].sort((a, b) => {
+      const difference = sort === "name" ? 0 : metric(a) - metric(b);
+      return (
+        (sort === "ascending" ? difference : -difference) ||
+        a.name.localeCompare(b.name)
+      );
+    });
+    const options = [
+      ["name", "siteName"],
+      ["descending", kind === "analysis" ? "highest" : "mostSubmissions"],
+      ["ascending", kind === "analysis" ? "lowest" : "fewestSubmissions"],
+    ];
+    return `${kind === "duplicates" && !data.duplicatesAvailable ? `<p>${label("unavailable")}</p>` : ""}
+    <wa-select id="status-sort" label="${label("sort")}" value="${sort}">${options.map(([value, key]) => `<wa-option value="${value}" ${sort === value ? "selected" : ""}>${label(key)}</wa-option>`).join("")}</wa-select>
     ${kind === "checks" ? `<div class="status-filters" aria-label="${label("checkFilter")}">${["all", "unfinished", "finished"].map((value) => `<button type="button" class="btn-secondary" id="status-filter-${value}" data-filter="${value}" aria-pressed="${this.filter === value}">${label(value)}</button>`).join("")}</div>` : ""}
     <div class="status-list">${
       sites
         .map(
           (
             site,
-          ) => `<article class="status-site"><div class="status-site-heading"><h2>${e(site.name)}</h2><span>${kind === "analysis" ? percent(site.analysis.percent) : number(kind === "network" ? site.counts.submissions : kind === "checks" && this.filter !== "all" ? site.checks[this.filter] : site.counts[kind])}</span>${["network", "analysis"].includes(kind) ? sparkline(site[kind === "network" ? "submissionHours" : "analysisHours"], kind === "analysis" ? 100 : Math.max(1, ...sites.flatMap((s) => s.submissionHours))) : ""}</div>
+          ) => `<article class="status-site"><div class="status-site-heading"><div class="status-site-identity"><h3>${e(site.name)}</h3>${site.providerName ? `<small class="muted">${e(site.providerName)}</small>` : ""}</div><span>${kind === "analysis" ? percent(site.analysis.percent) : number(kind === "network" ? site.counts.submissions : kind === "checks" && this.filter !== "all" ? site.checks[this.filter] : site.counts[kind])}</span>${["network", "analysis"].includes(kind) ? sparkline(site[kind === "network" ? "submissionHours" : "analysisHours"], kind === "analysis" ? 100 : Math.max(1, ...sites.flatMap((s) => s.submissionHours))) : ""}</div>
       ${kind === "analysis" ? `<p>${e(t("admin.status.analysisCounts", { succeeded: site.succeeded, failed: site.failed, pending: site.pending }))}</p>` : ""}
       ${
         kind === "checks"
