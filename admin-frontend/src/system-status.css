@@ -86,12 +86,13 @@
   background: var(--line);
 }
 #status-sort {
-  width: max-content;
+  width: fit-content;
   max-width: 100%;
   margin-block-end: 1rem;
 }
 #status-sort::part(form-control) {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
 }
@@ -100,7 +101,7 @@
   margin: 0;
 }
 #status-sort::part(form-control-input) {
-  min-width: 0;
+  max-width: 100%;
 }
 #status-sort::part(display-input) {
   field-sizing: content;

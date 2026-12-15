@@ -167,7 +167,9 @@ export const getSystemStatus = (event) =>
     const metadata = await batchGet(
       legacy.map((site) => ({ pk: `SITE#${site.siteId}`, sk: "#META" })),
     );
-    const providers = new Map(metadata.map((row) => [row.pk, row.providerName]));
+    const providers = new Map(
+      metadata.map((row) => [row.pk, row.providerName]),
+    );
     for (const site of legacy)
       site.providerName = providers.get(`SITE#${site.siteId}`) || "";
 

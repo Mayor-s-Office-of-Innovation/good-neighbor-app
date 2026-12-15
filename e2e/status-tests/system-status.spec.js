@@ -204,6 +204,28 @@ test("sorts by submissions and returns to Status from both health views", async 
   await expect(page).toHaveURL(/\/system-status$/);
   await expect(page.locator("#status-row-analysis")).toBeVisible();
 });
+test("keyboard tab navigation preserves the Status detail and tab focus", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/system-status/network");
+  await expect(page.locator(".status-site")).toHaveCount(1);
+  const status = page.locator("#status-tab-status");
+  const control = page.locator("#status-tab-control");
+  await status.press("Home");
+  await expect(status).toBeFocused();
+  await status.press("ArrowRight");
+  await expect(control).toBeFocused();
+  await control.press("ArrowLeft");
+  await expect(status).toBeFocused();
+  await expect(page).toHaveURL(/\/system-status\/network$/);
+  await expect(page.locator("#status-detail-title")).toHaveText(
+    t("admin.status.network"),
+  );
+  await status.press("Enter");
+  await expect(page).toHaveURL(/\/system-status$/);
+});
+
 test("health view is accessible and fits mobile", async ({ page }) => {
   await setup(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -214,11 +236,12 @@ test("health view is accessible and fits mobile", async ({ page }) => {
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
   expect(results.violations).toEqual([]);
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  }
   await page.screenshot({
     path: "/tmp/system-status-mobile.png",
     fullPage: true,

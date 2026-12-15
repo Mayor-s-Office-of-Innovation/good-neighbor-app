@@ -143,7 +143,13 @@ class SystemStatus extends HTMLElement {
           : this.tab === "status"
             ? "control"
             : "status";
-    this.querySelector(`#status-tab-${tab}`)?.click();
+    if (tab !== this.tab) this.selectTab(tab);
+  };
+  selectTab = async (tab) => {
+    this.tab = tab;
+    this.render();
+    this.querySelector(`#status-tab-${tab}`)?.focus();
+    if (tab === "control" && !this.control) await this.loadControls();
   };
   change = (event) => {
     if (event.target.id === "silent-311-enabled") {
@@ -179,11 +185,7 @@ class SystemStatus extends HTMLElement {
         navigate("/system-status");
         return;
       }
-      this.tab = button.dataset.statusTab;
-      this.render();
-      this.querySelector(`#status-tab-${this.tab}`)?.focus();
-      if (this.tab === "control" && !this.control) await this.loadControls();
-      return;
+      return this.selectTab(button.dataset.statusTab);
     }
     if (button.id === "silent-311-reload") return this.loadControls();
     if (
