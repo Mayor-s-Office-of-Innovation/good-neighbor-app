@@ -1,4 +1,5 @@
 import { trainingAttendancePanel } from "../training/training-progress.js";
+import { managerRoles } from "../person-roles.js";
 import { providerManagerPath } from "../../provider-manager-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml, formatTimestamp } from "../../dom.js";
@@ -79,7 +80,7 @@ export function providerView(state) {
     <section class="subsection" aria-labelledby="provider-programs-title">
       <div class="panel__head">
         <h2 id="provider-programs-title">Programs</h2>
-        <a class="btn-link" href="/programs/new?providerId=${encodeURIComponent(provider.providerId)}&returnTo=provider" data-route>Create a new program</a>
+        <a class="btn-primary" href="/programs/new?providerId=${encodeURIComponent(provider.providerId)}&returnTo=provider" data-route>${escapeHtml(t("admin.programs.createNew"))}</a>
       </div>
       ${linkedPrograms.length ? `<ul class="site-directory-list">${linkedPrograms.map((program) => `<li><a class="site-directory-row" href="/programs/${encodeURIComponent(program.programId)}" data-route><span class="site-directory-row__text"><strong>${escapeHtml(program.name)}</strong><span>Program</span></span><span class="site-directory-row__caret" aria-hidden="true">›</span></a></li>`).join("")}</ul>` : '<p class="empty-state">No programs are linked to this provider.</p>'}
       <form id="provider-program-form" data-provider-program-form class="inline-form">
@@ -118,7 +119,7 @@ function providerManagerPanel(state) {
       )
       .map(
         (person) =>
-          `<wa-option value="${escapeHtml(person.personId)}">${escapeHtml(person.name)} · ${escapeHtml(person.email)}</wa-option>`,
+          `<wa-option value="${escapeHtml(person.personId)}">${escapeHtml([person.name, ...managerRoles(person, state.providerManagerAssignments), person.email].filter(Boolean).join(" · "))}</wa-option>`,
       )
       .join(
         "",

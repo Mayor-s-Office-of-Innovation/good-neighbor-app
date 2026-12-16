@@ -935,6 +935,8 @@ function writeReply(data, request, exec) {
     }
     return { json: { user: { ...user } } };
   }
+  if (exec(/^POST sites\/[^/]+\/manager-grants$/, route))
+    return { status: 201, json: { grant: { deliveryStatus: "accepted" } } };
   // admin-people.js createPerson: 201 { person }.
   if (route === "POST people") {
     const person = {

@@ -2,6 +2,7 @@ import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
+import { complianceEmailClosing } from "./compliance-letter-email.js";
 
 /** Atomic closure plus a durable email outbox; the latest-version condition protects replacement periods.
  * @param {Record<string, any>} site
@@ -120,7 +121,7 @@ export function endedNoticeJob(site, term, now, actor) {
       to: term.email.to,
       cc: term.email.cc || [],
       subject: `${process.env.SETUP_CODE_EMAIL_SUBJECT_PREFIX || ""}Perimeter check requirement ended`,
-      text: `To the team at ${site.name || term.letterInputs?.siteName}:\n\nThe perimeter check requirement for your site at ${site.address || term.letterInputs?.siteAddress} has been ended. You are no longer required to conduct perimeter checks. Please contact your program manager if you have any concerns or questions.\n\nThank you for your participation in the Good Neighbor Policy.\n\n- The Good Neighbor Policy compliance team`,
+      text: `To the team at ${site.name || term.letterInputs?.siteName}:\n\nThe perimeter check requirement for your site at ${site.address || term.letterInputs?.siteAddress} has been ended. You are no longer required to conduct perimeter checks.\n\n${complianceEmailClosing(term.letterInputs?.programManagerEmail)}`,
     },
   };
 }

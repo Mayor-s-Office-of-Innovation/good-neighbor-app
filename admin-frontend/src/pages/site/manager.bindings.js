@@ -21,6 +21,50 @@ function syncRevokeManager(page, form) {
     page.state.siteManager.email.toLowerCase();
 }
 
+function syncAssignedSites(form) {
+  if (!form || form.dataset.saving) return;
+  const provider = controlValue(form, "manager-provider-id");
+  const search = form.querySelector("[data-assigned-site-search]");
+  const words = String(search.value || "")
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const expand = form.querySelector("[data-show-all-assigned-sites]");
+  let hasOutsideSites = false;
+  let visible = false;
+  let newAssignment = false;
+  for (const row of form.querySelectorAll("[data-site-provider]")) {
+    const checkbox = row.querySelector("wa-checkbox");
+    const assigned = row.dataset.originallyAssigned === "true";
+    const inScope =
+      !provider ||
+      provider === row.dataset.siteProvider ||
+      assigned ||
+      checkbox.checked;
+    const matchesSearch = words.every((word) =>
+      row.dataset.siteSearchText.includes(word),
+    );
+    hasOutsideSites ||= !inScope && matchesSearch;
+    row.hidden =
+      !matchesSearch || (!inScope && expand.dataset.expanded !== "true");
+    visible ||= !row.hidden;
+    newAssignment ||= checkbox.checked && !checkbox.disabled && !assigned;
+  }
+  expand.hidden = !hasOutsideSites || expand.dataset.expanded === "true";
+  form.querySelector("[data-manager-sites-empty]").hidden = visible;
+  form.querySelector("[data-save-button]").textContent = t(
+    newAssignment
+      ? form.dataset.newManager === "true"
+        ? "admin.managers.addAndInvite"
+        : "admin.managers.saveAndInvite"
+      : form.dataset.newManager === "true"
+        ? "admin.managers.addManager"
+        : "admin.managers.saveChanges",
+  );
+  syncDirtyForm(form);
+}
+
 /** @type {Record<string, Record<string, ManagerAction>>} */
 export const siteManagerEvents = {
   submit: {
@@ -68,6 +112,12 @@ export const siteManagerEvents = {
     },
   },
   click: {
+    "[data-show-all-assigned-sites]": (_page, button) => {
+      button.dataset.expanded = "true";
+      const form = button.closest("form");
+      syncAssignedSites(form);
+      form.querySelector("[data-assigned-site-search]").focus();
+    },
     "[data-archive-person]": (page) => {
       const dialog = page.querySelector("#archive-person-dialog");
       if (dialog instanceof HTMLDialogElement) {
@@ -100,16 +150,15 @@ export const siteManagerEvents = {
   input: {
     "#revoke-manager-devices wa-input": (page, input) =>
       syncRevokeManager(page, input.closest("#revoke-manager-devices")),
-    "#site-manager-record-form": (page, form) => syncDirtyForm(form),
   },
-  change: {
-    "wa-select[name='manager-program-id']": (page) =>
-      syncDirtyForm(page.querySelector("#site-manager-record-form")),
-    "#site-manager-record-form": (page, form) => syncDirtyForm(form),
+  keydown: {
+    "[data-assigned-site-search]": (_page, _input, event) => {
+      if (event.key === "Enter") event.preventDefault();
+    },
   },
   reset: {
     "#site-manager-record-form": (page, form) =>
-      queueMicrotask(() => syncDirtyForm(form)),
+      queueMicrotask(() => syncAssignedSites(form)),
   },
 };
 
@@ -195,5 +244,11 @@ export const siteManagerAccessEvents = {
  */
 export function prepareSiteManager(page) {
   const form = page.querySelector("#site-manager-record-form");
-  if (form instanceof HTMLFormElement) syncDirtyForm(form, true);
+  if (form instanceof HTMLFormElement) {
+    const sync = () => syncAssignedSites(form);
+    form.addEventListener("input", sync);
+    form.addEventListener("change", sync);
+    syncDirtyForm(form, true);
+    sync();
+  }
 }

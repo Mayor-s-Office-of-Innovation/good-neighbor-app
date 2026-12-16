@@ -22,6 +22,7 @@ export const siteCalls = [
 export const managerCalls = [
   /^GET training\?attendance=[^&]+$/,
   /^GET people$/,
+  /^POST sites\/[^/]+\/manager-grants$/,
   /^(POST|PATCH) people(\/[^/]+)?$/,
   /^POST people\/[^/]+\/devices:revoke$/,
   /^GET programs\/[^/]+$/,

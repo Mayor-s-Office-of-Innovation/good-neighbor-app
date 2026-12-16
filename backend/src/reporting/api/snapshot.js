@@ -53,16 +53,36 @@ const DOWNLOADS_AT_ONCE = 2;
 /** @type {Promise<DuckDBInstance> | null} */
 let instance = null;
 
-// One per process. One thread and 1 GiB keep a query's buffers well inside the Lambda's 2,048 MiB.
-const reader = () =>
-  (instance ??= DuckDBInstance.create(":memory:", {
+/**
+ * One thread and 1 GiB keep query buffers inside the Lambda's 2,048 MiB.
+ * @returns {Promise<DuckDBInstance>} The shared reader with Parquet ready.
+ */
+async function createReader() {
+  const db = await DuckDBInstance.create(":memory:", {
     threads: "1",
     memory_limit: "1GiB",
-    parquet_metadata_cache: "true",
     // A query past the limit spills here; the default sits under Lambda's read-only /var/task.
     // Per process, since two test workers sharing one folder could clash on its files.
     temp_directory: join(tmpdir(), `insights-spill-${process.pid}`),
-  }).catch((err) => {
+  });
+  try {
+    const conn = await db.connect();
+    try {
+      // With no HOME on Lambda, constructor options can't autoload Parquet.
+      // Load the bundled extension first, then enable caching for every connection.
+      await conn.run("LOAD parquet; SET GLOBAL parquet_metadata_cache = true");
+    } finally {
+      conn.closeSync();
+    }
+    return db;
+  } catch (err) {
+    db.closeSync();
+    throw err;
+  }
+}
+
+const reader = () =>
+  (instance ??= createReader().catch((err) => {
     // Forgotten, so the next request tries again rather than fail for the sandbox's life.
     instance = null;
     throw err;

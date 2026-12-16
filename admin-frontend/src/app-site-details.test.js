@@ -49,6 +49,24 @@ test("details save sends the edited name and contact, then confirms", async () =
   assert.equal(patch.body.addressParts, undefined);
 });
 
+test("saving Site details keeps an address draft and its open editor", async () => {
+  const { api } = await openSitePage("/sites/s1");
+  await click("[data-edit-address]");
+  await click("[data-enter-address-manually]");
+  await fill('[name="street-address"]', "123 Draft Street");
+  await fill('[name="site-name"]', "Saved Site Name");
+  await click("[data-save-site-details]");
+  assert.equal(heading(), "Saved Site Name");
+  assert.equal($('[name="street-address"]').value, "123 Draft Street");
+  assert.equal($("[data-address-editor]").hidden, false);
+  assert.equal($("[data-save-address]").disabled, false);
+  assert.equal($("[data-save-site-details]").disabled, true);
+  assert.equal(
+    api.calls("PATCH", /^sites\/s1$/)[0].body.addressParts,
+    undefined,
+  );
+});
+
 test("pressing Enter saves the details, but not with an invalid email", async () => {
   const { api } = await openSitePage("/sites/s1");
   await fill('wa-input[name="public-contact-email"]', "not-an-email");
@@ -215,6 +233,7 @@ test("changing the lead program asks to confirm, then reassigns", async () => {
             },
       ),
   });
+  await fill('[name="site-name"]', "Draft Site Name");
   assert.equal($("[data-save-lead-program]").disabled, true);
   await fill('wa-select[name="lead-program-id"]', "p3");
   assert.equal($("[data-save-lead-program]").disabled, false);
@@ -227,6 +246,9 @@ test("changing the lead program asks to confirm, then reassigns", async () => {
     false,
   );
   await click('#lead-program-confirmation-dialog button[value="confirm"]');
+  assert.equal($('[name="site-name"]').value, "Draft Site Name");
+  assert.equal($("[data-save-site-details]").disabled, false);
+  assert.equal($("[data-save-lead-program]").disabled, true);
   assert.match(toastText(), new RegExp(t("admin.toast.leadProgramSaved")));
   const [, reassign] = api.calls("POST", /^sites\/s1\/reassign$/);
   assert.deepEqual(reassign.body, {

@@ -136,6 +136,12 @@ test("walk-in searches use existing records and keep the address inside Site cre
     provider.name,
   );
   expect($("[data-walk-in-record=program] wa-input").value).toBe(program.name);
+  await click('[data-training-toggle] [role="switch"]');
+  $("[data-training-close-dialog]").close("closed");
+  await waitFor(() => document.querySelector("#site-unsaved-dialog[open]"));
+  await click('#site-unsaved-dialog button[value="keep"]');
+  expect(api.calls("POST", /^training$/)).toHaveLength(0);
+  expect($("[data-walk-in-record=program] wa-input").value).toBe(program.name);
   expect($("[data-walk-in-record=siteName] wa-input").required).toBe(true);
   await click("[data-walk-in-record=siteName] [data-record-browse]");
   expect(
@@ -596,6 +602,7 @@ test("shows roster attendance beside the total and asks before closing check-in"
   );
   const toggle = '[data-training-toggle] [role="switch"]';
   expect($(toggle).getAttribute("aria-checked")).toBe("true");
+  await fill('wa-textarea[name="text"]', "Draft training note");
   await click(toggle);
   expect($("[data-training-close-dialog] h2").textContent).toBe(
     t("training.confirmCloseTitle"),
@@ -611,8 +618,10 @@ test("shows roster attendance beside the total and asks before closing check-in"
       document.querySelector(toggle)?.getAttribute("aria-checked") === "false",
   );
   expect(api.calls("POST", /^training$/)[0].body.status).toBe("closed");
+  expect($('wa-textarea[name="text"]').value).toBe("Draft training note");
   await click(toggle);
   expect($(toggle).getAttribute("aria-checked")).toBe("true");
+  expect($('wa-textarea[name="text"]').value).toBe("Draft training note");
 });
 
 test.each([

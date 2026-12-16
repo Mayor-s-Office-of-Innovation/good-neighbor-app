@@ -1,3 +1,4 @@
+import { managerRoles } from "../person-roles.js";
 // HTML for the directory headings and lists. The Program and Site manager pages
 // reuse entityList and siteLabel from here, so changes show there too.
 import { providerManagerPath } from "../../provider-manager-directory.js";
@@ -172,15 +173,8 @@ function siteDirectory(state, selected) {
                 (program) => program.programId === site.leadProgramId,
               );
               const leadProgramName = program?.name || site.programName;
-              const providerId = site.providerId || program?.providerId;
-              const providerName =
-                state.providers.find(
-                  (provider) => provider.providerId === providerId,
-                )?.name ||
-                site.providerName ||
-                program?.providerName;
               const description = [
-                ["hand-holding-heart", providerName],
+                ["hand-holding-heart", siteProviderName(state, site, program)],
                 ["puzzle-piece", leadProgramName || "No lead program assigned"],
                 ["users", manager],
               ]
@@ -266,6 +260,16 @@ function objectFilterSelect(name, label, values, selected, valueKey, labelKey) {
   return `<wa-select name="${name}" aria-label="${escapeHtml(label)}" placeholder="${escapeHtml(label)}" value="${escapeHtml(selected)}" size="s" pill><wa-option value="">${escapeHtml(label)}</wa-option>${values.map((item) => `<wa-option value="${escapeHtml(item[valueKey])}">${escapeHtml(item[labelKey] || siteLabel(item))}</wa-option>`).join("")}</wa-select>`;
 }
 
+function siteProviderName(state, site, program) {
+  const providerId = site.providerId || program?.providerId;
+  return (
+    state.providers.find((provider) => provider.providerId === providerId)
+      ?.name ||
+    site.providerName ||
+    program?.providerName
+  );
+}
+
 /** @param {AdminState} state @param {string} query */
 function globalDirectorySearch(state, query) {
   const needle = query.trim().toLocaleLowerCase();
@@ -275,18 +279,28 @@ function globalDirectorySearch(state, query) {
         .toLocaleLowerCase()
         .includes(needle),
     );
-  const sites = state.sites.filter((site) =>
-    includes(
-      site.name,
-      site.address,
-      state.programs.find((program) => program.programId === site.leadProgramId)
-        ?.name || site.programName,
-      site.providerName,
-      site.oversight?.cityProgramManager,
-      site.oversight?.managingCityDepartment,
-      site.oversight?.managingSystemOfCare,
-    ),
-  );
+  const sites = state.sites
+    .map((site) => {
+      const program = state.programs.find(
+        (program) => program.programId === site.leadProgramId,
+      );
+      return {
+        ...site,
+        programName: program?.name || site.programName,
+        providerName: siteProviderName(state, site, program),
+      };
+    })
+    .filter((site) =>
+      includes(
+        site.name,
+        site.address,
+        site.programName,
+        site.providerName,
+        site.oversight?.cityProgramManager,
+        site.oversight?.managingCityDepartment,
+        site.oversight?.managingSystemOfCare,
+      ),
+    );
   const programs = state.programs.filter((program) =>
     includes(program.name, program.providerName),
   );
@@ -320,6 +334,7 @@ function globalDirectorySearch(state, query) {
       sites,
       (site) => `/sites/${encodeURIComponent(site.siteId)}`,
       (site) => site.name || site.siteName,
+      (site) => [site.address, site.providerName].filter(Boolean).join(" · "),
     )}
     ${searchResultList(
       "Programs",
@@ -354,16 +369,22 @@ function globalDirectorySearch(state, query) {
       managers,
       (manager) => `/managers/${encodeURIComponent(manager.userId)}`,
       (manager) =>
-        `${manager.firstName || ""} ${manager.lastName || ""}`.trim() ||
-        manager.email,
+        [
+          `${manager.firstName || ""} ${manager.lastName || ""}`.trim() ||
+            manager.email,
+          ...managerRoles(
+            { ...manager, siteManager: true },
+            state.directoryProviderManagers,
+          ),
+        ].join(" · "),
     )}
   </section>`;
 }
 
-/** @param {string} title @param {any[]} items @param {(item: any) => string} href @param {(item: any) => string} label */
-function searchResultList(title, items, href, label) {
+/** @param {string} title @param {any[]} items @param {(item: any) => string} href @param {(item: any) => string} label @param {(item: any) => string} [detail] */
+function searchResultList(title, items, href, label, detail = () => "") {
   return items.length
-    ? `<section class="search-result-group"><h3>${title}</h3>${entityList(items, href, label, () => "", "")}</section>`
+    ? `<section class="search-result-group"><h3>${title}</h3>${entityList(items, href, label, detail, "")}</section>`
     : "";
 }
 

@@ -186,13 +186,18 @@ export const providerEvents = {
           member.email.toLowerCase()
         )
           throw appMessageError(t("admin.relationships.confirmationMismatch"));
+        const visit = page.visit;
+        if (page.hasUnsavedChanges() && !(await page.confirmLeave())) return;
+        if (visit !== page.visit) return;
         const { manager } = await adminApi.transferProviderManager(
           page.state.provider.providerId,
           member.membershipId,
           controlValue(form, "target-provider"),
         );
         page.catalog.invalidate("managers");
-        form.dataset.isDirty = "false";
+        if (visit !== page.visit) return;
+        const details = page.querySelector("#provider-manager-record-form");
+        if (details) details.dataset.isDirty = "false";
         navigate(providerManagerPath(manager.providerId, manager.membershipId));
       });
     },

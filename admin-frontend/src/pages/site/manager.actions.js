@@ -22,6 +22,29 @@ import { peopleDirectory, personDirectoryRow } from "./people-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { saveWithFeedback, upsertRecord } from "../../save-feedback.js";
 
+async function sendNewAssignmentInvites(page, assignments, previousSites) {
+  for (const { siteId, siteName, membershipId } of assignments) {
+    if (previousSites.has(siteId) || !membershipId) continue;
+    const release = beginEnrollmentRequest(page, "site", siteId);
+    try {
+      if (!release) throw new Error("enrollment_request_pending");
+      const { grant } = await adminApi.createManagerGrant(
+        siteId,
+        membershipId,
+        "link",
+      );
+      if (grant?.deliveryStatus !== "accepted")
+        throw new Error("enrollment_email_failed");
+    } catch {
+      notifyAdmin("admin.managers.assignmentInviteFailed", "error", {
+        site: siteName || siteId,
+      });
+    } finally {
+      release?.();
+    }
+  }
+}
+
 export const siteManagerActions = {
   async loadSiteManagers(force = false) {
     this.managerDirectoryLoader ||= createDirectoryLoader(() =>
@@ -295,6 +318,11 @@ export const siteManagerRecordActions = {
             "userId",
           ),
         );
+        await sendNewAssignmentInvites(
+          this,
+          savedManager.assignedSites,
+          existing,
+        );
         feedback.success();
         this.catalog.invalidate("managers");
         if (visit !== this.visit) return true;
@@ -347,29 +375,24 @@ export const siteManagerRecordActions = {
     ));
     const id = current?.personId || form.dataset.createdPersonId;
     const firstSite = selected[0];
-    const createValues = {
-      ...values,
-      ...(data.has("allow-shared-person-email")
-        ? { allowSharedEmail: true }
-        : {}),
-    };
     const saved = id
       ? await adminApi.updatePerson(id, values)
       : firstSite
         ? await adminApi.createPersonAtSite(
             firstSite,
-            createValues,
-            personRequestId(form, firstSite, createValues),
+            values,
+            personRequestId(form, firstSite, values),
           )
         : await adminApi.createPerson({
-            ...createValues,
-            requestId: personRequestId(form, "", createValues),
+            ...values,
+            requestId: personRequestId(form, "", values),
           });
     const { person } = saved;
     if (saved.membership) {
       const site = this.state.sites.find((s) => s.siteId === firstSite);
       existing.set(firstSite, {
         ...saved.membership,
+        siteId: firstSite,
         siteName: site?.name,
         leadProgramId: site?.leadProgramId,
       });
@@ -447,6 +470,11 @@ export const siteManagerRecordActions = {
           .map((m) => ({ ...m, ...person, userId: person.personId })),
       ],
     }));
+    await sendNewAssignmentInvites(
+      this,
+      assignedSites,
+      new Set((current?.assignedSites || []).map((site) => site.siteId)),
+    );
     feedback.success();
     form.dataset.isDirty = "false";
     if (visit !== this.visit) return true;
@@ -575,8 +603,6 @@ export const siteManagerAccessActions = {
           email: formValue(data, "new-manager-email"),
           siteManager: true,
         };
-        if (data.has("allow-shared-person-email"))
-          values.allowSharedEmail = true;
         const result = await adminApi.createPersonAtSite(
           siteId,
           values,

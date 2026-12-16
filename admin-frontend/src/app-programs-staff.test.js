@@ -11,6 +11,7 @@ import {
   pageText,
   settle,
   submit,
+  tick,
   window,
   missing,
   focused,
@@ -70,6 +71,7 @@ function programData() {
 
 /** The Program page's own reads and saves; any other request fails a page test. */
 const programCalls = [
+  /^GET people$/,
   /^GET programs\/[^/]+$/,
   /^GET sites\/[^/?]+\?roster=1$/,
   /^PATCH programs\/[^/]+$/,
@@ -187,7 +189,7 @@ test("staff with no Sites anywhere say so", async () => {
 });
 
 test("a supervisor edits a staff member and the list refreshes", async () => {
-  const { api } = await openProgramPage("/programs/p1", {
+  const { api, page } = await openProgramPage("/programs/p1", {
     setup: (api) =>
       api.on("PATCH", /^programs\/p1\/users\/u2$/, (request) => {
         if (request.body.isPrimaryContact)
@@ -195,6 +197,8 @@ test("a supervisor edits a staff member and the list refreshes", async () => {
         return undefined;
       }),
   });
+  const nameField = '#program-details-form [name="program-name"]';
+  await fill(nameField, "Draft during staff edit");
   await click("[data-edit-program-staff='u2']");
   assert.equal($("#edit-program-staff-u2").open, true);
   await fill(`${editForm("u2")} wa-input[name='staff-first-name']`, "Bailey");
@@ -202,6 +206,8 @@ test("a supervisor edits a staff member and the list refreshes", async () => {
   await click(`${editForm("u2")} button[type='submit']`);
   assert.equal($("#edit-program-staff-u2").open, false);
   assert.ok(staffRow("Bailey Sample"));
+  assert.equal($(nameField).value, "Draft during staff edit");
+  assert.equal(page.hasUnsavedChanges(), true);
   assert.ok(focused("[data-edit-program-staff='u2']"));
   assert.ok(
     staffRow("Bailey").textContent.includes(
@@ -378,12 +384,18 @@ test("a staff refresh that fails after leaving the Program still reports the err
 });
 
 test("?addStaff=1 opens the add-staff dialog and the new staff member appears", async () => {
-  const { api } = await openProgramPage("/programs/p1?addStaff=1&tab=staff");
+  const { api, page } = await openProgramPage(
+    "/programs/p1?addStaff=1&tab=staff",
+  );
   assert.equal($("#add-program-staff-dialog").open, true);
   assert.equal(
     window.location.pathname + window.location.search,
     "/programs/p1?tab=staff",
   );
+  await click("[data-cancel-program-staff]");
+  const nameField = '#program-details-form [name="program-name"]';
+  await fill(nameField, "Draft during staff creation");
+  await click("#add-program-staff");
   for (const [name, value] of [
     ["staff-first-name", "Riley"],
     ["staff-last-name", "New"],
@@ -394,6 +406,8 @@ test("?addStaff=1 opens the add-staff dialog and the new staff member appears", 
   await click("#program-staff-form button[type='submit']");
   assert.equal($("#add-program-staff-dialog").open, false);
   assert.ok(staffRow("Riley New"));
+  assert.equal($(nameField).value, "Draft during staff creation");
+  assert.equal(page.hasUnsavedChanges(), true);
   assert.ok(focused("#add-program-staff"));
   assert.deepEqual(api.calls("POST", /users$/)[0].body, {
     firstName: "Riley",
@@ -719,5 +733,72 @@ test("a program page's breadcrumb names the program as the current page", async 
   assert.equal(
     $(`${crumbs} [aria-current="page"]`).textContent,
     t("admin.breadcrumb.program"),
+  );
+});
+
+test("assign existing staff finds both manager roles and links the selected person", async () => {
+  const data = programData();
+  const originalVersion = "2026-10-01T12:00:00Z";
+  data.programs[0].updatedAt = originalVersion;
+  const manager = {
+    personId: "existing-manager",
+    firstName: "Casey",
+    lastName: "Example",
+    email: "casey@example.org",
+    siteManager: true,
+  };
+  data.siteItems.s1.push({
+    type: "managerMembership",
+    personId: manager.personId,
+    status: "active",
+  });
+  const { api, page } = await openProgramPage("/programs/p1", {
+    data,
+    setup(api) {
+      api.on("GET", /^people$/, {
+        json: {
+          people: [manager],
+          providerManagerAssignments: [
+            { personId: manager.personId, status: "active" },
+          ],
+        },
+      });
+      api.on("POST", /^programs\/p1\/users$/, () => {
+        const user = { ...manager, userId: "new-program-staff" };
+        data.programUsers.p1.push(user);
+        data.programs[0].updatedAt = "2026-10-02T12:00:00Z";
+        return { json: { user } };
+      });
+    },
+  });
+  const formSelector = "[data-assign-program-staff]";
+  const nameField = '#program-details-form [name="program-name"]';
+  await fill(nameField, "Unsaved program name");
+  await fill(`${formSelector} [data-manager-search]`, "Casey");
+  await tick(250);
+  const option = $(`${formSelector} [data-manager-option]`);
+  assert.equal(option.closest("li").hidden, false);
+  assert.ok(option.textContent.includes(t("admin.managers.roleSite")));
+  assert.ok(option.textContent.includes(t("admin.managers.roleProvider")));
+  await click(option);
+  await click(`${formSelector} button[type="submit"]`);
+  assert.deepEqual(
+    api.calls("POST", /^programs\/p1\/users$/).map(({ body }) => body),
+    [{ personId: manager.personId }],
+  );
+  assert.ok(staffRow("Casey Example")?.querySelector('a[href="/sites/s1"]'));
+  assert.equal($(nameField).value, "Unsaved program name");
+  assert.equal(
+    $("#program-details-form").dataset.expectedUpdatedAt,
+    originalVersion,
+  );
+  assert.equal($("#program-details-form [data-save-button]").disabled, false);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.deepEqual(api.calls("PATCH", /^programs\/p1$/), []);
+  assert.equal(
+    document.querySelector(
+      `${formSelector} [data-manager-option="existing-manager"]`,
+    ),
+    null,
   );
 });

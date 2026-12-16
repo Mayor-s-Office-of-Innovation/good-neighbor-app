@@ -72,6 +72,11 @@ test("archives from the person profile with keyboard confirmation", async ({
   await expect(dialog).toHaveAccessibleDescription(
     t("admin.managers.archiveHelp"),
   );
+  await expect(dialog.locator("form")).toHaveCSS("padding", "24px");
+  await expect(dialog.locator(".places-modal__actions")).toHaveCSS(
+    "flex-direction",
+    "column",
+  );
   await expect(dialog.locator('button[value="cancel"]')).toBeFocused();
   const audit = await new AxeBuilder({ page })
     .include("#archive-person-dialog")

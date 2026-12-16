@@ -342,8 +342,15 @@ class TrainingPage extends HTMLElement {
         this.view === "checkIn" &&
         previousStatus !== this.data.session.status
       ) {
-        this.selection = null;
-        this.render();
+        if (this.hasUnsavedChanges()) {
+          this.renderLive();
+          this.syncCheckInValidation(
+            this.querySelector('form[data-form="checkIn"]'),
+          );
+        } else {
+          this.selection = null;
+          this.render();
+        }
       } else if (!force && !this.selection && !this.editNote) this.renderLive();
     } catch (error) {
       if (force) throw error;
@@ -698,11 +705,13 @@ class TrainingPage extends HTMLElement {
     const visit = this.visit;
     dialog.addEventListener(
       "close",
-      () => {
+      async () => {
         dialog.remove();
         if (visit !== this.visit || !this.isConnected) return;
         this.focusStatusToggle(session.id);
-        if (dialog.returnValue === "closed")
+        if (dialog.returnValue !== "closed") return;
+        if (this.hasUnsavedChanges() && !(await this.confirmLeave())) return;
+        if (visit === this.visit && this.isConnected)
           this.setSessionStatus(session, "closed");
       },
       { once: true },
@@ -763,12 +772,24 @@ class TrainingPage extends HTMLElement {
         }))
       )
         return;
-      this.render();
+      if (this.view === "checkIn") {
+        if (status === "closed") this.selection = null;
+        if (status === "open" && this.hasUnsavedChanges()) {
+          this.renderLive();
+          this.syncCheckInValidation(
+            this.querySelector('form[data-form="checkIn"]'),
+          );
+        } else {
+          this.render();
+        }
+      } else {
+        this.renderLive(Boolean(this.selection));
+      }
       this.focusStatusToggle(session.id);
     });
   }
 
-  renderLive() {
+  renderLive(keepEditor = false) {
     this.querySelector("[data-training-summary]").innerHTML = this.summary();
     const toggle = this.querySelector("[data-training-toggle]");
     const button = toggle.querySelector("button");
@@ -784,7 +805,7 @@ class TrainingPage extends HTMLElement {
     )
       controls.innerHTML = this.controls();
     const live = this.querySelector("[data-training-live]");
-    if (!live) return;
+    if (!live || keepEditor) return;
     if (this.view === "checkIn") this.renderMatches();
     else if (this.view === "notes") {
       const list = live.querySelector("[data-training-note-list]");
