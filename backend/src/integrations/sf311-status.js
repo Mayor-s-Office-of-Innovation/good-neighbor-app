@@ -157,10 +157,27 @@ const first = (record, ...keys) =>
 /** @param {unknown} code */
 const agencyName = (code) => AGENCY_NAMES[clean(code)] || "";
 
-/** Locate service-request-shaped records without exposing the upstream schema. */
-/** @param {unknown} body @param {string} srNum @returns {Record<string, unknown> | null} */
-export function findServiceRequest(body, srNum) {
-  const wanted = clean(srNum);
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {string}
+ */
+function requestNumber(row) {
+  return first(
+    row,
+    "SRNum",
+    "SRnum",
+    "ServiceRequestNumber",
+    "service_request_id",
+  );
+}
+
+/**
+ * @param {unknown} body
+ * @param {string} wanted
+ * @param {{nested: boolean}} options Whether to also search inside identified requests.
+ * @returns {Record<string, unknown>[]}
+ */
+function matchingRequests(body, wanted, { nested }) {
   const stack = [body];
   /** @type {Record<string, unknown>[]} */
   const matches = [];
@@ -172,21 +189,47 @@ export function findServiceRequest(body, srNum) {
     }
     if (!value || typeof value !== "object") continue;
     const record = /** @type {Record<string, unknown>} */ (value);
-    const candidate = first(
-      record,
-      "SRNum",
-      "SRnum",
-      "ServiceRequestNumber",
-      "service_request_id",
-    );
+    const candidate = requestNumber(record);
     if (candidate === wanted) matches.push(record);
-    stack.push(...Object.values(record));
+    if (!candidate || nested) stack.push(...Object.values(record));
   }
+  return matches;
+}
+
+/**
+ * Locate service-request-shaped records without exposing the upstream schema.
+ * @param {unknown} body
+ * @param {string} srNum
+ * @returns {Record<string, unknown> | null}
+ */
+export function findServiceRequest(body, srNum) {
+  const matches = matchingRequests(body, clean(srNum), { nested: true });
   if (!matches.length) return null;
   const base =
     matches.find((record) => requestUpdates(record).length) ?? matches[0];
   if (requestUpdates(base).length || matches.length === 1) return base;
   return { ...base, Updates: matches };
+}
+
+/**
+ * A feed can split one ticket's updates across rows or return flat updates.
+ * An update inherits its containing request's number and cannot contradict it.
+ * @param {unknown} body
+ * @param {string} srNum
+ * @returns {Generator<Record<string, unknown>>}
+ * @yields {Record<string, unknown>} An update for this ticket.
+ */
+export function* updatesForRequest(body, srNum) {
+  const wanted = clean(srNum);
+  if (!wanted) return;
+  for (const row of matchingRequests(body, wanted, { nested: false })) {
+    for (const item of requestUpdates(row, [row])) {
+      if (!item || typeof item !== "object") continue;
+      const update = /** @type {Record<string, unknown>} */ (item);
+      const number = requestNumber(update);
+      if (!number || number === wanted) yield update;
+    }
+  }
 }
 
 /** @param {...unknown} values */
@@ -266,8 +309,12 @@ function updateEvent(update) {
   };
 }
 
-/** @param {Record<string, unknown>} record @returns {unknown[]} */
-function requestUpdates(record) {
+/**
+ * @param {Record<string, unknown>} record
+ * @param {unknown[]} [fallback] Used only for rows without an updates array.
+ * @returns {unknown[]}
+ */
+function requestUpdates(record, fallback = []) {
   const candidates = [
     record.Updates,
     record.updates,
@@ -275,7 +322,7 @@ function requestUpdates(record) {
     record.StatusUpdates,
   ];
   for (const value of candidates) if (Array.isArray(value)) return value;
-  return [];
+  return fallback;
 }
 
 /** @param {Record<string, unknown>} update */

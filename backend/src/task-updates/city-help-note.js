@@ -17,7 +17,7 @@ import {
   getSf311BasicAuth,
   Sf311Error,
 } from "../integrations/sf311-client.js";
-import { findServiceRequest } from "../integrations/sf311-status.js";
+import { updatesForRequest } from "../integrations/sf311-status.js";
 import { matchesHubDate } from "../integrations/sf311-dates.js";
 
 /** Log stage and identifiers without serializing HUB payloads or error messages.
@@ -108,22 +108,16 @@ export async function prepareCityHelpNote(
  * @returns {boolean}
  */
 export function cityHelpNoteExists(body, payload) {
-  const request = findServiceRequest(body, payload.SRnum);
-  if (!request) return false;
-  const updates = request.Updates ||
-    request.updates ||
-    request.Update ||
-    request.StatusUpdates || [request];
-  return (
-    Array.isArray(updates) &&
-    updates.some(
-      (update) =>
-        String(update.UpdateType) === payload.UpdateType &&
-        String(update.SendingAgency) === payload.SendingAgency &&
-        String(update.Notes) === payload.Notes &&
-        matchesHubDate(update.EffectiveDate, payload.EffectiveDate),
+  for (const update of updatesForRequest(body, payload.SRnum)) {
+    if (
+      String(update.UpdateType) === payload.UpdateType &&
+      String(update.SendingAgency) === payload.SendingAgency &&
+      String(update.Notes) === payload.Notes &&
+      matchesHubDate(update.EffectiveDate, payload.EffectiveDate)
     )
-  );
+      return true;
+  }
+  return false;
 }
 
 /**

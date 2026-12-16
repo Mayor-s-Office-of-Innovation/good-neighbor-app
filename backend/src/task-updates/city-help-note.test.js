@@ -213,6 +213,21 @@ describe("311 City help note", () => {
     expect(event.cityNoteStatus).toBe("sent");
     expect(mocks.update).toHaveBeenCalledTimes(1);
   });
+  it("reconciles a note even when a later feed row for that ticket has other updates", async () => {
+    const event = { ...update(), cityNoteStatus: "unknown" };
+    mocks.latest.mockResolvedValue([
+      { SRNum: "123", Updates: [payload] },
+      { SRNum: "123", Updates: [{ ...payload, Notes: "Another note" }] },
+    ]);
+    expect(await deliverCityHelpNote("table", "site1", event)).toBe(true);
+    expect(event.cityNoteStatus).toBe("sent");
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it("does not confirm delivery when the request and update disagree on the ticket", () => {
+    const feed = { SRNum: "123", Updates: [{ ...payload, SRnum: "456" }] };
+    expect(cityHelpNoteExists(feed, payload)).toBe(false);
+    expect(cityHelpNoteExists(feed, { ...payload, SRnum: "456" })).toBe(false);
+  });
   it("does not mistake a note on another ticket or at another time for this note", () => {
     expect(
       cityHelpNoteExists(

@@ -11,7 +11,9 @@ import {
 import { checksOwedResolver } from "../lib/site-compliance.js";
 import { createLocalViews, writeLocalLake } from "./local-lake.js";
 import { buildProjection } from "./projection.js";
-import { PROFILES, generateYear } from "./synthetic/generate.js";
+import { PROFILES, generateYear, seededRandom } from "./synthetic/generate.js";
+import { compareWithAnswers } from "./synthetic/verify.js";
+import { checkReport, siteHistory, windows } from "./test-check-history.js";
 import { buildFromRows, readProjection } from "./test-build.js";
 
 // Oct 19 Pacific.
@@ -51,6 +53,52 @@ async function buildOwed(sites, termRows, evaluatedAt = EVALUATED) {
 }
 
 describe("checks_owed in the projection", () => {
+  for (const dates of windows) {
+    it(`agrees with manager totals by Site and month starting ${dates[0]}`, async () => {
+      // One local projection per clock change, regardless of the fuzz count.
+      // Include a gap, changes in cadence and a fully exempt Site.
+      const histories = [1, 2, 5, 8, 27].map((seed) =>
+        checkReport(siteHistory(seededRandom(seed), dates, `site-${seed}`)),
+      );
+      const { tables } = await buildFromRows(
+        {
+          sites: histories.map((h) => h.site),
+          terms: histories.flatMap((h) => h.terms),
+          checks: histories.flatMap((h) => h.checks),
+        },
+        histories[0].evaluatedAt,
+      );
+      /** @type {import("./synthetic/generate.js").Answers} */
+      const answers = {
+        bySiteMonth: {},
+        owedBySiteMonth: {},
+        contacts: {},
+        profiles: {},
+      };
+      for (const { site, reports } of histories) {
+        answers.contacts[site.siteId] = {
+          publicContact: "missing",
+          siteContact: "missing",
+        };
+        for (const { key, summary, recorded, owed } of reports) {
+          expect(summary.totals.recorded, key).toBe(recorded);
+          expect(summary.totals.possible, key).toBe(owed);
+          answers.bySiteMonth[key] = { completedPerimeterChecks: recorded };
+          answers.owedBySiteMonth[key] = owed;
+        }
+      }
+      const result = compareWithAnswers(
+        {
+          site_days: tables.site_days,
+          site_contacts: tables.site_contacts,
+          checks_owed: tables.checks_owed,
+        },
+        answers,
+      );
+      expect(result.mismatches).toEqual([]);
+    });
+  }
+
   it("owes each day what the terms in force that day set, as the Check report does", async () => {
     const { owed } = await buildOwed(
       [{ siteId: "s1" }, { siteId: "s2" }],

@@ -1,6 +1,7 @@
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
 import { taskKey } from "../../handlers/keys.js";
+import { resolveGroupLinks } from "./group-links.js";
 
 /** @param {string} table @param {string} siteId @param {string} taskId */
 export async function readTask(table, siteId, taskId) {
@@ -47,25 +48,11 @@ export async function groupForTask(table, siteId, clickedTask) {
     duplicateRows(table, siteId, "DUP_LINK#"),
     duplicateRows(table, siteId, "DUP_OVERRIDE#"),
   ]);
-  const separated = new Set(overrides.map((override) => override.taskId));
-  const links = savedLinks.filter((link) => !separated.has(link.taskId));
-  const bySource = new Map(links.map((link) => [String(link.taskId), link]));
-  /** @param {string} id */
-  const rootFor = (id) => {
-    const seen = new Set();
-    while (bySource.has(id)) {
-      if (seen.has(id))
-        throw Object.assign(new Error("Issue group contains a cycle"), {
-          statusCode: 409,
-        });
-      seen.add(id);
-      const link = bySource.get(id);
-      if (!link) break;
-      id = String(link.originalTaskId);
-    }
-    return id;
-  };
-  const rootTaskId = rootFor(String(clickedTask.taskId));
+  const { rootTaskId, memberLinks, taskIds } = resolveGroupLinks(
+    String(clickedTask.taskId),
+    savedLinks,
+    overrides,
+  );
   // A selected-card dismissal leaves sightings intact and independently actionable.
   // Saved historical links must not route them back to a deleted original.
   const root =
@@ -84,31 +71,8 @@ export async function groupForTask(table, siteId, clickedTask) {
       root: clickedTask,
       members: [{ ...clickedTask, isDuplicate: false }],
     };
-  // Walk incoming edges from this root only. A corrupt unrelated component
-  // must not prevent opening or deleting the selected card.
-  const members = new Set([rootTaskId]);
-  /** @type {Record<string,any>[]} */
-  const memberLinks = [];
-  const incoming = new Map();
-  for (const link of links) {
-    const parent = String(link.originalTaskId);
-    const rows = incoming.get(parent) || [];
-    rows.push(link);
-    incoming.set(parent, rows);
-  }
-  for (const parent of members) {
-    for (const link of incoming.get(parent) || []) {
-      const id = String(link.taskId);
-      if (members.has(id)) continue;
-      members.add(id);
-      memberLinks.push(link);
-    }
-  }
-  const ids = [rootTaskId, ...memberLinks.map((link) => String(link.taskId))];
   const tasks = /** @type {Record<string, any>[]} */ (
-    await Promise.all(
-      [...new Set(ids)].map((id) => readTask(table, siteId, id)),
-    )
+    await Promise.all(taskIds.map((id) => readTask(table, siteId, id)))
   ).filter(Boolean);
   return {
     tasks,
