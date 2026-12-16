@@ -16,13 +16,14 @@ vi.mock("./api.js", () => ({
 }));
 
 vi.mock("../db.js", () => ({
+  getSite: vi.fn(async () => ({ siteId: "site-1" })),
   clearDraft: vi.fn(async () => {}),
   getDraft: vi.fn(async () => null),
 }));
 
 vi.mock("../state/check-session.js", () => ({
   getCurrentCheck,
-  getCheck: () => null,
+  getCheck: (id) => (getCurrentCheck()?.id === id ? getCurrentCheck() : null),
   markScorecardDone: vi.fn(),
   clearSubmittedSession: vi.fn(async () => {}),
   updateCheckRecovery: vi.fn(async (id, recovery) => {
@@ -40,12 +41,15 @@ vi.mock("./instrument.js", () => ({
 function makeDraft() {
   return {
     id: "check-1",
+    siteId: "site-1",
+    status: "capture-complete",
     flowType: "single-problem",
     submittedAt: "2026-08-27T00:21:00.000Z",
     items: [
       {
         id: "item-1",
-        analysis: { status: "analyzed" },
+        kind: "photo",
+        analysis: { status: "analyzed", artifactId: "artifact-uploaded" },
         dataUrl: "data:image/jpeg;base64,AA==",
         uploadedAt: "2026-08-27T00:20:00.000Z",
       },
@@ -93,20 +97,67 @@ describe("capture scorecard finalization", () => {
       expectedArtifacts: 1,
     });
 
-    expect(waitForAnalyses).toHaveBeenCalledWith("check-1", { expected: 1 });
+    expect(waitForAnalyses).toHaveBeenCalledWith("check-1", {
+      expected: 1,
+      originSiteId: "site-1",
+    });
     expect(completeCheck).toHaveBeenCalledTimes(1);
     expect(completeCheck).toHaveBeenCalledWith("check-1", {
-      originSiteId: undefined,
+      originSiteId: "site-1",
       completedAt: makeDraft().submittedAt,
     });
     expect(markScorecardDone).toHaveBeenCalledExactlyOnceWith("check-1");
   });
 
-  it("skips background scorecard finalization when capture has no evidence", async () => {
+  it("shares two wake-ups and uses the original submission and current live count", async () => {
+    const { finalizeCaptureScorecardInBackground: finalize } = await import(
+      "./submit-check.js"
+    );
+    const session = await import("../state/check-session.js");
+    const first = finalize("check-1", { expectedArtifacts: 2 });
+    expect(finalize("check-1", { expectedArtifacts: 2 })).toBe(first);
+    await first;
+    expect(waitForAnalyses).toHaveBeenCalledExactlyOnceWith("check-1", {
+      expected: 1,
+      originSiteId: "site-1",
+    });
+    expect(completeCheck).toHaveBeenCalledExactlyOnceWith("check-1", {
+      originSiteId: "site-1",
+      completedAt: makeDraft().submittedAt,
+    });
+    expect(session.markScorecardDone).toHaveBeenCalledExactlyOnceWith(
+      "check-1",
+    );
+  });
+
+  it("holds direct completion until a restored reservation is registered", async () => {
+    const { finalizeCaptureScorecardInBackground: finalize } = await import(
+      "./submit-check.js"
+    );
+    const draft = makeDraft();
+    const item = {
+      ...draft.items[0],
+      upload: {
+        status: "uploading",
+        artifactId: "reserved",
+        bytesUploaded: true,
+      },
+      analysis: { status: "analyzed" },
+    };
+    getCurrentCheck.mockReturnValue({ ...draft, items: [item] });
+    expect(finalize(draft.id)).toBeNull();
+    expect(waitForAnalyses).not.toHaveBeenCalled();
+    item.upload.status = "uploaded";
+    await finalize(draft.id);
+    expect(completeCheck).toHaveBeenCalledOnce();
+  });
+
+  it("skips a cleared check with no expected evidence", async () => {
     const { finalizeCaptureScorecardInBackground } = await import(
       "./submit-check.js"
     );
 
+    getCurrentCheck.mockReturnValue(null);
     const result = finalizeCaptureScorecardInBackground("check-1", {
       expectedArtifacts: 0,
     });
@@ -115,6 +166,53 @@ describe("capture scorecard finalization", () => {
     expect(waitForAnalyses).not.toHaveBeenCalled();
     expect(completeCheck).not.toHaveBeenCalled();
   });
+
+  it("holds completion through the durable save of a rejected deletion", async () => {
+    const { finalizeCaptureScorecardInBackground: finalize } = await import(
+      "./submit-check.js"
+    );
+    const { removingEvidence } = await import("./evidence-recovery.js");
+    removingEvidence.add("item-1");
+    try {
+      expect(finalize("check-1")).toBeNull();
+    } finally {
+      removingEvidence.delete("item-1");
+    }
+    await finalize("check-1");
+    expect(completeCheck).toHaveBeenCalledOnce();
+  });
+
+  it.each(["removed", "deleting", "rebound", "offline"])(
+    "does not complete a check that became %s during polling",
+    async (change) => {
+      const { finalizeCaptureScorecardInBackground: finalize } = await import(
+        "./submit-check.js"
+      );
+      const { getSite } = await import("../db.js");
+      const session = await import("../state/check-session.js");
+      waitForAnalyses.mockImplementationOnce(async () => {
+        if (change === "removed") getCurrentCheck.mockReturnValue(null);
+        if (change === "deleting")
+          Object.assign(getCurrentCheck().items[0], { deletionPending: true });
+        if (change === "rebound")
+          vi.mocked(getSite).mockResolvedValueOnce({ siteId: "site-2" });
+        if (change === "offline") vi.stubGlobal("navigator", { onLine: false });
+        return {
+          artifacts: [{ artifactId: "artifact-uploaded" }],
+          analyses: [{ artifactId: "artifact-uploaded" }],
+        };
+      });
+      try {
+        await expect(finalize("check-1")).rejects.toMatchObject({
+          name: "AbortError",
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(completeCheck).not.toHaveBeenCalled();
+      expect(session.markScorecardDone).not.toHaveBeenCalled();
+    },
+  );
 
   it("counts a converted describe-only text item so Done files the report", async () => {
     // Finding 1 (PR review 192): a text-only problem report used to contribute
@@ -132,6 +230,7 @@ describe("capture scorecard finalization", () => {
         id: "item-text",
         kind: "text",
         text: "There is a large pothole near the north entrance.",
+        analysis: { status: "analyzed", artifactId: "registered-text" },
         uploadedAt: "2026-08-27T00:22:00Z",
       }),
     ];
@@ -141,7 +240,10 @@ describe("capture scorecard finalization", () => {
     await finalizeCaptureScorecardInBackground("check-1", {
       expectedArtifacts: 1,
     });
-    expect(waitForAnalyses).toHaveBeenCalledWith("check-1", { expected: 1 });
+    expect(waitForAnalyses).toHaveBeenCalledWith("check-1", {
+      expected: 1,
+      originSiteId: "site-1",
+    });
     expect(completeCheck).toHaveBeenCalledTimes(1);
   });
 
@@ -283,6 +385,7 @@ it("settles an emptied finished check locally without synthesizing a scorecard",
   );
   getCurrentCheck.mockReturnValue({
     id: "empty-check",
+    siteId: "site-1",
     status: "capture-complete",
     items: [],
   });
@@ -305,6 +408,7 @@ it("settles unregistered terminal failures but preserves their local cards", asy
   } = await import("./submit-check.js");
   const check = {
     id: "failed-check",
+    siteId: "site-1",
     status: "capture-complete",
     items: [
       {
@@ -332,6 +436,7 @@ it("waits for deletion confirmation even when the remaining evidence count is ze
   );
   getCurrentCheck.mockReturnValue({
     id: "deleting-check",
+    siteId: "site-1",
     status: "capture-complete",
     items: [
       {

@@ -6,8 +6,17 @@ vi.mock("../db.js", () => ({
   getSite: vi.fn(async () => ({ siteId: "site-1" })),
 }));
 vi.mock("../state/check-session.js", () => ({
+  getCheck: (id) =>
+    held.inProgress?.id === id
+      ? held.inProgress
+      : held.finished.find((entry) => entry.id === id),
   getCurrentCheck: () => held.inProgress,
   loadFinishedChecks: vi.fn(async () => [...held.finished]),
+  updateCheckRecovery: vi.fn(async (id, recovery) => {
+    const check = held.finished.find((entry) => entry.id === id);
+    if (check) check.finalizationRecovery = recovery;
+  }),
+  clearSubmittedSession: vi.fn(),
   markScorecardDone: vi.fn((id) => {
     const check = held.finished.find((entry) => entry.id === id);
     if (check) check.scorecardDone = true;
@@ -20,18 +29,23 @@ vi.mock("./photo-analysis.js", async (importOriginal) => {
     removeEvidenceItem: vi.fn(async () => {}),
     reconcileFailedEvidence: vi.fn(async () => {}),
     EVIDENCE_SETTLED_EVENT: actual.EVIDENCE_SETTLED_EVENT,
-    shouldResumeEvidenceItem: actual.shouldResumeEvidenceItem,
-    hasUnsentLocation: actual.hasUnsentLocation,
+    evidenceInFlight: actual.evidenceInFlight,
     resendItemLocation: vi.fn(async () => true),
   };
 });
-vi.mock("./submit-check.js", () => ({
-  expectedArtifactCountForCheck: vi.fn(() => 1),
-  finalizeCaptureScorecardInBackground: vi.fn(() => Promise.resolve({})),
+vi.mock("./api.js", () => ({
+  waitForAnalyses: vi.fn(async () => ({ analyses: [{}], artifacts: [{}] })),
+  completeCheck: vi.fn(async () => ({})),
 }));
 
-import { analyzeEvidenceItem, removeEvidenceItem } from "./photo-analysis.js";
-import { finalizeCaptureScorecardInBackground } from "./submit-check.js";
+import {
+  analyzeEvidenceItem,
+  reconcileFailedEvidence,
+  removeEvidenceItem,
+  resendItemLocation,
+} from "./photo-analysis.js";
+import { getSite } from "../db.js";
+import { waitForAnalyses, completeCheck } from "./api.js";
 import { markScorecardDone } from "../state/check-session.js";
 import {
   readyForScorecard,
@@ -62,6 +76,7 @@ const finishedCheck = (id, items, extra = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getSite).mockResolvedValue({ siteId: "site-1" });
   held.finished = [];
   held.inProgress = null;
   vi.stubGlobal("navigator", { onLine: true });
@@ -88,6 +103,51 @@ describe("readyForScorecard", () => {
 });
 
 describe("resumeCheckSubmissions", () => {
+  it("leaves interrupted uploads, repair and deletion to a full pass", async () => {
+    const checkpoint = {
+      status: "uploading",
+      artifactId: "reserved",
+      bytesUploaded: true,
+      s3Key: "synthetic/photo",
+    };
+    const interrupted = {
+      id: "photo",
+      kind: "photo",
+      upload: { ...checkpoint },
+      analysis: { status: "queued" },
+    };
+    const repair = {
+      ...interrupted,
+      id: "repair",
+      upload: { status: "uploading", artifactId: "reservation" },
+      analysis: { status: "analyzed" },
+    };
+    const deleting = { ...uploaded("delete"), deletionPending: true };
+    const located = {
+      ...uploaded("located"),
+      locationUnsent: true,
+      location: { latitude: 1, longitude: 2 },
+    };
+    held.finished = [
+      finishedCheck("a", [interrupted, repair, deleting, located]),
+    ];
+
+    await resumeCheckSubmissions({ uploads: false });
+    expect(reconcileFailedEvidence).not.toHaveBeenCalled();
+    expect(analyzeEvidenceItem).not.toHaveBeenCalled();
+    expect(removeEvidenceItem).not.toHaveBeenCalled();
+    expect(resendItemLocation).not.toHaveBeenCalled();
+    await resumeCheckSubmissions();
+    expect(vi.mocked(analyzeEvidenceItem).mock.calls).toEqual([
+      ["photo"],
+      ["repair"],
+    ]);
+    expect(interrupted.upload).toEqual(checkpoint);
+    expect(removeEvidenceItem).toHaveBeenCalledExactlyOnceWith("delete");
+    expect(resendItemLocation).toHaveBeenCalledExactlyOnceWith("a", located);
+    expect(waitForAnalyses).not.toHaveBeenCalled();
+  });
+
   it("restarts waiting items in every held check, finished or in progress", async () => {
     held.finished = [
       finishedCheck("a", [waiting("1")]),
@@ -105,8 +165,24 @@ describe("resumeCheckSubmissions", () => {
       "2",
       "3",
     ]);
-    expect(finalizeCaptureScorecardInBackground).not.toHaveBeenCalled();
+    expect(waitForAnalyses).not.toHaveBeenCalled();
   });
+
+  it.each(["removed", "rebound", "offline"])(
+    "drops stale work if the check is %s during reconciliation",
+    async (change) => {
+      held.finished = [finishedCheck("a", [waiting("1")])];
+      vi.mocked(reconcileFailedEvidence).mockImplementationOnce(async () => {
+        if (change === "removed") held.finished = [];
+        if (change === "rebound")
+          vi.mocked(getSite).mockResolvedValue({ siteId: "site-2" });
+        if (change === "offline") vi.stubGlobal("navigator", { onLine: false });
+      });
+      await resumeCheckSubmissions();
+      expect(analyzeEvidenceItem).not.toHaveBeenCalled();
+      expect(waitForAnalyses).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not restart uploads while the browser reports offline", async () => {
     vi.stubGlobal("navigator", { onLine: false });
@@ -122,11 +198,16 @@ describe("resumeCheckSubmissions", () => {
     ];
     await resumeCheckSubmissions({ uploads: false });
     expect(analyzeEvidenceItem).not.toHaveBeenCalled();
-    expect(finalizeCaptureScorecardInBackground).toHaveBeenCalledTimes(1);
-    expect(finalizeCaptureScorecardInBackground).toHaveBeenCalledWith("b", {
-      expectedArtifacts: 1,
+    await vi.waitFor(() =>
+      expect(markScorecardDone).toHaveBeenCalledExactlyOnceWith("b"),
+    );
+    expect(waitForAnalyses).toHaveBeenCalledExactlyOnceWith("b", {
+      expected: 1,
+      originSiteId: "site-1",
     });
-    await vi.waitFor(() => expect(markScorecardDone).toHaveBeenCalledWith("b"));
+    expect(completeCheck).toHaveBeenCalledExactlyOnceWith("b", {
+      originSiteId: "site-1",
+    });
   });
 
   it("skips checks whose scorecard already landed or belong to another site", async () => {
@@ -135,7 +216,7 @@ describe("resumeCheckSubmissions", () => {
       finishedCheck("b", [uploaded("2")], { siteId: "site-2" }),
     ];
     await resumeCheckSubmissions();
-    expect(finalizeCaptureScorecardInBackground).not.toHaveBeenCalled();
+    expect(waitForAnalyses).not.toHaveBeenCalled();
   });
 });
 
@@ -147,6 +228,28 @@ describe("retry while items wait", () => {
     const analysis = await import("./photo-analysis.js");
     return { queue, analyze: vi.mocked(analysis.analyzeEvidenceItem) };
   }
+
+  it("resumes an interrupted upload at its saved deadline, never before", async () => {
+    vi.useFakeTimers();
+    try {
+      const { queue, analyze } = await freshQueue();
+      const item = {
+        ...waiting("due"),
+        analysis: {
+          status: "queued",
+          recovery: { state: "scheduled", nextAttemptAt: Date.now() + 2300 },
+        },
+      };
+      held.finished = [finishedCheck("a", [item])];
+      await queue.resumeCheckSubmissions();
+      await vi.advanceTimersByTimeAsync(2299);
+      expect(analyze).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(analyze).toHaveBeenCalledExactlyOnceWith("due");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("tries waiting items again after a minute, once per minute", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -263,7 +366,7 @@ it("replays a durable deletion on recovery without uploading or finalizing it", 
   await resumeCheckSubmissions();
   expect(removeEvidenceItem).toHaveBeenCalledWith("1");
   expect(analyzeEvidenceItem).not.toHaveBeenCalled();
-  expect(finalizeCaptureScorecardInBackground).not.toHaveBeenCalled();
+  expect(waitForAnalyses).not.toHaveBeenCalled();
 });
 
 it("allows finalization again after a rejected deletion is durably cleared", () => {
@@ -313,7 +416,7 @@ it("holds finalization for restored analyzed evidence without registration", asy
   held.finished = [check];
   await resumeCheckSubmissions();
   expect(analyzeEvidenceItem).toHaveBeenCalledWith("restored");
-  expect(finalizeCaptureScorecardInBackground).not.toHaveBeenCalled();
+  expect(waitForAnalyses).not.toHaveBeenCalled();
   item.analysis.artifactId = "registered";
   expect(readyForScorecard(check)).toBe(true);
 });

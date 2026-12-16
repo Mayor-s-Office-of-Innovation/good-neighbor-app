@@ -1,7 +1,10 @@
-import { connectionAvailable, failedRecovery } from "./evidence-recovery.js";
+import {
+  connectionAvailable,
+  failedRecovery,
+  removingEvidence,
+} from "./evidence-recovery.js";
 import {
   getCheck as getHeldCheck,
-  getCurrentCheck,
   updateCheckRecovery,
   markScorecardDone,
   clearSubmittedSession,
@@ -22,7 +25,9 @@ import { showInlineError } from "../components/error-notice.js";
   idempotently until the completed header lands.
 */
 import { waitForAnalyses, completeCheck } from "./api.js";
-import { checkItems, itemHasLiveEvidence } from "../domain/check-completion.js";
+import { getSite } from "../db.js";
+import { scorecardWork } from "../domain/check-recovery.js";
+export { expectedArtifactCountForCheck } from "../domain/check-recovery.js";
 import { startRun, span, mark } from "./instrument.js";
 import { t } from "../i18n/i18n.js";
 
@@ -111,14 +116,26 @@ export function submitErrorMessage(err) {
   return t(leg[causeOf(err)] ?? leg.default);
 }
 
-async function finalizeCaptureScorecard(
-  checkId,
-  {
-    expectedArtifacts = undefined,
-    originSiteId = undefined,
-    completedAt = undefined,
-  } = {},
-) {
+async function finalizeCaptureScorecard(checkId, work) {
+  const { expectedArtifacts, originSiteId, completedAt } = work;
+  async function assertCurrent() {
+    const site = await getSite();
+    const latest = scorecardWork(getHeldCheck(checkId), {
+      boundSiteId: site?.siteId,
+      online: connectionAvailable(),
+      nowMs: Date.now(),
+      active: false,
+      removing: removingEvidence,
+    });
+    if (
+      latest.action !== "request" ||
+      latest.originSiteId !== originSiteId ||
+      latest.expectedArtifacts !== expectedArtifacts ||
+      latest.completedAt !== completedAt
+    )
+      throw new DOMException("Check changed during finalization", "AbortError");
+  }
+  await assertCurrent();
   startRun("captureScorecard", { checkId });
   const endAnalyze = span("captureScorecard:wait", {
     expected: expectedArtifacts,
@@ -134,6 +151,7 @@ async function finalizeCaptureScorecard(
     artifacts: last.artifacts.length,
   });
 
+  await assertCurrent();
   const endComplete = span("captureScorecard:completeCheck");
   const completion = await withLeg("complete", () =>
     originSiteId || completedAt !== undefined
@@ -149,24 +167,6 @@ async function finalizeCaptureScorecard(
     checkId,
   });
   return completion;
-}
-
-/**
- * Count the evidence items already captured for this check. This is used only as
- * the coverage target for background run-level scorecard finalization; it does
- * not register or analyze anything on Done.
- *
- * Dead items don't count: a permanently failed item with no registered
- * artifactId can never produce a backend artifact, so expecting it would leave
- * waitForAnalyses waiting for an ART# row that will never exist (180s timeout,
- * then the finalization re-kicks into the same wall on every home load). The
- * live-item rule is shared with the completion gate (check-completion.js), so
- * Finish enabling and the coverage target always describe the same set.
- * @param {any} check
- * @returns {number}
- */
-export function expectedArtifactCountForCheck(check) {
-  return checkItems(check).filter((item) => itemHasLiveEvidence(item)).length;
 }
 
 function showSaveRecovery(checkId, expectedArtifacts, target = null) {
@@ -223,51 +223,36 @@ export function finalizeCaptureScorecardInBackground(
   checkId,
   { expectedArtifacts = undefined, manual = false } = {},
 ) {
-  const check =
-    getHeldCheck(checkId) ||
-    (getCurrentCheck()?.id === checkId ? getCurrentCheck() : null);
-  // Recovery/removal can change the live set after Finish. The backend still
-  // verifies every registered artifact, so use the current local coverage target.
-  if (check?.status === "capture-complete")
-    expectedArtifacts = expectedArtifactCountForCheck(check);
-  if (checkItems(check).some((item) => item.deletionPending)) return null;
-  if (check?.status === "capture-complete" && expectedArtifacts === 0) {
-    // There is nothing to synthesize. Keep failed local cards available for
-    // deletion, but do not create an empty, misleadingly clear scorecard.
-    return (async () => {
-      await updateCheckRecovery(checkId, undefined);
+  const check = getHeldCheck(checkId);
+  const recovery = check?.finalizationRecovery;
+  // Claim synchronously for simultaneous wake-ups. Verify the actual binding
+  // after the durable checkpoint and again after polling.
+  const work = scorecardWork(check, {
+    boundSiteId: check?.siteId,
+    online: connectionAvailable(),
+    nowMs: Date.now(),
+    active: pendingScorecardFinalizations.has(checkId),
+    removing: removingEvidence,
+    manual,
+  });
+  if (work.action === "reuse")
+    return pendingScorecardFinalizations.get(checkId);
+  if (work.action === "wait") {
+    if (recovery?.state === "manual" && !check.scorecardDone)
+      showSaveRecovery(checkId, expectedArtifacts);
+    return null;
+  }
+  if (work.action === "finish") {
+    const local = updateCheckRecovery(checkId, undefined).then(async () => {
       markScorecardDone(checkId);
       saveNotices.get(checkId)?.close();
       saveNotices.delete(checkId);
-      if (checkItems(check).length === 0) await clearSubmittedSession(checkId);
+      if (work.clear) await clearSubmittedSession(checkId);
       return null;
-    })();
+    });
+    return trackFinalization(checkId, local);
   }
-  const recovery = check?.finalizationRecovery;
-  if (recovery?.state === "manual")
-    showSaveRecovery(checkId, expectedArtifacts);
-  if (!connectionAvailable()) return null;
-  if (
-    check &&
-    checkItems(check).some(
-      (item) =>
-        itemHasLiveEvidence(item) &&
-        item.analysis?.status !== "analyzed" &&
-        item.analysis?.recovery?.state !== "blocked",
-    )
-  )
-    return null;
-  if (
-    !manual &&
-    (["manual", "blocked"].includes(recovery?.state) ||
-      recovery?.nextAttemptAt > Date.now())
-  )
-    return null;
-  if (!checkId || expectedArtifacts === 0) return null;
-  if (pendingScorecardFinalizations.has(checkId)) {
-    return pendingScorecardFinalizations.get(checkId);
-  }
-  if (manual && recovery?.state !== "manual") return null;
+  expectedArtifacts = work.expectedArtifacts;
   saveNotices.get(checkId)?.close();
   saveNotices.delete(checkId);
   if (manual)
@@ -287,11 +272,7 @@ export function finalizeCaptureScorecardInBackground(
         state: "working",
         nextAttemptAt: undefined,
       });
-      return finalizeCaptureScorecard(checkId, {
-        expectedArtifacts,
-        originSiteId: check?.siteId,
-        completedAt: check?.submittedAt,
-      });
+      return finalizeCaptureScorecard(checkId, work);
     })
     .then(async (result) => {
       await updateCheckRecovery(checkId, undefined);
@@ -320,10 +301,12 @@ export function finalizeCaptureScorecardInBackground(
       saveNotices.delete(checkId);
       if (next.state === "manual") showSaveRecovery(checkId, expectedArtifacts);
       throw err;
-    })
-    .finally(() => {
-      pendingScorecardFinalizations.delete(checkId);
     });
+  return trackFinalization(checkId, run);
+}
+
+function trackFinalization(checkId, work) {
+  const run = work.finally(() => pendingScorecardFinalizations.delete(checkId));
   pendingScorecardFinalizations.set(checkId, run);
   void run.catch(() => {});
   return run;

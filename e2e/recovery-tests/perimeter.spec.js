@@ -35,6 +35,7 @@ async function setup(page) {
     artifacts: new Map(),
     reservations: new Map(),
     registrations: 0,
+    completions: /** @type {{completedAt: string}[]} */ ([]),
   };
   await page.route("**/__recovery_test", (route) =>
     route.fulfill({ contentType: "text/html", body: harness }),
@@ -78,8 +79,10 @@ async function setup(page) {
     if (
       request.method() === "POST" &&
       /^\/v1\/checks\/[^/]+\/complete$/.test(path)
-    )
+    ) {
+      server.completions.push(request.postDataJSON());
       return route.fulfill({ json: {} });
+    }
     if (path.endsWith("artifacts:presign")) {
       const body = request.postDataJSON();
       if (!server.reservations.has(body.uploadRequestId))
@@ -160,6 +163,52 @@ test("a stored photo with a lost PUT reply is verified without retransmitting by
   expect(server.uploads).toBe(1);
   expect(server.stored.size).toBe(1);
   expect(server.registrations).toBe(1);
+});
+
+test("reopening a legacy finished check registers its saved upload exactly once", async ({
+  page,
+}) => {
+  const server = await setup(page);
+  server.stored.add("saved-photo");
+  const submittedAt = "2026-08-27T00:21:00.000Z";
+  await page.evaluate(async (submittedAt) => {
+    const modulePath = "/src/db.js";
+    const { saveFinishedCheck } = await import(modulePath);
+    // The old place-based format kept the photo inline, without a recovery record.
+    const item = {
+      id: "item-1",
+      kind: "photo",
+      dataUrl: "data:image/png;base64,AA==",
+      uploadedAt: submittedAt,
+      upload: {
+        status: "uploading",
+        artifactId: "saved-photo",
+        s3Key: "synthetic/saved-photo",
+        bytesUploaded: true,
+      },
+      analysis: { status: "queued" },
+    };
+    await saveFinishedCheck({
+      id: "legacy",
+      siteId: "example",
+      status: "capture-complete",
+      submittedAt,
+      remoteStarted: true,
+      places: { entrance: { items: [item] } },
+      placeOrder: ["entrance"],
+    });
+  }, submittedAt);
+  await page.reload();
+  await page.waitForFunction(
+    () =>
+      /** @type {any} */ (window).recoveryTest?.state.getCheck("legacy")
+        ?.scorecardDone,
+  );
+  expect(server.reservations.size).toBe(0);
+  expect(server.uploads).toBe(0);
+  expect([...server.artifacts.keys()]).toEqual(["saved-photo"]);
+  expect(server.registrations).toBe(1);
+  expect(server.completions).toEqual([{ completedAt: submittedAt }]);
 });
 
 test("Wi-Fi to shaky cellular to offline recovers photos without manual retries", async ({

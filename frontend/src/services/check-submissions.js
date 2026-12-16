@@ -23,59 +23,27 @@ import { connectionAvailable } from "./evidence-recovery.js";
   background sync (iOS does not support it).
 */
 import { getSite } from "../db.js";
+import { evidenceWork, nextRecoveryDelay } from "../domain/check-recovery.js";
 import {
+  getCheck,
   getCurrentCheck,
   loadFinishedChecks,
-  markScorecardDone,
 } from "../state/check-session.js";
 import {
   analyzeEvidenceItem,
   removeEvidenceItem,
   reconcileFailedEvidence,
-  hasUnsentLocation,
+  evidenceInFlight,
   resendItemLocation,
   EVIDENCE_SETTLED_EVENT,
-  shouldResumeEvidenceItem,
 } from "./photo-analysis.js";
-import {
-  expectedArtifactCountForCheck,
-  finalizeCaptureScorecardInBackground,
-} from "./submit-check.js";
-import {
-  hasRegisteredArtifact,
-  needsRegistrationRepair,
-  checkItems,
-  itemHasLiveEvidence,
-} from "../domain/check-completion.js";
+import { finalizeCaptureScorecardInBackground } from "./submit-check.js";
+import { checkItems } from "../domain/check-completion.js";
 
-/**
- * Every live item has guidance or a permanent terminal result.
- * @param {any} check
- */
-export function readyForScorecard(check) {
-  return checkItems(check).every(
-    (item) =>
-      !item.deletionPending &&
-      (!itemHasLiveEvidence(item) ||
-        (item.analysis?.status === "analyzed" && hasRegisteredArtifact(item)) ||
-        item.analysis?.recovery?.state === "blocked"),
-  );
-}
-
-/** @param {any} check */
-function finalize(check) {
-  if (check.status !== "capture-complete" || check.scorecardDone) return;
-  if (!readyForScorecard(check)) return;
-  const run = finalizeCaptureScorecardInBackground(check.id, {
-    expectedArtifacts: expectedArtifactCountForCheck(check),
-  });
-  void run?.then(
-    () => markScorecardDone(check.id),
-    () => {
-      /* Logged by submit-check; the next trigger tries again. */
-    },
-  );
-}
+export {
+  readyForScorecard,
+  WAITING_RETRY_MS,
+} from "../domain/check-recovery.js";
 
 /**
  * The bound site's held checks: every finished one plus the check on screen.
@@ -88,9 +56,6 @@ async function heldChecks(site) {
   return checks.filter((check) => check.siteId === site.siteId);
 }
 
-// While items wait, try again this often. On a weak signal the browser may
-// never fire `online`, and the health probe backs off to 5 minutes.
-export const WAITING_RETRY_MS = 60_000;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let retryTimer;
 
@@ -102,71 +67,55 @@ export async function resumeCheckSubmissions({ uploads = true } = {}) {
   try {
     const site = await getSite();
     if (!site?.siteId) return;
-    const offline = !connectionAvailable();
-    let waiting = false;
-    let delay = WAITING_RETRY_MS;
-    for (const check of await heldChecks(site)) {
-      if (uploads && !offline)
-        await reconcileFailedEvidence(check).catch(() => {});
+    const checks = await heldChecks(site);
+    for (const { id } of checks) {
+      const held = getCheck(id);
+      if (!held || held.siteId !== site.siteId) continue;
+      if (uploads && connectionAvailable()) {
+        await reconcileFailedEvidence(held).catch(() => {});
+        if ((await getSite())?.siteId !== site.siteId) return;
+      }
+      const check = getCheck(id);
+      if (!check || check.siteId !== site.siteId) continue;
+      const online = connectionAvailable();
       for (const item of checkItems(check)) {
-        if (item.deletionPending) {
-          waiting = true;
-          if (uploads && !offline)
-            void removeEvidenceItem(item.id).catch(() => {});
-          continue;
-        }
-        if (
-          item.analysis?.status === "waiting" ||
-          needsRegistrationRepair(item)
-        )
-          waiting = true;
-        if (item.analysis?.recovery?.state === "scheduled") {
-          waiting = true;
-          if (!offline)
-            delay = Math.min(
-              delay,
-              Math.max(
-                1000,
-                (item.analysis.recovery.nextAttemptAt || 0) - Date.now(),
-              ),
-            );
-        }
-        if (uploads && !offline && shouldResumeEvidenceItem(item))
+        const work = evidenceWork(item, {
+          siteId: check.siteId,
+          boundSiteId: site.siteId,
+          nowMs: Date.now(),
+          online,
+          uploads,
+          active: evidenceInFlight(item.id),
+        });
+        if (work.action === "delete")
+          void removeEvidenceItem(item.id).catch(() => {});
+        if (work.action === "resume" || work.action === "repair")
           analyzeEvidenceItem(item.id);
-        if (hasUnsentLocation(item)) {
-          waiting = true;
-          if (uploads && !offline) void resendItemLocation(check.id, item);
-        }
+        if (work.sendLocation) void resendItemLocation(check.id, item);
       }
-      finalize(check);
-      await Promise.resolve();
-      if (
-        check.status === "capture-complete" &&
-        !check.scorecardDone &&
-        !["manual", "blocked"].includes(check.finalizationRecovery?.state)
-      ) {
-        waiting = true;
-        if (!offline && check.finalizationRecovery?.nextAttemptAt)
-          delay = Math.min(
-            delay,
-            Math.max(
-              1000,
-              check.finalizationRecovery.nextAttemptAt - Date.now(),
-            ),
-          );
-      }
+      if (check.status === "capture-complete" && !check.scorecardDone)
+        finalizeCaptureScorecardInBackground(check.id);
     }
-    scheduleRetry(waiting, delay);
+    scheduleRetry(
+      nextRecoveryDelay(
+        checks.map(({ id }) => getCheck(id)),
+        {
+          boundSiteId: site.siteId,
+          online: connectionAvailable(),
+          nowMs: Date.now(),
+        },
+      ),
+    );
   } catch {
     /* Storage failure must not prevent app startup. */
   }
 }
 
-/** @param {boolean} waiting */
-function scheduleRetry(waiting, delay = WAITING_RETRY_MS) {
+/** @param {number | null} delay */
+function scheduleRetry(delay) {
   clearTimeout(retryTimer);
   retryTimer = undefined;
-  if (!waiting) return;
+  if (delay === null) return;
   retryTimer = setTimeout(() => {
     retryTimer = undefined;
     // A hidden page retries on `pageshow` / visibility instead.

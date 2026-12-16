@@ -1,4 +1,6 @@
 import { needsRegistrationRepair } from "../domain/check-completion.js";
+import { hasCoordinates, resumeAction } from "../domain/check-recovery.js";
+export { hasUnsentLocation } from "../domain/check-recovery.js";
 import {
   connectionAvailable,
   removingEvidence,
@@ -115,6 +117,10 @@ async function confirmLocalSave(check) {
 }
 
 const active = new Set();
+/** @param {string} itemId */
+export function evidenceInFlight(itemId) {
+  return active.has(itemId) || removingEvidence.has(itemId);
+}
 const duplicateWatches = new Map();
 function checkDuplicates(itemId, tasks, analysisId) {
   if (typeof document === "undefined") return;
@@ -208,13 +214,20 @@ export async function reconcileFailedEvidence(check) {
       item.analysis?.status === "failed" &&
       item.analysis?.failure?.leg === "analyze" &&
       item.analysis?.artifactId &&
-      !active.has(item.id),
+      !evidenceInFlight(item.id),
   );
   if (!candidates.length || !connectionAvailable()) return;
   const detail = await getCheck(check.id, { originSiteId: check.siteId });
-  if (!isHeld(check) || (await getSite())?.siteId !== check.siteId) return;
+  if ((await getSite())?.siteId !== check.siteId || !connectionAvailable())
+    return;
   for (const item of candidates) {
-    if (active.has(item.id) || item.analysis?.status !== "failed") continue;
+    if (
+      itemById(item.id) !== item ||
+      item.deletionPending ||
+      evidenceInFlight(item.id) ||
+      item.analysis?.status !== "failed"
+    )
+      continue;
     const artifact = (detail.artifacts || []).find(
       (entry) => entry.artifactId === item.analysis.artifactId,
     );
@@ -357,19 +370,6 @@ function assessmentFromAnalysis({ checkId, artifactId, analysis }) {
   };
 }
 
-// 0,0 is the analyzer's placeholder for a photo without device location.
-function hasCoordinates(value) {
-  return (
-    !(value?.latitude === 0 && value?.longitude === 0) &&
-    Number.isFinite(value?.latitude) &&
-    Number.isFinite(value?.longitude) &&
-    value.latitude >= -90 &&
-    value.latitude <= 90 &&
-    value.longitude >= -180 &&
-    value.longitude <= 180
-  );
-}
-
 // A location that arrived after upload still belongs on the photo's tasks.
 function withLocation(analysis, location) {
   return hasCoordinates(analysis) || !hasCoordinates(location)
@@ -427,18 +427,6 @@ async function sendLocation(itemId, checkId, artifactId, location) {
   }
   if (settled && itemId) updateItem(itemId, { locationUnsent: false });
   return settled;
-}
-
-/**
- * A late GPS fix the server hasn't confirmed yet.
- * @param {any} item
- */
-export function hasUnsentLocation(item) {
-  return Boolean(
-    item?.locationUnsent &&
-      hasCoordinates(item.location) &&
-      (item.analysis?.artifactId || item.upload?.artifactId),
-  );
 }
 
 /**
@@ -643,7 +631,7 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
  */
 export function analyzeEvidenceItem(itemId, { manual = false } = {}) {
   const item = itemById(itemId);
-  if (!item || active.has(itemId)) return;
+  if (!item || evidenceInFlight(itemId)) return;
   if (manual && !canManuallyRetry(item)) return;
   if (item.deletionPending) return;
   if (!manual && item.analysis?.status && !shouldResumeEvidenceItem(item))
@@ -693,16 +681,7 @@ export function isConnectionFailure(err) {
  * @param {any} item
  */
 export function shouldResumeEvidenceItem(item) {
-  if (item?.captureSaving || item?.deletionPending) return false;
-  const status = item?.analysis?.status;
-  const recovery = item?.analysis?.recovery;
-  if (["manual", "blocked"].includes(recovery?.state)) return false;
-  if (recovery?.nextAttemptAt > Date.now()) return false;
-  return (
-    needsRegistrationRepair(item) ||
-    ["idle", "queued", "analyzing", "waiting"].includes(status) ||
-    (status === "failed" && (!recovery || recovery.state === "scheduled"))
-  );
+  return resumeAction(item, Date.now()) !== "wait";
 }
 
 /**
