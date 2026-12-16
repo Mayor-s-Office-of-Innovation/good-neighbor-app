@@ -1,5 +1,7 @@
 import { it, expect } from "vitest";
 import { createHash } from "node:crypto";
+import { mergeBackgroundResult } from "../src/workers/sf311-job.js";
+import { eligibleTicketsForClosure } from "../src/analysis/guidance/app-actions.js";
 import { planRecovery } from "./sf311-recovery-plan.mjs";
 
 const link = "https://media.example.test/photo";
@@ -14,6 +16,8 @@ function fixture() {
           { srNum: "11", attachments: [{ status: "submitted" }] },
           {
             srNum: "22",
+            serviceCode: "test-service",
+            responsibleAgency: "76",
             attachments: [
               {
                 status: "pending",
@@ -54,6 +58,7 @@ it("repairs both failed attempts, one task and one timeline without closing the 
   expect(summary).toEqual({
     attachmentJobs: 2,
     taskRepaired: true,
+    lockRepaired: false,
     timelineAdded: true,
     notes: 0,
   });
@@ -157,3 +162,59 @@ it.each([
     expect(Object.values(write.ExpressionAttributeValues)).toContain("note");
   },
 );
+
+it("repairs the worker checkpoint atomically and keeps the ticket eligible for closure", () => {
+  const f = fixture();
+  const other = { code: "other", status: "submitted" };
+  const lock = { results: [...f.task.appActionResults, other] };
+  const { items, summary } = planRecovery({ ...f, lock });
+  expect(summary.lockRepaired).toBe(true);
+  const writes = items.filter(
+    (i) => (i.Update || i.ConditionCheck)?.Key.sk === "SF311_LOCK#t",
+  );
+  expect(writes).toHaveLength(1);
+  const write = writes[0].Update;
+  expect(write.ExpressionAttributeNames).toMatchObject({
+    "#f0": "results",
+    "#c0": "sf311Lease",
+    "#c1": "results",
+  });
+  expect(write.ConditionExpression).toBe(
+    "attribute_not_exists(#c0) AND #c1 = :c1",
+  );
+  expect(write.ExpressionAttributeValues[":c1"]).toEqual(lock.results);
+  const saved = write.ExpressionAttributeValues[":f0"];
+  expect(saved[1]).toEqual(other);
+  const taskResults = items.find((i) => i.Update?.Key.sk === "TASK#t").Update
+    .ExpressionAttributeValues[":f0"];
+  const eligible = (checkpoint) =>
+    eligibleTicketsForClosure(
+      checkpoint.reduce(mergeBackgroundResult, taskResults),
+    );
+  expect(eligible(lock.results).size).toBe(0);
+  expect(eligible(saved).get("test-service")?.ticket.srNum).toBe("22");
+
+  const priorRepair = {
+    ...f,
+    task: { ...f.task, appActionResults: taskResults },
+    jobs: [],
+  };
+  expect(planRecovery({ ...priorRepair, lock }).items).toEqual(writes);
+  expect(
+    planRecovery({ ...priorRepair, lock: { results: saved } }).items,
+  ).toEqual([]);
+});
+it("guards an unchanged checkpoint against intervening worker writes", () => {
+  const f = fixture();
+  const lock = { results: [{ code: "other", status: "submitted" }] };
+  const { items } = planRecovery({ ...f, lock });
+  const guard = items.find((i) => i.ConditionCheck).ConditionCheck;
+  expect(guard.ConditionExpression).toContain(
+    "attribute_not_exists(sf311Lease)",
+  );
+  expect(guard.ConditionExpression).toContain("#results = :prior");
+  expect(guard.ExpressionAttributeValues[":prior"]).toEqual(lock.results);
+  expect(
+    planRecovery(f).items.at(-1).ConditionCheck.ConditionExpression,
+  ).toContain("attribute_not_exists(#results)");
+});

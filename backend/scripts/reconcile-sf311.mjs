@@ -82,7 +82,9 @@ const record = await createSf311Client({
   config: { sf311GetRequestUrl, sf311BasicAuthSecretArn },
 }).getServiceRequest(srNum);
 if (!record) throw Error("No matching City record");
+const lock = await read({ pk, sk: "SF311_LOCK#" + taskId });
 const plan = planRecovery({
+  lock,
   tableName,
   siteId,
   task,

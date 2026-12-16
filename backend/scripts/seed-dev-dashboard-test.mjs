@@ -39,7 +39,7 @@ const department = "Department of Homelessness and Supportive Housing (HSH)";
  * @param {string} today Pacific seed day.
  * @returns {{items:object[],sites:object[],provider:string,program:string}} Fixture plan.
  */
-function portfolio(index, manager, today) {
+export function portfolio(index, manager, today) {
   const number = String(index + 1).padStart(2, "0");
   const id = seed + "-" + number,
     providerId = id,
@@ -50,6 +50,7 @@ function portfolio(index, manager, today) {
   const provider = "PROVIDER#" + providerId,
     program = "PROGRAM#" + programId;
   const now = today + "T08:00:00.000Z";
+  const effectiveStart = addDays(today, -90);
   const items = [],
     sites = [];
   /**
@@ -131,6 +132,8 @@ function portfolio(index, manager, today) {
       leadProgramId: programId,
       programName,
       entityType: "SITE",
+      createdAt: effectiveStart + "T08:00:00.000Z",
+      perimeter: "Walk the public sidewalk around the " + label + " site.",
       address: 100 + i + " Example Street, San Francisco, CA 94103",
       deliberate311ProductionEnabled: false,
       primaryContactUserId: userId,
@@ -139,8 +142,7 @@ function portfolio(index, manager, today) {
         managingCityDepartmentId: "homelessness-and-supportive-housing-hsh",
       },
     };
-    const effectiveStart = addDays(today, -90),
-      requiredChecksPerDay = i === 1 ? 5 : 2;
+    const requiredChecksPerDay = i === 1 ? 5 : 2;
     if (i !== 3) {
       const termsVersionId = siteId + "-initial",
         periodEnd = addDays(today, 14),
@@ -457,4 +459,4 @@ async function run() {
     console.log(sites[0].providerName, "verified single-recipient routing");
   }
 }
-await run();
+if (import.meta.main) await run();

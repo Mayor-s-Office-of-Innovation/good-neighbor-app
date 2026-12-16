@@ -60,6 +60,7 @@ export function planRecovery({
   siteId,
   task,
   latestUpdate,
+  lock,
   jobs,
   updates = new Map(),
   record,
@@ -73,6 +74,7 @@ export function planRecovery({
     attachmentJobs: 0,
     notes: 0,
     taskRepaired: false,
+    lockRepaired: false,
     timelineAdded: false,
   };
   function update(row, fields, checks) {
@@ -278,13 +280,34 @@ export function planRecovery({
     });
     summary.taskRepaired = true;
   }
-  if (items.length)
+  // The worker merges the lock last. Repair its own evidence even if a
+  // previous run already fixed the task and jobs. Never replace unrelated results.
+  const sk = "SF311_LOCK#" + taskId;
+  const results = repairedResults(lock?.results, record, srNum);
+  if (results) {
+    update(
+      { sk },
+      { results },
+      { sf311Lease: undefined, results: lock.results },
+    );
+    summary.lockRepaired = true;
+  } else if (items.length) {
+    // A worker could have acquired and released its lease since the read.
     items.push({
       ConditionCheck: {
         TableName: tableName,
-        Key: { pk, sk: "SF311_LOCK#" + taskId },
-        ConditionExpression: "attribute_not_exists(sf311Lease)",
+        Key: { pk, sk },
+        ConditionExpression:
+          "attribute_not_exists(sf311Lease) AND " +
+          (lock?.results === undefined
+            ? "attribute_not_exists(#results)"
+            : "#results = :prior"),
+        ExpressionAttributeNames: { "#results": "results" },
+        ...(lock?.results === undefined
+          ? {}
+          : { ExpressionAttributeValues: { ":prior": lock.results } }),
       },
     });
+  }
   return { items, summary };
 }
