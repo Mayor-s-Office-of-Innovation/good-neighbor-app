@@ -37,10 +37,10 @@ contain incomplete policy text. Invalid numeric input or a malformed document
 cannot be saved. When a save conflicts, the editor retains local work until the
 supervisor restores the latest saved version.
 
-The editor supports all eight category fields and all eighteen current rule
-columns. IDs are generated; weighting is inherited; questions have independent
-IDs and explicit Yes/No branches. Existing agency/contact and 311 presets reduce
-retyping; reviewed overrides remain editable. Integration code validation checks
+The editor supports category details and rule conditions and actions. IDs are
+generated; weighting is inherited; questions have independent IDs and explicit
+Yes/No branches. Existing agency/contact and 311 presets reduce retyping.
+Integration code validation checks
 format and the two supported classifier commands, not the City's live service
 directory. Contacts and policy wording still require supervisor review.
 
@@ -68,16 +68,20 @@ Validation reports actionable paths and example scenarios, with links to the
 affected category/rule. It checks all severities 1–5, boolean combinations, all
 weekdays, and the boundaries of every time window. Outcomes cannot change inside
 a partition, so these checks cover the entire minute-based weekly decision space.
-An explicit exception needs a lower numeric priority and must list the rule it
-overrides. Every rule must still win a scenario. The UI also provides an unanswered
-question preview, before/after scenario outcomes, working examples, semantic rule
-and category changes, and a bounded coverage table.
+Each scenario must match exactly one rule. If two rules match, validation names
+both so supervisors can narrow the severity ranges, schedules, or answers to a
+shared question. Every rule must match a scenario. The UI also provides an
+unanswered question preview, before/after scenario outcomes, working examples,
+semantic rule and category changes, and a bounded coverage table.
 
 Schedules use `America/Los_Angeles`. End times include the entire end minute.
 An overnight weekday filter applies to the observation's local weekday, preserving
 the existing evaluator semantics. DST-repeat instants use the same local rule;
 the publication checks cover the local minute even when it is absent on one
 particular spring-transition date.
+Scenario previews interpret the date and time in the device's time zone. The
+picker rejects nonexistent local times and asks which occurrence to use when
+the same local time occurs twice.
 
 ## Prepared releases and operational limits
 

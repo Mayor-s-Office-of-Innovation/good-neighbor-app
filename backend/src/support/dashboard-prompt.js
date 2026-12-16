@@ -4,7 +4,7 @@ import { dashboardWorkflows } from "./dashboard-workflows.js";
 
 const helpSources = [...dashboardSources, ...dashboardWorkflows];
 
-export const DASHBOARD_KNOWLEDGE_VERSION = "dashboard-help-v7";
+export const DASHBOARD_KNOWLEDGE_VERSION = "dashboard-help-v8";
 export const dashboardSourceById = new Map(
   helpSources.map((source) => [source.id, source]),
 );

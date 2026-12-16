@@ -157,15 +157,86 @@ policy-editor {
     font: inherit;
     resize: vertical;
   }
-  .policy-breadcrumb {
+  .policy-breadcrumb ol {
     display: flex;
-    gap: 1rem;
-    align-items: center;
     flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .policy-breadcrumb li {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+  }
+  .policy-breadcrumb .btn-plain {
+    min-block-size: 24px;
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
   }
   .policy-table-wrap {
     overflow-x: auto;
     margin-block: 1rem;
+  }
+  .policy-rule-summary {
+    margin-block: 1rem 1.5rem;
+    padding: 1rem;
+    border: 1px solid var(--wa-color-neutral-border-normal);
+    border-radius: 0.5rem;
+    background: var(--surface);
+  }
+  .policy-rule-conflict {
+    color: var(--danger);
+    white-space: pre-line;
+  }
+  #policy-rule-conflicts:not(:empty) {
+    margin-block-end: 1rem;
+  }
+  .policy-rule-summary :is(h2, h3) {
+    margin-block: 0 0.75rem;
+  }
+  .policy-rule-summary ul {
+    margin: 0;
+    padding-inline-start: 1.25rem;
+  }
+  .policy-rule-summary li + li {
+    margin-block-start: 0.75rem;
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid var(--wa-color-neutral-border-normal);
+  }
+  .policy-rule-summary p {
+    margin-block: 0;
+  }
+  .policy-rule-summary p + p {
+    margin-block-start: 0.35rem;
+  }
+  #policy-rules-table :is(th, td) {
+    vertical-align: middle;
+  }
+  .policy-action-type-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .policy-scenario {
+    margin-block-start: 1.5rem;
+    padding-block-start: 1rem;
+  }
+  #scenario-time-options:empty {
+    position: absolute;
+  }
+  .policy-severity-help {
+    margin-block-end: 0;
+  }
+  .policy-field:has([data-path$="/severityMin"], [data-path$="/severityMax"]) {
+    margin-block: 0;
+  }
+  .policy-field
+    > :is([data-path$="/severityMin"], [data-path$="/severityMax"]) {
+    margin-block: 0;
   }
   .policy-field {
     position: relative;
@@ -228,6 +299,11 @@ policy-editor {
     padding-inline-end: 3.25rem;
     align-content: center;
   }
+  :is([data-path$="/severityMin"], [data-path$="/severityMax"])::part(
+      form-control-label
+    ) {
+    align-content: end;
+  }
   .policy-help-control .policy-field-description {
     display: block;
     font-weight: normal;
@@ -249,7 +325,7 @@ policy-editor {
     position: sticky;
     inset-block-start: 0;
     z-index: 3;
-    background: var(--surface);
+    background: var(--canvas);
     padding-block: 0.5rem;
     border-block-end: 1px solid var(--line);
   }
