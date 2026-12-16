@@ -182,7 +182,8 @@ export function pacificWallTimeIso(dayKey, wallMs) {
   // later, as the clocks do.
   let instant = wall + 8 * 3_600_000;
   for (let i = 0; i < 2; i += 1) {
-    const p = numericParts(WALL_CLOCK_PARTS, new Date(instant));
+    const candidate = new Date(instant);
+    const p = numericParts(WALL_CLOCK_PARTS, candidate);
     const shown = Date.UTC(
       p.year,
       p.month - 1,
@@ -190,6 +191,8 @@ export function pacificWallTimeIso(dayKey, wallMs) {
       p.hour,
       p.minute,
       p.second,
+      // The formatter stops at whole seconds. Preserve the fraction on each pass.
+      candidate.getUTCMilliseconds(),
     );
     instant -= shown - wall;
   }
