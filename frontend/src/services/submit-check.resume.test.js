@@ -199,6 +199,44 @@ describe("capture scorecard finalization", () => {
     expect(draft.finalizationRecovery).toBeUndefined();
   });
 
+  it("gives a failed manual save one fresh cycle of three automatic retries", async () => {
+    const { finalizeCaptureScorecardInBackground } = await import(
+      "./submit-check.js"
+    );
+    const exhausted = { stage: "complete", attempts: 3, state: "manual" };
+    const draft = { ...makeDraft(), finalizationRecovery: { ...exhausted } };
+    getCurrentCheck.mockReturnValue(draft);
+    const save = (manual = false) =>
+      finalizeCaptureScorecardInBackground(draft.id, {
+        expectedArtifacts: 1,
+        manual,
+      });
+    const failSave = async (manual = false) => {
+      completeCheck.mockRejectedValueOnce(
+        Object.assign(new Error("unavailable"), { status: 503 }),
+      );
+      await expect(save(manual)).rejects.toThrow("unavailable");
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await failSave(true);
+      for (const attempts of [1, 2, 3]) {
+        expect(draft.finalizationRecovery).toMatchObject({
+          state: "scheduled",
+          attempts,
+        });
+        expect(save()).toBeNull();
+        // Even the longest jittered delay is under ten seconds.
+        vi.advanceTimersByTime(10_000);
+        await failSave();
+      }
+      expect(draft.finalizationRecovery).toEqual(exhausted);
+      expect(save()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("excludes permanently failed unregistered items from the coverage target", async () => {
     // Review finding 3: five photos whose uploads permanently failed used to
     // count toward `expected`, so the backend (with 0 ART# rows) could never

@@ -1,13 +1,33 @@
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("./backend-health.js", () => ({ getHealthState: () => "healthy" }));
+import { nextRecovery } from "../domain/evidence-retry.js";
 import {
   AUTO_RETRIES,
   canManuallyRetry,
   failedRecovery,
   withUploadSlot,
 } from "./evidence-recovery.js";
-afterEach(() => vi.unstubAllGlobals());
+
+vi.mock("./backend-health.js", () => ({ getHealthState: () => "healthy" }));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("supplies the clock and jitter sample to the retry calculation", () => {
+  const now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(Math, "random").mockReturnValue(0.25);
+  const previous = { stage: "upload", attempts: 1 };
+  const error = { status: 503 };
+  expect(failedRecovery(previous, "upload", error)).toEqual(
+    nextRecovery(previous, "upload", error, now, 0.25),
+  );
+});
+
 it("persists a finite budget, honors Retry-After, and survives serialization", () => {
+  const now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
   let recovery;
   for (let attempt = 0; attempt < AUTO_RETRIES; attempt++) {
     recovery = JSON.parse(
@@ -18,7 +38,7 @@ it("persists a finite budget, honors Retry-After, and survives serialization", (
         }),
       ),
     );
-    expect(recovery.nextAttemptAt).toBeGreaterThanOrEqual(Date.now() + 59_900);
+    expect(recovery.nextAttemptAt).toBe(now + 60_000);
     expect(recovery.state).toBe("scheduled");
   }
   recovery = failedRecovery(recovery, "upload", { status: 503 });
