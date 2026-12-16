@@ -17,6 +17,7 @@
     "format:check": "prettier . --check",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present && npm run test:admin && node --test scripts/dev-ngrok.test.mjs",
+    "test:fuzz": "npm run test:fuzz --workspaces --if-present",
     "test:admin": "vitest run --config admin-frontend/vite.config.js",
     "test:admin:coverage": "vitest run --config admin-frontend/vite.config.js --coverage",
     "typecheck": "npm run typecheck --workspaces --if-present",
