@@ -86,3 +86,39 @@ export function review311Draft(batch, siteId) {
   delete draft.error;
   if (draft.original === draft.enabled) batch.drafts.delete(siteId);
 }
+
+// Match full names or addresses after normalizing case, spacing and punctuation.
+export function match311Sites(sites, input) {
+  const normalize = (value) =>
+    String(value ?? "")
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const index = new Map();
+  for (const site of sites) {
+    if (site.status === "inactive") continue;
+    for (const field of new Set(
+      [site.name, site.siteName, site.address].map(normalize),
+    )) {
+      if (!field) continue;
+      const matches = index.get(field) ?? new Map();
+      matches.set(site.siteId, site);
+      index.set(field, matches);
+    }
+  }
+  const resolved = new Map();
+  const unmatched = [];
+  const ambiguous = [];
+  const seen = new Set();
+  for (const line of input.split(/\r?\n/)) {
+    const key = normalize(line);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const matches = index.get(key);
+    if (!matches) unmatched.push(line.trim());
+    else if (matches.size > 1) ambiguous.push(line.trim());
+    else for (const [id, site] of matches) resolved.set(id, site);
+  }
+  return { sites: [...resolved.values()], unmatched, ambiguous };
+}

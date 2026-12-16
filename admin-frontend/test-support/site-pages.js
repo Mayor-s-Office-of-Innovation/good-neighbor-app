@@ -20,6 +20,7 @@ export const siteCalls = [
 
 /** The manager page's directory reads and saves. */
 export const managerCalls = [
+  /^GET training\?attendance=[^&]+$/,
   /^GET people$/,
   /^POST sites\/[^/]+\/manager-grants$/,
   /^(POST|PATCH) people(\/[^/]+)?$/,

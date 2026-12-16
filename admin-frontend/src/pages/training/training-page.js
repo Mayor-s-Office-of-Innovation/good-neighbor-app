@@ -26,6 +26,10 @@ import {
 } from "../shared.templates.js";
 import { attendeeSearch, possibleAttendeeMatches } from "./attendee-search.js";
 import { bindWalkInRecords, walkInFields } from "./walk-in-records.js";
+import {
+  bindTrainingProgress,
+  trainingProgressView,
+} from "./training-progress.js";
 import "./training.css";
 
 const tr = (key, values) => h(t(`training.${key}`, values));
@@ -90,13 +94,29 @@ const statusKeys = {
   existing: "existingMembership",
   manual: "manualSent",
   pending: "pending",
+  sending: "sendingInvitation",
+  ready: "invitationReady",
+  membership: "invitationReady",
+  not_submitted: "invitationReady",
+  unsent: "invitationUnsent",
+  unconfirmed: "invitationUnconfirmed",
   delivery_unknown: "deliveryUnknown",
   delivery_failed: "deliveryFailed",
 };
+const finishedDelivery = new Set(["accepted", "manual", "existing"]);
+const invitationDate = (record) =>
+  record.invitedAt
+    ? formatDateTime(record.invitedAt, {
+        dateStyle: "short",
+        timeStyle: "short",
+      })
+    : t("training.inviteNoDate");
 const inviteStatus = (attendee) => {
   const state = Object.hasOwn(statusKeys, attendee.invitationStatus)
     ? attendee.invitationStatus
-    : "pending";
+    : attendee.invitation
+      ? "unconfirmed"
+      : "unsent";
   return `<span class="training-invitation-status" data-invitation-status="${state}">${tr(statusKeys[state])}</span>`;
 };
 
@@ -187,6 +207,8 @@ class TrainingPage extends HTMLElement {
     this.leave();
     this.route = route;
     const params = new URLSearchParams(location.search);
+    this.showProgress = !route.id && params.get("view") === "progress";
+    this.progressProvider = params.get("provider");
     this.view = params.get("view");
     if (!views.includes(this.view)) this.view = "checkIn";
     this.selection = null;
@@ -225,6 +247,10 @@ class TrainingPage extends HTMLElement {
           });
           if (visit !== this.visit) return false;
         }
+      } else if (this.showProgress) {
+        const progress = await adminApi.trainingProgress(this.progressProvider);
+        if (visit !== this.visit) return false;
+        this.progress = progress;
       } else {
         const { sessions } = await adminApi.trainingSessions();
         if (visit !== this.visit) return false;
@@ -272,17 +298,46 @@ class TrainingPage extends HTMLElement {
     if (!this.data || (this.refreshing && !force) || (this.busy && !force))
       return;
     const visit = this.visit;
+    // Provisioning checkpoints can advance without updating the session revision.
+    const watchInvitations =
+      !force && this.view === "invitations"
+        ? this.data.attendees
+            .filter(
+              (record) =>
+                record.invitation &&
+                !finishedDelivery.has(record.invitationStatus),
+            )
+            .map((record) => record.id)
+        : [];
     const request = adminApi.trainingSession(
       this.route.id,
       force ? undefined : this.data.session.revision,
+      watchInvitations,
     );
     this.refreshing = request;
     try {
       const data = await request;
-      if (visit !== this.visit || request !== this.refreshing || data.unchanged)
-        return;
+      if (visit !== this.visit || request !== this.refreshing) return;
       const previousStatus = this.data.session.status;
-      this.data = { ...this.data, ...data };
+      const previousAttendees = this.data.attendees;
+      if (data.unchanged) {
+        if (!data.deliveryUpdates?.length) return;
+        const updates = new Map(
+          data.deliveryUpdates.map((update) => [update.id, update]),
+        );
+        this.data.attendees = previousAttendees.map((record) =>
+          updates.has(record.id)
+            ? { ...record, ...updates.get(record.id) }
+            : record,
+        );
+      } else this.data = { ...this.data, ...data };
+      if (
+        !force &&
+        this.view === "invitations" &&
+        this.refreshInvitationProgress(previousAttendees)
+      )
+        return;
+      if (data.unchanged) return;
       if (
         this.view === "checkIn" &&
         previousStatus !== this.data.session.status
@@ -304,6 +359,74 @@ class TrainingPage extends HTMLElement {
     }
   }
 
+  refreshInvitationProgress(previousAttendees) {
+    const previous = new Map(
+      previousAttendees.map((record) => [record.id, record]),
+    );
+    const changed = this.data.attendees.filter((record) => {
+      const prior = previous.get(record.id);
+      return (
+        prior &&
+        (prior.invitationStatus !== record.invitationStatus ||
+          prior.invitedAt !== record.invitedAt)
+      );
+    });
+    if (!changed.length) return false;
+
+    const active =
+      this.selection?.kind === "invite" ? this.selection.record : null;
+    const updatedSelection = changed.find((record) => record.id === active?.id);
+    const focused = document.activeElement;
+    if (!active || updatedSelection) {
+      const focusWasInList = this.querySelector(
+        "[data-training-live]",
+      )?.contains(focused);
+      const reviewId = focused?.dataset?.id ?? active?.id;
+      const phone = this.querySelector(
+        '[data-form="invite"] [name="invitePhone"]',
+      );
+      const phoneValue = phone?.value;
+      if (updatedSelection) {
+        if (finishedDelivery.has(updatedSelection.invitationStatus))
+          this.selection = null;
+        else this.selection.record = updatedSelection;
+      }
+      this.render();
+      const nextPhone = this.querySelector(
+        '[data-form="invite"] [name="invitePhone"]',
+      );
+      if (nextPhone && phoneValue !== undefined) nextPhone.value = phoneValue;
+      if (focusWasInList) {
+        const replacement =
+          focused === phone && nextPhone
+            ? nextPhone
+            : reviewId &&
+              this.querySelector(
+                `[data-action="invite"][data-id="${CSS.escape(reviewId)}"]`,
+              );
+        (
+          replacement ||
+          this.querySelector('[data-form="invite"] h2') ||
+          this.querySelector("h1")
+        )?.focus();
+      }
+    } else {
+      for (const record of changed) {
+        const row = this.querySelector(
+          `[data-invitation-row="${CSS.escape(record.id)}"]`,
+        );
+        if (!row) continue;
+        row.querySelector("[data-invitation-date]").textContent =
+          invitationDate(record);
+        row.querySelector("[data-invitation-status]").outerHTML =
+          inviteStatus(record);
+        if (finishedDelivery.has(record.invitationStatus))
+          row.querySelector('[data-action="invite"]')?.remove();
+      }
+    }
+    return true;
+  }
+
   render() {
     this.renderedVisit = this.visit;
     this.innerHTML = `<section class="training-page">
@@ -312,16 +435,27 @@ class TrainingPage extends HTMLElement {
         <h1 tabindex="-1">${this.data ? h(this.data.session.name) : tr("title")}</h1>
         ${this.data ? `<span data-training-toggle>${this.statusToggle(this.data.session)}</span>` : ""}
       </div>
+      ${
+        !this.route?.id
+          ? `<nav class="entity-tabs" aria-label="${h(tr("title"))}">
+        <a href="/training" data-route ${this.showProgress ? "" : 'aria-current="page"'}>${tr("allSessions")}</a>
+        <a href="/training?view=progress" data-route ${this.showProgress ? 'aria-current="page"' : ""}>${tr("progress")}</a>
+      </nav>`
+          : ""
+      }
       <p data-training-status role="status"></p>
       ${
         this.loadError
           ? `<p role="alert">${tr(this.loadError)}</p>`
           : this.data
             ? this.sessionView()
-            : this.sessionList()
+            : this.showProgress
+              ? trainingProgressView(this.progress, this.progressProvider)
+              : this.sessionList()
       }
       ${this.selection?.kind === "checkIn" ? discardChangesDialog() : ""}
     </section>`;
+    if (this.showProgress) bindTrainingProgress(this);
     for (const dialog of this.querySelectorAll(
       "[data-training-create-dialog]",
     )) {
@@ -682,7 +816,8 @@ class TrainingPage extends HTMLElement {
   }
 
   viewContent() {
-    if (this.selection?.kind === "correct") return this.correctionForm();
+    if (["correct", "linkAttendance"].includes(this.selection?.kind))
+      return this.correctionForm();
 
     if (this.view === "checkIn" && this.data.session.status !== "open")
       return `<p>${tr("closedError")}</p>`;
@@ -878,6 +1013,21 @@ class TrainingPage extends HTMLElement {
         return `<li><strong>${h(name(details))}</strong><span aria-hidden="true">·</span>
         <span>${details.provider ? `${h(details.provider)} · ` : ""}${tr("group", { number: record.group })}</span>
         ${corrections ? record.originals.map((original, index) => this.correctionAction(record, original, index)).join("") : ""}
+        ${
+          corrections && !record.personId
+            ? record.details
+                .map((detail, index) =>
+                  record.corrections?.[index]?.personId
+                    ? ""
+                    : action(
+                        "linkAttendance",
+                        "linkAttendance",
+                        `data-id="${h(record.id)}" data-index="${index}" aria-label="${h(tr("linkAttendanceFor", { name: name(detail) }))}"`,
+                      ),
+                )
+                .join("")
+            : ""
+        }
 </li>`;
       })
       .join("")}</ul>`;
@@ -894,16 +1044,8 @@ class TrainingPage extends HTMLElement {
         const finished = ["accepted", "manual", "existing"].includes(
           record.invitationStatus,
         );
-        const date = record.invitedAt
-          ? h(
-              formatDateTime(record.invitedAt, {
-                dateStyle: "short",
-                timeStyle: "short",
-              }),
-            )
-          : tr("inviteNoDate");
-        return `<li><div class="training-invitation-row">
-        <span>${date}</span>
+        return `<li><div class="training-invitation-row" data-invitation-row="${h(record.id)}">
+        <span data-invitation-date>${h(invitationDate(record))}</span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><strong>${h(name(details))}</strong></span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><span>${h(details.email)}</span></span>
         <span class="training-invitation-field"><span aria-hidden="true">·</span><span>${tr(`role${trainingRoles.indexOf(details.role)}`)}</span></span>
@@ -948,15 +1090,15 @@ class TrainingPage extends HTMLElement {
 
   correctionForm() {
     const { record, index, people, sites } = this.selection;
+    const linkOnly = this.selection.kind === "linkAttendance";
     const original = record.originals[index];
     const details = record.details[index];
-    const assignmentChanged = trainingAssignmentChanged(
-      original,
-      details,
-      Boolean(record.personId),
-    );
+    const label = linkOnly ? "linkAttendance" : "saveCorrection";
+    const assignmentChanged =
+      !linkOnly &&
+      trainingAssignmentChanged(original, details, Boolean(record.personId));
     return `<form class="training-form" data-form="correct">
-      <h2>${tr("saveCorrection")}</h2>
+      <h2>${tr(label)}</h2>
       <p>${h(name(details))} · ${h(details.siteName || details.site)}</p>
       ${
         people.length
@@ -983,7 +1125,7 @@ class TrainingPage extends HTMLElement {
           : `<p>${tr("noPerson")}</p>`
       }
       ${assignmentChanged ? select("originalSiteId", this.siteOptions(sites, original.siteId), original.siteId) + select("siteId", this.siteOptions(sites, details.siteId), details.siteId) : ""}
-      <div class="training-actions">${people.length ? submit("saveCorrection") : ""}${action("cancel", "cancel")}</div>
+      <div class="training-actions">${people.length ? submit(label) : ""}${action("cancel", "cancel")}</div>
     </form>`;
   }
 
@@ -999,6 +1141,11 @@ class TrainingPage extends HTMLElement {
       this.selection.screenInviteTarget ??
       findTrainingSite(directory.sites, details)?.siteId ??
       "";
+    const canSend =
+      !record.invitation ||
+      ["delivery_failed", "not_submitted", "ready", "membership"].includes(
+        record.invitationStatus,
+      );
     const unresolvedSite =
       !provider && !manual && !finished && !record.invitation && !savedSite;
     const rosterSite = details.site || details.siteName;
@@ -1040,7 +1187,7 @@ class TrainingPage extends HTMLElement {
       }
       <div class="training-actions">
         ${manual && !finished ? action("markSent", "manualInvite") : ""}
-        ${!manual && !finished && (targets || record.invitation) ? submit(record.invitation ? "retryInvitation" : this.selection.screenInviteTarget ? "replaceScreenInvite" : "sendInvitation") : ""}
+        ${!manual && !finished && canSend && (targets || record.invitation) ? submit(record.invitation ? "retryInvitation" : this.selection.screenInviteTarget ? "replaceScreenInvite" : "sendInvitation") : ""}
         ${record.invitation && !finished ? action("checkStatus", "inviteStatus") : ""}
       </div>
     </form>`;
@@ -1260,14 +1407,14 @@ class TrainingPage extends HTMLElement {
         this.render();
         return;
       case "correct": {
-        const { record, index, people } = this.selection;
+        const { record, index, people, kind } = this.selection;
         const person = people.find(
           (item) => item.personId === values.get("person"),
         );
         if (!person) return;
         if (
           !(await this.save({
-            action: "correct",
+            action: kind,
             attendeeId: record.id,
             detailIndex: index,
             personId: person.personId,
@@ -1280,7 +1427,9 @@ class TrainingPage extends HTMLElement {
           return;
         this.selection = null;
         this.render();
-        this.feedback("coreSaved");
+        this.feedback(
+          kind === "linkAttendance" ? "attendanceLinked" : "coreSaved",
+        );
         return;
       }
       case "invite": {
@@ -1304,12 +1453,42 @@ class TrainingPage extends HTMLElement {
   async finishCheckIn({ id, details, personId }) {
     if (this.data.session.status !== "open") throw new Error("training_closed");
     const visit = this.visit;
-    const { attendee } = await adminApi.saveTraining(this.route.id, {
-      action: "checkIn",
-      attendeeId: id,
-      details,
-      personId,
-    });
+    const values = { action: "checkIn", attendeeId: id, details, personId };
+    let result;
+    try {
+      result = await adminApi.saveTraining(this.route.id, values);
+    } catch (error) {
+      if (
+        error.message !== "training_roster_person_ambiguous" ||
+        !error.candidates?.length
+      )
+        throw error;
+      if (visit !== this.visit) return;
+      const directory = this.selection?.directory;
+      const choice = await this.confirmAttendee(
+        error.candidates.map((person) => ({
+          id: person.personId,
+          details: [
+            {
+              ...person,
+              provider: directory?.providers.find(
+                (row) => row.providerId === person.primaryProviderId,
+              )?.name,
+              program: directory?.programs.find(
+                (row) => row.programId === person.primaryProgramId,
+              )?.name,
+            },
+          ],
+        })),
+        { roster: true },
+      );
+      if (!choice || visit !== this.visit) return;
+      result = await adminApi.saveTraining(this.route.id, {
+        ...values,
+        personId: choice,
+      });
+    }
+    const { attendee } = result;
     if (visit !== this.visit) return;
     this.selection = null;
     if (attendee.needsInvite) {
@@ -1317,7 +1496,7 @@ class TrainingPage extends HTMLElement {
     } else this.switchView("attendance");
   }
 
-  confirmAttendee(candidates) {
+  confirmAttendee(candidates, { roster = false } = {}) {
     const singleMatch = candidates.length === 1 ? candidates[0] : null;
     const template = document.createElement("template");
     template.innerHTML = `<dialog class="places-modal" data-training-match-dialog aria-labelledby="training-match-title">
@@ -1326,7 +1505,7 @@ class TrainingPage extends HTMLElement {
         <div class="training-match-options">${candidates
           .map((record) => {
             const details = record.details[0];
-            const contact = `<span><strong>${h(name(details))}</strong> ${h(details.email ?? "")}</span>`;
+            const contact = `<span><strong>${h(name(details))}</strong> ${h([details.email, details.provider, details.program].filter(Boolean).join(" · "))}</span>`;
             return singleMatch
               ? contact
               : `<label><input type="radio" name="candidate" value="${h(record.id)}">${contact}</label>`;
@@ -1334,7 +1513,7 @@ class TrainingPage extends HTMLElement {
           .join("")}</div>
         <div class="places-modal__actions">
           <button type="submit" class="btn-primary" value="existing" ${singleMatch ? "" : "disabled"}>${tr("checkInMatch")}</button>
-          <button type="submit" class="btn-secondary" value="different">${tr("differentPerson")}</button>
+          <button type="submit" class="btn-secondary" value="${roster ? "cancel" : "different"}">${tr(roster ? "cancel" : "differentPerson")}</button>
         </div>
       </form>
     </dialog>`;
@@ -1498,18 +1677,20 @@ class TrainingPage extends HTMLElement {
         )?.focus();
         return;
       }
-      if (kind === "correct" || kind === "invite") {
+      if (["correct", "linkAttendance", "invite"].includes(kind)) {
         const record = this.data.attendees.find((person) => person.id === id);
         if (!record) return;
         if (kind === "invite") {
           await this.openInvitation(record);
         } else {
-          const directory = await adminApi.trainingTargets(this.route.id);
-          if (visit !== this.visit) return;
-          const { people } = await adminApi.listPeople();
+          const [directory, { people }] = await Promise.all([
+            kind === "correct" ? adminApi.trainingTargets(this.route.id) : {},
+            adminApi.listPeople(),
+          ]);
           if (visit !== this.visit) return;
           const detailIndex = Number(index);
-          const original = record.originals[detailIndex];
+          const original =
+            record.originals[detailIndex] ?? record.details[detailIndex];
           const reservedPerson =
             record.personId ?? record.corrections?.[detailIndex]?.personId;
           const candidates = people.filter((person) =>
@@ -1570,6 +1751,13 @@ class TrainingPage extends HTMLElement {
       if (this.selection === selection) {
         selection.screenInviteTarget =
           error.message === "training_invite_screen_pending" ? targetId : null;
+      }
+      await this.refresh(true).catch(() => {});
+      if (this.selection === selection) {
+        selection.record =
+          this.data.attendees.find((person) => person.id === record.id) ??
+          record;
+        this.render();
       }
       throw error;
     }

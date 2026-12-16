@@ -2,6 +2,7 @@ import { URLSearchParams } from "node:url";
 import { createHash } from "node:crypto";
 import {
   GetCommand,
+  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
@@ -551,125 +552,142 @@ describe("Good Neighbor invitations", () => {
     });
   });
 
-  it("moves the original Site assignment and updates its contact in one Training transaction", async () => {
-    seedSite();
-    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
-    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
-    const personId = "2c252a9b-77ec-4d79-8450-d87be6468c85";
-    const pk = `TRAINING#${sessionId}`;
-    const program = { pk: "PROGRAM#program-1", sk: "#META", status: "active" };
-    const staff = {
-      pk: program.pk,
-      sk: "USER#sample",
-      personId,
-      status: "active",
-      siteManager: true,
-      siteAssignmentCount: 1,
-      firstName: "Sample",
-      lastName: "Before",
-      email,
-    };
-    const assignment = {
-      pk: "SITE#site-1",
-      sk: "ASSIGNED_USER#sample",
-      personId,
-      userId: "sample",
-      programId: "program-1",
-      siteId: "site-1",
-      status: "active",
-    };
-    const person = {
-      pk: "PEOPLE",
-      sk: `PERSON#${personId}`,
-      personId,
-      status: "active",
-      firstName: "Sample",
-      lastName: "Before",
-      email,
-      phone: "",
-      phoneExtension: "",
-      revision: "person-revision",
-      siteManager: true,
-      sources: [staff, assignment].map(({ pk, sk }) => ({ pk, sk })),
-    };
-    const original = {
-      firstName: "Sample",
-      lastName: "Before",
-      email,
-      phone: "",
-      phoneExtension: "",
-      role: "Site manager",
-      siteId: "site-1",
-    };
-    const attendee = {
-      pk,
-      sk: `LIVE#ATTENDEE#${attendeeId}`,
-      id: attendeeId,
-      personId,
-      revision: 1,
-      originals: [original],
-      details: [{ ...original, lastName: "After", siteId: "site-2" }],
-    };
-    for (const row of [
-      { pk, sk: "#META", revision: 1 },
-      {
-        pk: "SITE#site-1",
+  it.each([true, false])(
+    "moves a linked person's original Site and contact in one transaction (original has Site ID: %s)",
+    async (hasSiteId) => {
+      seedSite();
+      const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+      const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+      const personId = "2c252a9b-77ec-4d79-8450-d87be6468c85";
+      const pk = `TRAINING#${sessionId}`;
+      const program = {
+        pk: "PROGRAM#program-1",
         sk: "#META",
-        leadProgramId: "program-1",
         status: "active",
-      },
-      {
-        pk: "SITE#site-2",
-        sk: "#META",
-        leadProgramId: "program-1",
-        status: "active",
-      },
-      program,
-      staff,
-      assignment,
-      person,
-      attendee,
-    ])
-      rows.set(key(row), row);
-    const result = await request("POST /admin/v1/training", {
-      supervisor: true,
-      body: {
-        action: "correct",
-        sessionId,
-        attendeeId,
-        detailIndex: 0,
+      };
+      const staff = {
+        pk: program.pk,
+        sk: "USER#sample",
         personId,
-        personRevision: person.revision,
-      },
-    });
-    expect(result.status).toBe(200);
-    const writes = send.mock.calls
-      .map(([command]) => command)
-      .filter((command) => command instanceof TransactWriteCommand);
-    expect(writes).toHaveLength(1);
-    const keys = (writes[0].input.TransactItems ?? []).map((item) => {
-      const record =
-        item.Put?.Item ??
-        item.Update?.Key ??
-        item.Delete?.Key ??
-        item.ConditionCheck?.Key;
-      if (!record) throw new Error("Missing transaction record key");
-      return key(record);
-    });
-    expect(new Set(keys).size).toBe(keys.length);
-    expect(rows.has(key(assignment))).toBe(false);
-    const movedAssignment = { ...assignment, pk: "SITE#site-2" };
-    expect(rows.get(key(movedAssignment))).toMatchObject({
-      lastName: "After",
-      siteId: "site-2",
-    });
-    expect(rows.get(key(staff))?.lastName).toBe("After");
-    expect(rows.get(key(person))?.sources).toContainEqual({
-      pk: movedAssignment.pk,
-      sk: movedAssignment.sk,
-    });
-    expect(rows.get(key(attendee))?.corrections[0].status).toBe("saved");
-  });
+        status: "active",
+        siteManager: true,
+        siteAssignmentCount: 1,
+        firstName: "Sample",
+        lastName: "Before",
+        email,
+      };
+      const assignment = {
+        pk: "SITE#site-1",
+        sk: "ASSIGNED_USER#sample",
+        personId,
+        userId: "sample",
+        programId: "program-1",
+        siteId: "site-1",
+        status: "active",
+      };
+      const person = {
+        pk: "PEOPLE",
+        sk: `PERSON#${personId}`,
+        personId,
+        status: "active",
+        firstName: "Sample",
+        lastName: "Before",
+        email,
+        phone: "",
+        phoneExtension: "",
+        revision: "person-revision",
+        siteManager: true,
+        sources: [staff, assignment].map(({ pk, sk }) => ({ pk, sk })),
+      };
+      const original = {
+        firstName: "Sample",
+        lastName: "Before",
+        email,
+        phone: "",
+        phoneExtension: "",
+        role: "Site manager",
+        ...(hasSiteId
+          ? { siteId: "site-1" }
+          : { siteName: "Imported original site" }),
+      };
+      const attendee = {
+        pk,
+        sk: `LIVE#ATTENDEE#${attendeeId}`,
+        id: attendeeId,
+        personId,
+        revision: 1,
+        originals: [original],
+        details: [
+          {
+            ...original,
+            lastName: "After",
+            siteId: "site-2",
+            siteName: "Different site",
+          },
+        ],
+      };
+      for (const row of [
+        { pk, sk: "#META", revision: 1 },
+        {
+          pk: "SITE#site-1",
+          sk: "#META",
+          leadProgramId: "program-1",
+          status: "active",
+        },
+        {
+          pk: "SITE#site-2",
+          sk: "#META",
+          leadProgramId: "program-1",
+          status: "active",
+        },
+        program,
+        staff,
+        assignment,
+        person,
+        attendee,
+      ])
+        rows.set(key(row), row);
+      const result = await request("POST /admin/v1/training", {
+        supervisor: true,
+        body: {
+          action: "correct",
+          sessionId,
+          attendeeId,
+          detailIndex: 0,
+          personId,
+          personRevision: person.revision,
+          ...(hasSiteId ? {} : { originalSiteId: "site-1" }),
+        },
+      });
+      expect(result.status).toBe(200);
+      const writes = send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof TransactWriteCommand);
+      expect(writes).toHaveLength(1);
+      const keys = (writes[0].input.TransactItems ?? []).map((item) => {
+        const record =
+          item.Put?.Item ??
+          item.Update?.Key ??
+          item.Delete?.Key ??
+          item.ConditionCheck?.Key;
+        if (!record) throw new Error("Missing transaction record key");
+        return key(record);
+      });
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(rows.has(key(assignment))).toBe(false);
+      const movedAssignment = { ...assignment, pk: "SITE#site-2" };
+      expect(rows.get(key(movedAssignment))).toMatchObject({
+        lastName: "After",
+        siteId: "site-2",
+      });
+      expect(rows.get(key(staff))?.lastName).toBe("After");
+      expect(rows.get(key(person))?.sources).toContainEqual({
+        pk: movedAssignment.pk,
+        sk: movedAssignment.sk,
+      });
+      expect(rows.get(key(attendee))?.corrections[0].status).toBe("saved");
+    },
+  );
 
   it("adds only new Eventbrite identities to a session roster and requires their affiliations at check-in", async () => {
     const affiliation = seedTrainingAffiliations();
@@ -1473,6 +1491,10 @@ function seedSite() {
 async function table(command) {
   const { input } = command;
   if (command instanceof GetCommand) return { Item: rows.get(key(input.Key)) };
+  if (command instanceof PutCommand) {
+    rows.set(key(input.Item), input.Item);
+    return {};
+  }
   if (command instanceof QueryCommand) {
     const pk = Object.values(input.ExpressionAttributeValues ?? {})[0];
     const prefix =
@@ -1586,3 +1608,340 @@ function applyUpdate(update) {
   }
   rows.set(key(update.Key), row);
 }
+
+describe("training attendance and invitation reporting", () => {
+  const ids = [
+    "10000000-0000-4000-8000-000000000001",
+    "10000000-0000-4000-8000-000000000002",
+  ];
+  const personId = "10000000-0000-4000-8000-000000000003";
+
+  it("counts linked check-ins once under the current provider and shows session history", async () => {
+    /** @param {Record<string, any>} row */
+    const seed = (row) => rows.set(key(row), row);
+    for (const [index, id] of ids.entries()) {
+      const date = `2026-11-0${index + 1}`;
+      seed({
+        pk: "TRAINING_SESSIONS",
+        sk: id,
+        id,
+        name: `Workshop ${index}`,
+        date,
+      });
+      seed({
+        pk: `TRAINING#${id}`,
+        sk: "LIVE#ATTENDEE#one",
+        checkedInAt: `${date}T20:00:00.000Z`,
+        ...(index
+          ? { corrections: { 0: { personId, status: "saved" } } }
+          : { personId }),
+        details: [
+          { role: "Site team member", providerId: "former", siteId: "site-a" },
+        ],
+      });
+      seed({
+        pk: `TRAINING#${id}`,
+        sk: "LIVE#ATTENDEE#unlinked",
+        checkedInAt: `${date}T20:00:00.000Z`,
+      });
+    }
+    seed({
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      name: "Sample Person",
+      primaryProviderId: "current",
+    });
+    seed({
+      pk: "PROVIDER_SEARCH#ACTIVE",
+      sk: "former",
+      providerId: "former",
+      name: "Former",
+    });
+    seed({
+      pk: "PROVIDER_SEARCH#ACTIVE",
+      sk: "current",
+      providerId: "current",
+      name: "Current",
+    });
+    seed({
+      pk: "SITE_SEARCH#ACTIVE",
+      sk: "site-a",
+      siteId: "site-a",
+      siteName: "Sample Site",
+      providerId: "former",
+      providerName: "Former",
+    });
+    seed({
+      pk: "SITE_SEARCH#ACTIVE",
+      sk: "site-b",
+      siteId: "site-b",
+      siteName: "Second Site",
+      providerId: "current",
+      providerName: "Current",
+    });
+    const route = "GET /admin/v1/training";
+    const summary = await request(route, {
+      supervisor: true,
+      query: { progress: "1" },
+    });
+    expect(summary.body.providers).toMatchObject([
+      {
+        providerId: "current",
+        count: 1,
+        latest: "2026-11-02T20:00:00.000Z",
+        people: [],
+      },
+      { providerId: "former", count: 0 },
+    ]);
+    expect(summary.body.sites).toMatchObject([
+      { siteId: "site-a", count: 1, latest: "2026-11-02T20:00:00.000Z" },
+      { siteId: "site-b", count: 0 },
+    ]);
+    const detail = await request(route, {
+      supervisor: true,
+      query: { progress: "1", provider: "current" },
+    });
+    expect(detail.body.providers[0].people).toMatchObject([
+      { personId, latest: "2026-11-02T20:00:00.000Z" },
+    ]);
+    const history = await request(route, {
+      supervisor: true,
+      query: { attendance: personId },
+    });
+    expect(
+      history.body.attendance.map(
+        (/** @type {{sessionId:string}} */ entry) => entry.sessionId,
+      ),
+    ).toEqual([...ids].reverse());
+    send.mockClear();
+    const reread = await request(route, {
+      supervisor: true,
+      query: { attendance: personId },
+    });
+    expect(reread.body).toEqual(history.body);
+    expect(
+      send.mock.calls
+        .filter(([command]) => command instanceof QueryCommand)
+        .map(([command]) => command.input.ExpressionAttributeValues?.[":pk"]),
+    ).toEqual([`TRAINING_ATTENDANCE#${personId}`]);
+  });
+
+  it("links an older walk-in to a verified directory match without updating the person", async () => {
+    const [id] = ids;
+    const pk = `TRAINING#${id}`;
+    const meta = { pk, sk: "#META", id, name: "Sample workshop", revision: 1 };
+    rows.set(key(meta), meta);
+    const person = {
+      pk: "PEOPLE",
+      sk: `PERSON#${personId}`,
+      personId,
+      status: "active",
+      revision: 2,
+      email,
+    };
+    rows.set(key(person), person);
+    const attendee = {
+      pk,
+      sk: "LIVE#ATTENDEE#one",
+      id: "one",
+      revision: 1,
+      details: [{ email }],
+      originals: [],
+      checkedInAt: "2026-11-01T20:00:00.000Z",
+    };
+    rows.set(key(attendee), attendee);
+    const route = "GET /admin/v1/training";
+    expect(
+      (
+        await request(route, {
+          supervisor: true,
+          query: { attendance: personId },
+        })
+      ).body.attendance,
+    ).toEqual([]);
+    const result = await request("POST /admin/v1/training", {
+      supervisor: true,
+      body: {
+        sessionId: id,
+        action: "linkAttendance",
+        attendeeId: attendee.id,
+        attendeeRevision: 1,
+        personId,
+        personRevision: 2,
+        detailIndex: 0,
+      },
+    });
+    expect(result.status).toBe(200);
+    expect(rows.get(key(attendee))?.corrections).toEqual({
+      0: { personId, status: "linked" },
+    });
+    expect(rows.get(key(person))).toEqual(person);
+    expect(
+      (
+        await request(route, {
+          supervisor: true,
+          query: { attendance: personId },
+        })
+      ).body.attendance,
+    ).toEqual([
+      { sessionId: id, name: meta.name, checkedInAt: attendee.checkedInAt },
+    ]);
+  });
+
+  it("reads the mail checkpoint when the attendee outcome is stale without resending", async () => {
+    const [id] = ids;
+    const pk = `TRAINING#${id}`;
+    const meta = { pk, sk: "#META", id, revision: 5 };
+    rows.set(key(meta), meta);
+    const invitationId = "10000000-0000-4000-8000-000000000004";
+    const attendeeId = "10000000-0000-4000-8000-000000000011";
+    const attendee = {
+      pk,
+      sk: `LIVE#ATTENDEE#${attendeeId}`,
+      id: attendeeId,
+      invitationStatus: "pending",
+      invitation: { id: invitationId, payload: { email } },
+    };
+    rows.set(key(attendee), attendee);
+    const hash = createHash("sha256")
+      .update(JSON.stringify([`training:${id}`, invitationId]))
+      .digest("hex");
+    const checkpoint = {
+      pk: `PROVISIONING#${hash}`,
+      sk: "#META",
+      stage: "sending",
+      deliveryStartedAt: Date.now(),
+      updatedAt: "2026-11-03T20:00:00.000Z",
+    };
+    rows.set(key(checkpoint), checkpoint);
+    const route = "GET /admin/v1/training/{sessionId}";
+    const options = { supervisor: true, params: { sessionId: id } };
+    const result = await request(route, options);
+    expect(result.body.attendees).toMatchObject([
+      { invitationStatus: "sending" },
+    ]);
+    rows.set(key(checkpoint), { ...checkpoint, stage: "complete" });
+    send.mockClear();
+    const poll = await request(route, {
+      ...options,
+      query: { revision: String(meta.revision), watchInvitations: attendeeId },
+    });
+    expect(poll.body).toEqual({
+      unchanged: true,
+      deliveryUpdates: [
+        {
+          id: attendeeId,
+          invitationStatus: "accepted",
+          invitedAt: checkpoint.updatedAt,
+        },
+      ],
+    });
+    expect(
+      send.mock.calls.some(([command]) => command instanceof QueryCommand),
+    ).toBe(false);
+    expect(sendSiteInvitation).not.toHaveBeenCalled();
+  });
+});
+
+it.each([0, 1, 2])(
+  "handles a roster check-in with %i matching directory people",
+  async (count) => {
+    const affiliation = seedTrainingAffiliations();
+    const sessionId = "1c252a9b-77ec-4d79-8450-d87be6468c85";
+    const attendeeId = "a33407c5-a405-45cd-a607-f84de7ecfff6";
+    const personIds = [
+      "2c252a9b-77ec-4d79-8450-d87be6468c85",
+      "3c252a9b-77ec-4d79-8450-d87be6468c85",
+    ];
+    const pk = `TRAINING#${sessionId}`;
+    const details = {
+      firstName: "Sample",
+      lastName: "Manager",
+      email,
+      phone: "415-555-0199",
+      role: "Site manager",
+      provider: "Example Provider",
+      program: "Example Program",
+      siteName: "Example Site",
+      ...affiliation,
+    };
+    for (const row of [
+      {
+        pk,
+        sk: "#META",
+        id: sessionId,
+        status: "open",
+        revision: 1,
+        groupCount: 1,
+        capacity: 5,
+      },
+      {
+        pk: "TRAINING_SESSIONS",
+        sk: sessionId,
+        id: sessionId,
+        name: "Test training",
+        date: "2026-12-14",
+      },
+      { pk, sk: "ROSTER#0", people: [{ id: attendeeId, details: [details] }] },
+      ...personIds.slice(0, count).map((personId) => ({
+        pk: "PEOPLE",
+        sk: `PERSON#${personId}`,
+        personId,
+        status: "active",
+        revision: 1,
+        firstName: details.firstName,
+        lastName: details.lastName,
+        email,
+        primaryProviderId: affiliation.providerId,
+      })),
+    ])
+      rows.set(key(row), row);
+    const route = "POST /admin/v1/training";
+    const body = {
+      sessionId,
+      action: "checkIn",
+      attendeeId,
+      details: [details],
+    };
+    let checkIn = await request(route, { supervisor: true, body });
+    if (count === 2) {
+      expect(checkIn).toMatchObject({
+        status: 409,
+        body: {
+          error: "training_roster_person_ambiguous",
+          candidates: personIds.map((personId) => ({ personId })),
+        },
+      });
+      expect(rows.has(key({ pk, sk: `LIVE#ATTENDEE#${attendeeId}` }))).toBe(
+        false,
+      );
+      const wrongPerson = await request(route, {
+        supervisor: true,
+        body: { ...body, personId: "4c252a9b-77ec-4d79-8450-d87be6468c85" },
+      });
+      expect(wrongPerson).toMatchObject({
+        status: 409,
+        body: { error: "training_person_mismatch" },
+      });
+      checkIn = await request(route, {
+        supervisor: true,
+        body: { ...body, personId: personIds[1] },
+      });
+    }
+    expect(checkIn.status).toBe(201);
+    const personId = personIds[count - 1];
+    expect(checkIn.body.attendee.personId).toBe(personId);
+    if (personId) {
+      expect(rows.has(key({ pk, sk: `PERSON_ID#${personId}` }))).toBe(true);
+      const history = await request("GET /admin/v1/training", {
+        supervisor: true,
+        query: { attendance: personId },
+      });
+      expect(history.body.attendance).toMatchObject([{ sessionId }]);
+    }
+    const replay = await request(route, { supervisor: true, body });
+    expect(replay.status).toBe(200);
+    expect(replay.body.attendee.personId).toBe(personId);
+  },
+);

@@ -1,0 +1,51 @@
+training-attendance {
+  display: block;
+}
+
+.training-attendance-status,
+.training-attendance-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+}
+
+.training-attendance-status > wa-icon {
+  color: var(--wa-color-danger-on-quiet);
+}
+
+.training-attendance-status[data-trained="true"] > wa-icon {
+  color: var(--wa-color-success-on-quiet);
+}
+
+training-attendance > .training-attendance-disclosure {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+training-attendance > .training-attendance-disclosure > summary {
+  padding: 0;
+  min-block-size: 1.5rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+training-attendance > .training-attendance-disclosure > summary::after {
+  content: none;
+}
+
+.training-attendance-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+training-attendance > .training-attendance-disclosure[open] > summary {
+  margin-inline: 0;
+}
+
+.training-attendance-disclosure[open] .training-attendance-chevron {
+  rotate: 90deg;
+}
+
+.training-attendance-disclosure > ul {
+  margin-block: var(--wa-space-xs) 0;
+}

@@ -745,3 +745,68 @@ test("legacy staff join the directory through an email-only Site membership", as
   );
   assert.ok(!directoryRows().some((row) => row.includes("Former Staff")));
 });
+
+test("a pasted 311 list stages only matched sites and requires a separate save", async () => {
+  const { api } = await openDirectoryPage("/sites");
+  const site = api.data.sites[0];
+  await click("[data-open-311-list]");
+  assert.equal($("dialog[data-311-list]").open, true);
+  await fill("[data-311-input]", `${site.name}\nMissing test site`);
+  await fill("[data-311-mode]", "simulated");
+  await click("[data-preview-311]");
+  assert.ok(
+    $("[data-311-preview]").textContent.includes(
+      t("admin.batch311.noMatch", { entry: "Missing test site" }),
+    ),
+  );
+  assert.equal(api.calls("PUT", /deliberate-311$/).length, 0);
+  assert.equal(
+    $("[data-preview-311]").textContent,
+    t("admin.batch311.confirmMatches"),
+  );
+  assert.ok($("[data-preview-311]").classList.contains("btn-danger"));
+  assert.ok(missing("[data-stage-311-list]"));
+  await fill("[data-311-input]", site.name);
+  assert.equal(
+    $("[data-preview-311]").textContent,
+    t("admin.batch311.preview"),
+  );
+  await click("[data-preview-311]");
+  assert.equal($("dialog[data-311-list]").open, true);
+  await click("[data-preview-311]");
+  assert.equal($("dialog[data-311-list]").open, false);
+  assert.equal(api.calls("PUT", /deliberate-311$/).length, 0);
+  await click("[data-save-311]");
+  assert.equal(api.calls("PUT", /deliberate-311$/).length, 1);
+  assert.equal(api.data.sites[0].deliberate311ProductionEnabled, false);
+});
+
+test("a pending manager search refresh preserves the open 311 modal and its preview", async () => {
+  /** @type {ReturnType<typeof holdPeople>} */
+  let held;
+  const { api } = await openDirectoryPage("/sites?q=Alex", {
+    setup: (api) => (held = holdPeople(api)),
+  });
+  const site = api.data.sites[0];
+  await click("[data-open-311-list]");
+  await fill("[data-311-input]", site.name);
+  await click("[data-preview-311]");
+  const dialog = $("dialog[data-311-list]");
+  held.release();
+  await settle();
+  assert.equal(
+    $(resultStatus).textContent,
+    t("admin.directory.resultCount", { count: 1 }),
+  );
+  assert.equal($("dialog[data-311-list]"), dialog);
+  assert.equal(dialog.open, true);
+  assert.equal($("[data-311-input]").value, site.name);
+  assert.equal(
+    $("[data-preview-311]").textContent,
+    t("admin.batch311.confirmMatches"),
+  );
+  await click("[data-preview-311]");
+  assert.equal(dialog.open, false);
+  await click("[data-save-311]");
+  assert.equal(api.data.sites[0].deliberate311ProductionEnabled, false);
+});

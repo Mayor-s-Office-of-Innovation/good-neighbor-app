@@ -2,7 +2,11 @@
 // <admin-directory-page> listens once per event type, so a redraw can't drop or double a handler.
 import { adminApi } from "../../services/admin-api.js";
 import { asForm } from "../../dom.js";
-import { change311Batch, click311Batch } from "./site-311-batch.js";
+import {
+  change311Batch,
+  click311Batch,
+  reset311Preview,
+} from "./site-311-batch.js";
 
 /**
  * @typedef {import("./directory-page.js").DirectoryPageElement} DirectoryPageElement
@@ -24,6 +28,9 @@ export const directoryEvents = {
       input.focus();
       void page.searchDirectory();
     },
+    "[data-open-311-list]": click311,
+    "[data-close-311-list]": click311,
+    "[data-preview-311]": click311,
     "[data-save-311]": click311,
     "[data-discard-311]": click311,
     "[data-review-311]": click311,
@@ -35,6 +42,7 @@ export const directoryEvents = {
     },
   },
   input: {
+    "[data-311-input], [data-311-mode]": (page) => reset311Preview(page),
     "#directory-search-input": (page) => {
       if (!page.composing) page.scheduleSearch();
     },
@@ -52,6 +60,7 @@ export const directoryEvents = {
     },
   },
   change: {
+    "[data-311-mode]": (page) => reset311Preview(page),
     "#site-directory-filters": (page, form) => page.filterSites(asForm(form)),
     "#manager-directory-filters": (page, form) =>
       page.filterManagers(asForm(form)),

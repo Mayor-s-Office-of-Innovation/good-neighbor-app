@@ -3,6 +3,7 @@ import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
 import { jsonResponse } from "../http.js";
+import { trainingInvitationDelivery } from "./provisioning.js";
 import { assignedSiteIds } from "../lib/assignment-pointers.js";
 import { getPerson } from "../lib/people.js";
 import { adminOnly, adminPrincipal } from "../lib/admin-auth.js";
@@ -12,6 +13,8 @@ import {
   trainingPut,
   trainingWrite,
   trainingBumpRevision,
+  trainingAttendanceWrites,
+  trainingPersonAttendance,
 } from "../lib/training-store.js";
 import {
   cleanTrainingValue,
@@ -152,14 +155,164 @@ async function managerSnapshot(person, manager, selectedSite) {
   return { ...contact, ...(siteId ? { siteId } : {}) };
 }
 
+/**
+ * @param {Row[]} sessions
+ * @param {string} [personId]
+ * @param {Map<string, Map<string, string>>} [siteAttendance]
+ */
+async function trainingAttendance(sessions, personId, siteAttendance) {
+  /** @type {Map<string, {sessionId:string, name:string, checkedInAt:string}[]>} */
+  const attendance = new Map();
+  // Limit concurrent reads and request only fields used by attendance reporting.
+  for (let index = 0; index < sessions.length; index += 8) {
+    const records = await Promise.all(
+      sessions.slice(index, index + 8).map(async (session) => ({
+        session,
+        attendees: await trainingRows(
+          partition(session.id),
+          "LIVE#ATTENDEE#",
+          siteAttendance
+            ? "personId, checkedInAt, corrections, details"
+            : "personId, checkedInAt, corrections",
+        ),
+      })),
+    );
+    for (const { session, attendees } of records) {
+      for (const row of attendees) {
+        if (!row.checkedInAt) continue;
+        if (siteAttendance) {
+          for (const [index, detail] of (row.details ?? []).entries()) {
+            const linked = row.corrections?.[index]?.personId ?? row.personId;
+            if (!linked || !detail.siteId) continue;
+            const people = siteAttendance.get(detail.siteId) ?? new Map();
+            if (row.checkedInAt > (people.get(linked) ?? ""))
+              people.set(linked, row.checkedInAt);
+            siteAttendance.set(detail.siteId, people);
+          }
+        }
+        const linkedPeople = new Set([
+          row.personId,
+          ...Object.values(row.corrections ?? {}).map(
+            (/** @type {Row} */ correction) => correction.personId,
+          ),
+        ]);
+        for (const linked of linkedPeople) {
+          if (!linked || (personId && linked !== personId)) continue;
+          const history = attendance.get(linked) ?? [];
+          const prior = history.find((entry) => entry.sessionId === session.id);
+          if (!prior)
+            history.push({
+              sessionId: session.id,
+              name: session.name,
+              checkedInAt: row.checkedInAt,
+            });
+          else if (prior.checkedInAt < row.checkedInAt)
+            prior.checkedInAt = row.checkedInAt;
+          attendance.set(linked, history);
+        }
+      }
+    }
+  }
+  for (const history of attendance.values())
+    history.sort((a, b) => b.checkedInAt.localeCompare(a.checkedInAt));
+  return attendance;
+}
+
+/** @param {Row[]} sessions @param {string | undefined} providerId */
+async function trainingProgress(sessions, providerId) {
+  /** @type {Map<string, Map<string, string>>} */
+  const siteAttendance = new Map();
+  const [attendance, people, providers, sites] = await Promise.all([
+    trainingAttendance(sessions, undefined, siteAttendance),
+    trainingRows(
+      "PEOPLE",
+      "PERSON#",
+      "personId, #name, primaryProviderId, #status",
+      { "#name": "name", "#status": "status" },
+    ),
+    trainingRows("PROVIDER_SEARCH#ACTIVE"),
+    trainingRows("SITE_SEARCH#ACTIVE"),
+  ]);
+  const byProvider = new Map();
+  for (const person of people) {
+    if (!person.primaryProviderId || person.status === "inactive") continue;
+    const latest = attendance.get(person.personId)?.[0]?.checkedInAt;
+    if (!latest) continue;
+    const group = byProvider.get(person.primaryProviderId) ?? {
+      count: 0,
+      latest: "",
+      people: [],
+    };
+    group.count++;
+    if (latest > group.latest) group.latest = latest;
+    if (providerId === person.primaryProviderId)
+      group.people.push({
+        personId: person.personId,
+        name: person.name,
+        latest,
+      });
+    byProvider.set(person.primaryProviderId, group);
+  }
+  const providerRows = providers
+    .filter((provider) => !providerId || provider.providerId === providerId)
+    .map(({ providerId, name }) => ({
+      providerId,
+      name,
+      count: 0,
+      latest: "",
+      people: [],
+      ...byProvider.get(providerId),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const activePeople = new Set(
+    people
+      .filter((person) => person.status !== "inactive")
+      .map((person) => person.personId),
+  );
+  const siteRows = sites
+    .filter((site) => !providerId || site.providerId === providerId)
+    .map(({ siteId, siteName, providerName }) => {
+      let latest = "";
+      let count = 0;
+      for (const [personId, checkedInAt] of siteAttendance.get(siteId) ?? []) {
+        if (!activePeople.has(personId)) continue;
+        count++;
+        if (checkedInAt > latest) latest = checkedInAt;
+      }
+      return { siteId, name: siteName, providerName, count, latest };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { providers: providerRows, sites: siteRows };
+}
+
 /** @param {Event} event */
 export const trainingSessions = (event) =>
   adminOnly(event, async (body) => {
     if (event.requestContext.http.method === "GET") {
+      const query = event.queryStringParameters;
+      const personId = query?.attendance;
+      if (personId) {
+        if (!uuid.test(personId))
+          return problem(400, "training_invalid_action");
+        const attendance = await trainingPersonAttendance(
+          personId,
+          async () => {
+            const sessions = (await trainingRows(directory)).map(summary);
+            const history = await trainingAttendance(sessions, personId);
+            return history.get(personId) ?? [];
+          },
+        );
+        return jsonResponse(200, { attendance });
+      }
       const sessions = (await trainingRows(directory)).map(summary);
       sessions.sort(
         (a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name),
       );
+      if (query?.progress === "1")
+        return jsonResponse(
+          200,
+          await trainingProgress(sessions, query.provider),
+        );
       return jsonResponse(200, { sessions });
     }
     if (body.action !== undefined) {
@@ -302,9 +455,28 @@ export const trainingSession = (event) =>
           ),
         });
       }
-      const { revision, cursor } = event.queryStringParameters ?? {};
-      if (!cursor && revision === String(meta.revision))
-        return jsonResponse(200, { unchanged: true });
+      const { revision, cursor, watchInvitations } =
+        event.queryStringParameters ?? {};
+      if (!cursor && revision === String(meta.revision)) {
+        if (!watchInvitations) return jsonResponse(200, { unchanged: true });
+        const ids = [...new Set(watchInvitations.split(","))];
+        if (ids.length > 32 || ids.some((attendeeId) => !uuid.test(attendeeId)))
+          return problem(400, "training_invalid_action");
+        const records = await Promise.all(
+          ids.map((attendeeId) =>
+            trainingGet(pk, `LIVE#ATTENDEE#${attendeeId}`),
+          ),
+        );
+        const deliveryUpdates = await Promise.all(
+          records
+            .filter((record) => record !== undefined)
+            .map(async (record) => ({
+              id: record.id,
+              ...(await readInvitationDelivery(id, record)),
+            })),
+        );
+        return jsonResponse(200, { unchanged: true, deliveryUpdates });
+      }
       if (cursor && !/^LIVE#(?:ATTENDEE|NOTE)#[0-9a-f-]{36}$/i.test(cursor))
         return problem(400, "training_invalid_action");
       /** @type {import("@aws-sdk/lib-dynamodb").QueryCommandOutput} */
@@ -319,9 +491,14 @@ export const trainingSession = (event) =>
       );
       return jsonResponse(200, {
         session: summary(meta),
-        attendees: records
-          .filter((record) => record.sk.startsWith("LIVE#ATTENDEE#"))
-          .map(publicRow),
+        attendees: await Promise.all(
+          records
+            .filter((record) => record.sk.startsWith("LIVE#ATTENDEE#"))
+            .map(async (record) => ({
+              ...publicRow(record),
+              ...(await readInvitationDelivery(id, record)),
+            })),
+        ),
         notes: records
           .filter((record) => record.sk.startsWith("LIVE#NOTE#"))
           .map(publicRow),
@@ -330,6 +507,7 @@ export const trainingSession = (event) =>
     }
     if (
       body.action === "correct" ||
+      body.action === "linkAttendance" ||
       body.action === "invite" ||
       body.action === "inviteStatus" ||
       body.action === "manualInvite"
@@ -414,6 +592,29 @@ function eventbriteAdditions(roster, contacts) {
   return additions;
 }
 
+/** @param {string} sessionId @param {Row} record */
+async function readInvitationDelivery(sessionId, record) {
+  const saved = {
+    invitationStatus: record.invitationStatus,
+    invitedAt: record.invitedAt ?? record.invitation?.createdAt,
+  };
+  if (
+    !record.invitation ||
+    ["accepted", "manual", "existing"].includes(record.invitationStatus)
+  )
+    return saved;
+  const delivery = await trainingInvitationDelivery(
+    sessionId,
+    record.invitation.id,
+  );
+  if (
+    delivery.invitationStatus === "not_submitted" &&
+    ["delivery_failed", "delivery_unknown"].includes(record.invitationStatus)
+  )
+    return saved;
+  return { ...saved, ...delivery };
+}
+
 /** @param {Row} row */
 function publicRow(row) {
   if (row.sk.startsWith("LIVE#NOTE#")) {
@@ -479,37 +680,33 @@ async function checkIn(meta, body) {
     !details.every((detail) => trainingCheckInRoles.includes(detail.role))
   )
     return problem(400, "training_invalid_details");
-  const personId = String(body.personId ?? "");
-  if (personId && !uuid.test(personId))
+  const requestedPersonId = String(body.personId ?? "");
+  if (requestedPersonId && !uuid.test(requestedPersonId))
     return problem(400, "training_invalid_details");
+  let personId = requestedPersonId;
   const identity = trainingIdentity(details[0]);
   const keys = [
     `IDENTITY#${createHash("sha256").update(identity).digest("hex")}`,
-    ...(personId ? [`PERSON_ID#${personId}`] : []),
   ];
+  if (requestedPersonId) keys.push(`PERSON_ID#${requestedPersonId}`);
+  /** @param {Row} attendee */
+  const sameCheckIn = (attendee) =>
+    (!requestedPersonId || attendee.personId === requestedPersonId) &&
+    JSON.stringify(attendee.details.map(trainingDetails)) ===
+      JSON.stringify(details);
   const prior = async () => {
     const existing = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
-    if (existing) {
-      const same =
-        (existing.personId ?? "") === personId &&
-        JSON.stringify(existing.details.map(trainingDetails)) ===
-          JSON.stringify(details);
-      return same
+    if (existing)
+      return sameCheckIn(existing)
         ? jsonResponse(200, { attendee: publicRow(existing) })
         : problem(409, "training_already_checked_in");
-    }
     const claimed = await Promise.all(
       keys.map((key) => trainingGet(meta.pk, key)),
     );
     if (claimed.some(Boolean)) {
       // The first read may have preceded the winning transaction for this ID.
       const winner = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
-      if (
-        winner &&
-        (winner.personId ?? "") === personId &&
-        JSON.stringify(winner.details.map(trainingDetails)) ===
-          JSON.stringify(details)
-      )
+      if (winner && sameCheckIn(winner))
         return jsonResponse(200, { attendee: publicRow(winner) });
       return problem(409, "training_already_checked_in");
     }
@@ -520,9 +717,57 @@ async function checkIn(meta, body) {
     const duplicate = await prior();
     if (duplicate) return duplicate;
     if (meta.status !== "open") return problem(409, "training_closed");
-    roster ??= (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
-      chunk.people.map(eligibleRosterPerson),
-    );
+    if (!roster) {
+      roster = (await trainingRows(meta.pk, "ROSTER#")).flatMap((chunk) =>
+        chunk.people.map(eligibleRosterPerson),
+      );
+      if (roster.some((record) => record.id === id)) {
+        const candidates = (
+          await trainingRows(
+            "PEOPLE",
+            "PERSON#",
+            "personId, firstName, lastName, email, primaryProviderId, primaryProgramId, #status",
+            { "#status": "status" },
+          )
+        ).filter(
+          (person) =>
+            person.status === "active" &&
+            String(person.email ?? "")
+              .trim()
+              .toLowerCase() === details[0].email,
+        );
+        if (requestedPersonId) {
+          if (
+            !candidates.some((person) => person.personId === requestedPersonId)
+          )
+            return problem(409, "training_person_mismatch");
+        } else if (candidates.length > 1) {
+          return jsonResponse(409, {
+            error: "training_roster_person_ambiguous",
+            candidates: candidates.map(
+              ({
+                personId,
+                firstName,
+                lastName,
+                email,
+                primaryProviderId,
+                primaryProgramId,
+              }) => ({
+                personId,
+                firstName,
+                lastName,
+                email,
+                primaryProviderId,
+                primaryProgramId,
+              }),
+            ),
+          });
+        } else if (candidates.length === 1) {
+          personId = candidates[0].personId;
+          keys.push(`PERSON_ID#${personId}`);
+        }
+      }
+    }
     const result = await tryCheckIn(
       meta,
       id,
@@ -590,13 +835,39 @@ async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
   )
     return problem(400, "training_affiliations_invalid");
   let managerOriginal;
+  /** @type {import("@aws-sdk/lib-dynamodb").TransactWriteCommandInput["TransactItems"]} */
+  const personChecks = [];
   if (personId) {
-    if (!uuid.test(personId) || baseline)
-      return problem(400, "training_invalid_details");
     const person = await getPerson(personId);
-    const manager = person && managerDetails(person);
-    if (!manager) return problem(409, "training_person_mismatch");
-    managerOriginal = await managerSnapshot(person, manager, details[0].siteId);
+    if (baseline) {
+      if (
+        person?.status !== "active" ||
+        String(person.email ?? "")
+          .trim()
+          .toLowerCase() !== details[0].email
+      )
+        return problem(409, "training_person_mismatch");
+      personChecks.push({
+        ConditionCheck: {
+          TableName: getDynamoTableName(),
+          Key: { pk: person.pk, sk: person.sk },
+          ConditionExpression: "#status = :active AND email = :email",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":active": "active",
+            ":email": person.email,
+          },
+        },
+      });
+    } else {
+      const manager = person && managerDetails(person);
+      if (!manager) return problem(409, "training_person_mismatch");
+      managerOriginal = await managerSnapshot(
+        person,
+        manager,
+        details[0].siteId,
+      );
+    }
   }
   if (
     !baseline &&
@@ -641,6 +912,8 @@ async function tryCheckIn(meta, id, details, personId, roster, identity, keys) {
     trainingPut({ ...meta, revision: meta.revision + 1 }, meta.revision),
     trainingPut(attendee),
     ...keys.map((key) => trainingPut({ pk: meta.pk, sk: key })),
+    ...personChecks,
+    ...trainingAttendanceWrites(personId, meta, attendee),
   ]);
   return saved ? jsonResponse(201, { attendee: publicRow(attendee) }) : null;
 }

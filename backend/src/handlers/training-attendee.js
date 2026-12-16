@@ -32,6 +32,7 @@ import {
 import {
   trainingGet,
   trainingBumpRevision,
+  trainingAttendanceWrites,
   trainingPut,
   trainingRows,
   trainingWrite,
@@ -261,8 +262,9 @@ export async function trainingAttendeeAction(event, meta, body) {
   if (!targetPattern.test(id)) return problem(400, "training_invalid_details");
   const attendee = await trainingGet(meta.pk, `LIVE#ATTENDEE#${id}`);
   if (!attendee) return problem(404, "training_not_found");
+  const linkOnly = body.action === "linkAttendance";
   if (
-    body.action === "correct" &&
+    (body.action === "correct" || linkOnly) &&
     body.attendeeRevision !== undefined &&
     body.attendeeRevision !== attendee.revision
   )
@@ -279,11 +281,11 @@ export async function trainingAttendeeAction(event, meta, body) {
   const details = attendee.details[index];
   if (!Number.isInteger(index) || !details)
     return problem(400, "training_invalid_details");
-  if (body.action === "correct") {
+  if (body.action === "correct" || linkOnly) {
     const person = await getPerson(String(body.personId || ""));
     if (!person || person.status !== "active")
       return problem(404, "person_not_found");
-    const existing = attendee.originals[index];
+    const existing = attendee.originals?.[index] ?? (linkOnly ? details : null);
     const outcomes = attendee.corrections ?? {};
     const previous = outcomes[index];
     const linkedId = attendee.personId ?? previous?.personId;
@@ -297,6 +299,33 @@ export async function trainingAttendeeAction(event, meta, body) {
     if (previous?.status === "saved") return jsonResponse(200, { saved: true });
     if (body.personRevision !== person.revision)
       return problem(409, "person_update_conflict");
+
+    if (linkOnly) {
+      if (!attendee.checkedInAt)
+        return problem(409, "training_invalid_details");
+      if (linkedId) return jsonResponse(200, { saved: true });
+      return saveOutcome(
+        meta,
+        attendee,
+        {
+          corrections: {
+            ...outcomes,
+            [index]: { personId: person.personId, status: "linked" },
+          },
+        },
+        [
+          ...trainingAttendanceWrites(person.personId, meta, attendee),
+          {
+            ConditionCheck: {
+              TableName: getDynamoTableName(),
+              Key: { pk: person.pk, sk: person.sk },
+              ConditionExpression: "revision = :expected",
+              ExpressionAttributeValues: { ":expected": person.revision },
+            },
+          },
+        ],
+      );
+    }
 
     const contact = Object.fromEntries(
       contactFields.map((field) => [
@@ -426,7 +455,12 @@ export async function trainingAttendeeAction(event, meta, body) {
           [index]: { personId: person.personId, status: "saved" },
         },
       },
-      writes,
+      [
+        ...writes,
+        ...(linkedId
+          ? []
+          : trainingAttendanceWrites(person.personId, meta, attendee)),
+      ],
     );
   }
   if (!attendee.needsInvite && !attendee.invitation)
@@ -764,6 +798,9 @@ async function invite(event, meta, attendee, body, details) {
     invitation.payload,
     statusOnly,
   );
+  if (statusOnly && response.statusCode === 404) {
+    return jsonResponse(200, { invitationStatus: "not_submitted" });
+  }
   const result = JSON.parse(response.body ?? "{}");
   const invitationStatus = result.invitationStatus ?? result.error ?? "pending";
   const responseStatus = response.statusCode ?? 500;

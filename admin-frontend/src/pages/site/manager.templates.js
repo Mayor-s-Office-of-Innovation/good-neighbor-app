@@ -1,3 +1,4 @@
+import { trainingAttendancePanel } from "../training/training-progress.js";
 import { managerAssignmentSearch } from "./manager-assignment-search.templates.js";
 // HTML for the Site manager record and a Site's manager list. The Site record
 // and Site access tab reuse siteManagersEditorView and managerMembershipList.
@@ -180,6 +181,7 @@ export function siteManagerEditorView(state, manager) {
       ${canArchive ? `<button class="btn-danger" type="button" data-archive-person>${escapeHtml(t("admin.managers.archivePerson"))}</button>` : ""}
       ${isNew || manager?.personId ? "" : `<button class="btn-danger" type="button" data-remove-site-manager>${escapeHtml(t("admin.managers.deleteRecord"))}</button>`}
     </div>
+    ${isNew ? "" : trainingAttendancePanel(manager?.personId)}
     <form id="site-manager-record-form" data-new-manager="${isNew}" class="site-details-form" data-read-only="${!canEditSiteManager(state)}" data-dirty-form data-return-site="${escapeHtml(returnSite)}">
       <fieldset>
         <legend>Manager details</legend>

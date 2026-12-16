@@ -133,9 +133,16 @@ export function matchesTrainingPerson(original, person) {
 /** @param {Record<string,string>} original @param {Record<string,string>} details @param {boolean} linked */
 export function trainingAssignmentChanged(original, details, linked) {
   if (original.role !== details.role) return true;
-  return linked
-    ? Boolean(original.siteId && original.siteId !== details.siteId)
-    : original.site !== details.site || original.siteName !== details.siteName;
+  if (linked && original.siteId) return original.siteId !== details.siteId;
+  if (
+    linked &&
+    !Object.hasOwn(original, "site") &&
+    !Object.hasOwn(original, "siteName")
+  )
+    return false;
+  return (
+    original.site !== details.site || original.siteName !== details.siteName
+  );
 }
 
 /** @param {string} email */

@@ -107,6 +107,11 @@ async function parseAdminResponse(path, init) {
       /** @type {any} */ (err).detail = body.message;
     }
     if (body?.report) /** @type {any} */ (err).report = body.report;
+    if (
+      body?.error === "training_roster_person_ambiguous" &&
+      Array.isArray(body.candidates)
+    )
+      /** @type {any} */ (err).candidates = body.candidates;
     throw err;
   }
   return body;
@@ -271,6 +276,16 @@ export const adminApi = {
     adminFetch(`/admin/v1/providers${directory ? "?directory=1" : ""}`),
   trainingSessions: () =>
     adminFetch("/admin/v1/training", { cache: "no-store" }),
+  trainingAttendance: (personId) =>
+    adminFetch(
+      `/admin/v1/training?attendance=${encodeURIComponent(personId)}`,
+      { cache: "no-store" },
+    ),
+  trainingProgress: (providerId) =>
+    adminFetch(
+      `/admin/v1/training?progress=1${providerId ? `&provider=${encodeURIComponent(providerId)}` : ""}`,
+      { cache: "no-store" },
+    ),
   createTraining: (values) =>
     adminFetch("/admin/v1/training", {
       method: "POST",
@@ -280,13 +295,17 @@ export const adminApi = {
     adminFetch(`/admin/v1/training/${encodeURIComponent(id)}?roster=1`, {
       cache: "no-store",
     }),
-  trainingSession: async (id, revision) => {
+  trainingSession: async (id, revision, watchInvitations = []) => {
     const path = `/admin/v1/training/${encodeURIComponent(id)}`;
     const options = { cache: /** @type {RequestCache} */ ("no-store") };
+    const params = new URLSearchParams();
+    if (revision !== undefined && watchInvitations.length <= 32) {
+      params.set("revision", revision);
+      if (watchInvitations.length)
+        params.set("watchInvitations", watchInvitations.join(","));
+    }
     const data = await adminFetch(
-      revision === undefined
-        ? path
-        : `${path}?revision=${encodeURIComponent(revision)}`,
+      params.size ? `${path}?${params}` : path,
       options,
     );
     let cursor = data.cursor;
