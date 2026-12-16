@@ -21,7 +21,7 @@
     "policy:import": "node scripts/policy-import.mjs",
     "policy:validate": "node scripts/policy-validate.mjs",
     "duplicates:evaluate": "node scripts/evaluate-duplicates.mjs",
-    "test": "vitest run",
+    "test": "vitest run --exclude \".local/**\"",
     "test:fuzz": "vitest run .fuzz.test.js",
     "test:sessions": "node scripts/test-device-context-sessions.mjs",
     "typecheck": "tsc -p tsconfig.json",

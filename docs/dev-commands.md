@@ -64,10 +64,98 @@ whose hook setup succeeds do not need to change their environment.
 |---|---|
 | `npm run format:check` | Prettier check |
 | `npm run lint` | ESLint across workspaces |
-| `npm test` | Vitest across workspaces |
+| `npm test` | Run the test suites, including the default fuzz cases |
 | `npm run build` | Build all workspaces |
 | `npm run typecheck -w backend` | `tsc` JSDoc typecheck (backend) |
 | `node --test scripts/check-action-pins.test.mjs && node scripts/check-action-pins.mjs` | Test the workflow pinning guard and reject mutable external action references |
+
+### Fuzz testing
+
+A property is a rule that should hold across many inputs. The backend and frontend
+run `*.fuzz.test.js` as part of `npm test` locally and in CI. By default,
+`many(generate, check)` checks **400 cases per property**, starting at seed **1**.
+Each seed is independent, so replaying a case takes just one iteration.
+
+Run these commands from the repository root.
+
+```sh
+# Run only the fuzz files in both workspaces
+npm run test:fuzz
+
+# Run more cases in one file or across both workspaces
+FUZZ=5000 npm test -w backend -- evaluator.fuzz.test.js
+FUZZ=20000 npm run test:fuzz
+```
+
+`FUZZ` is a positive integer count per property. `FUZZ_SEED` sets the first seed
+and accepts zero. To explore the next 20,000 seeds, run
+`FUZZ_SEED=20001 FUZZ=20000 npm run test:fuzz`. If a large run times out, rerun
+the affected file with `--testTimeout=30000` after its filename. Keep the default
+timeout unchanged.
+
+#### Replay a failure
+
+Vitest identifies the file and test. The helper prints `FUZZ_SEED=<seed> FUZZ=1`
+and the original input as JSON before the assertion. Copy the two environment
+assignments into the command for that file. Keep the JSON for diagnosis.
+
+```sh
+# Run seed 123 once for each property in the file
+FUZZ_SEED=123 FUZZ=1 npm test -w backend -- check-compliance.fuzz.test.js
+
+# Narrow the replay to one test by a unique part of its name
+FUZZ_SEED=123 FUZZ=1 npm test -w backend -- check-compliance.fuzz.test.js -t 'records every completed check'
+FUZZ_SEED=0 FUZZ=1 npm test -w frontend -- check-recovery.fuzz.test.js -t 'recovers across interruptions'
+```
+
+Replay on the same revision. Changing the generator can change what a seed
+produces. For an event sequence, start with the first failing step. Reduce the
+input to a small example and confirm it fails before fixing the defect. Keep
+both the example and the property, then rerun the seed and the full suite.
+
+#### Write a property
+
+Put `*.fuzz.test.js` beside the code it exercises. Import `src/test-support/fuzz.js`
+from the same workspace ([backend](../backend/src/test-support/fuzz.js) or
+[frontend](../frontend/src/test-support/fuzz.js)). This example beside
+[`evidence-retry.js`](../frontend/src/domain/evidence-retry.js) checks the server's
+minimum delay independently of the backoff calculation.
+
+```js
+import assert from "node:assert/strict";
+import { it } from "vitest";
+import { many, one, whole } from "../test-support/fuzz.js";
+import { nextRecovery } from "./evidence-retry.js";
+
+it("never schedules an upload retry before the server allows it", () => {
+  many(
+    (random) => ({
+      status: one(random, [429, 503]),
+      retryAfterMs: whole(random, 60_001),
+      sample: random(),
+    }),
+    ({ status, retryAfterMs, sample }) => {
+      const now = 1_800_000_000_000;
+      const error = { status, retryAfterMs };
+      const next = nextRecovery(null, "upload", error, now, sample);
+      assert.equal(next.state, "scheduled");
+      assert(next.nextAttemptAt >= now + retryAfterMs);
+    },
+  );
+});
+```
+
+- `many` runs the generator and check synchronously. Use the supplied
+  `random` for every draw. `one` picks from a list and `whole(random, n)` picks
+  an integer from 0 through `n - 1`.
+- Generate small, JSON-serializable synthetic inputs. Include boundary values
+  and pass time and randomness into the production function. Failure output
+  can appear in CI logs, so exclude private records, photo bytes, credentials,
+  and signed URLs.
+- Keep I/O outside the case loop. For sequences, report the step that failed,
+  as in [check recovery](../frontend/src/domain/check-recovery.fuzz.test.js).
+  Use focused examples for policy decisions and [Playwright](#end-to-end-tests-playwright)
+  for real browser, storage, and network behavior.
 
 ### Updating GitHub Actions
 

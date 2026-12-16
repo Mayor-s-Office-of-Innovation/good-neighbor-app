@@ -43,6 +43,10 @@ New here? Get your bearings in this order:
   `checkJs` mode, expressing types in JSDoc. `tsc --noEmit` (run as `npm run typecheck`
   in CI) is the type gate; source runs unmodified in the browser and on Lambda. See
   [ADR 0004](./docs/adr/0004-javascript-with-jsdoc.md).
+- For complex rules with a clear invariant, add a [seeded fuzz test](./docs/dev-commands.md#fuzz-testing)
+  beside the production code. Use synthetic inputs and an independent expectation.
+  Keep focused examples for policy decisions and regressions, and browser tests for
+  user flows, storage, and network behavior.
 - Use native web components for UI and Web Awesome for shared UI primitives.
 - Buttons are always native `<button>` + a token-built `.btn-*` class — never
   `<wa-button>`. Form controls (wa-input, wa-select, wa-textarea, wa-checkbox,
