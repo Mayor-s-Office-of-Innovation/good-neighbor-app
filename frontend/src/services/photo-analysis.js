@@ -1,11 +1,10 @@
-import { needsRegistrationRepair } from "../domain/check-completion.js";
+import { transitionEvidence, transitionRemoval } from "../domain/evidence.js";
 import { hasCoordinates, resumeAction } from "../domain/check-recovery.js";
 export { hasUnsentLocation } from "../domain/check-recovery.js";
 import {
   connectionAvailable,
   removingEvidence,
   canManuallyRetry,
-  failedRecovery,
   withUploadSlot,
 } from "./evidence-recovery.js";
 // @ts-nocheck -- matches the surrounding frontend migration baseline.
@@ -52,6 +51,7 @@ import {
   findCheckForItem,
   getCheck as getHeldCheck,
   getCurrentCheck,
+  refreshCheckForRecovery,
   removeItem,
   updateItem,
   updateItemAnalysis,
@@ -92,7 +92,7 @@ function itemById(itemId) {
 
 /** Is this check still held (on screen or finished), so its results still apply? */
 function isHeld(check) {
-  return getCurrentCheck()?.id === check.id || Boolean(getHeldCheck(check.id));
+  return getCurrentCheck() === check || getHeldCheck(check.id) === check;
 }
 
 /**
@@ -399,23 +399,23 @@ async function sendLocation(itemId, checkId, artifactId, location) {
   // A GPS fix arriving during a recovery retry would send twice.
   if (locationSendsInFlight.has(artifactId)) return false;
   locationSendsInFlight.add(artifactId);
+  const item = itemId ? itemById(itemId) : null;
   let settled = true;
   try {
     await updateArtifactLocation(checkId, artifactId, location);
   } catch (err) {
+    if (itemId && itemById(itemId) !== item) return false;
     console.warn("Could not send the photo's location", err?.status);
     // check-submissions.js retries these; any other answer won't change.
     if (isConnectionFailure(err)) {
       settled = false;
       // The server-error clock restarts once the phone is back online.
-      const item = itemId ? itemById(itemId) : null;
       if (item?.locationRetryUntil)
         updateItem(item.id, { locationRetryUntil: undefined });
     } else if (
       err?.status >= 500 ||
       RETRIED_LOCATION_STATUSES.has(err?.status)
     ) {
-      const item = itemId ? itemById(itemId) : null;
       // Saved on the item so a reload doesn't restart the clock.
       const until = item?.locationRetryUntil ?? Date.now() + LOCATION_RETRY_MS;
       if (item && !item.locationRetryUntil)
@@ -425,7 +425,8 @@ async function sendLocation(itemId, checkId, artifactId, location) {
   } finally {
     locationSendsInFlight.delete(artifactId);
   }
-  if (settled && itemId) updateItem(itemId, { locationUnsent: false });
+  if (settled && item && itemById(itemId) === item)
+    updateItem(itemId, { locationUnsent: false });
   return settled;
 }
 
@@ -537,89 +538,43 @@ function assessmentFromRefreshedAnalysis({
   };
 }
 
-async function evaluateArtifact(checkId, itemId, artifactId) {
+async function evaluateArtifact(check, item, artifactId, advance) {
+  const { id: checkId, siteId } = check;
   const telemetry = {
     check_id: checkId,
     artifact_id: artifactId,
     attempt_id: photoAttemptId(),
   };
-  updateItemAnalysis(itemId, {
-    status: "analyzing",
-    artifactId,
-    // Merge onto the existing stages — a full object here would discard the
-    // earlier `uploaded` stamp (updateItemAnalysis merges shallowly).
-    stages: {
-      ...(itemById(itemId)?.analysis?.stages || {}),
-      sent: new Date().toISOString(),
-    },
-  });
+  const action = advance({ type: "saved", artifactId });
   const analysis =
-    ((!itemById(itemId)?.analysis?.repairingRegistration ||
-      itemById(itemId)?.analysis?.sourceAnalysis?.artifactId === artifactId) &&
-      itemById(itemId)?.analysis?.sourceAnalysis) ||
-    (await withLeg("analyze", () =>
-      observePhotoStage("analyze", telemetry, () =>
-        waitForArtifactAnalysis(checkId, artifactId, {
-          originSiteId: checkWithItem(itemId)?.siteId,
-        }),
-      ),
-    ));
-  if (analysis.status && analysis.status !== "analyzed") {
-    updateItemAnalysis(itemId, {
-      status: "failed",
-      artifactId,
-      lastTriedAt: new Date().toISOString(),
-      recovery: {
-        stage: "analyze",
-        state: analysis.retryable === true ? "manual" : "blocked",
-        attempts: 0,
-      },
-      serverGeneration: analysis.analysisGeneration || artifactId,
-      repairingRegistration: undefined,
-      error: analysis.error?.message || "Analysis failed.",
-      failure: {
-        leg: "analyze",
-        uploaded: true,
-        enqueued: true,
-        backendError: true,
-        code: analysis.error?.code,
-      },
-    });
-    return;
-  }
-
-  const recovery = itemById(itemId)?.analysis?.recovery;
-  updateItemAnalysis(itemId, {
-    sourceAnalysis: analysis,
-    recovery: {
-      stage: "evaluate",
-      state: "working",
-      attempts: recovery?.stage === "evaluate" ? recovery.attempts || 0 : 0,
-    },
-  });
+    action === "cached"
+      ? item.analysis.sourceAnalysis
+      : await withLeg("analyze", () =>
+          observePhotoStage("analyze", telemetry, () =>
+            waitForArtifactAnalysis(checkId, artifactId, {
+              originSiteId: siteId,
+            }),
+          ),
+        );
+  if (advance({ type: "analysis", result: analysis }) !== "evaluate") return;
   const { assessment, guidance } = await withLeg("evaluate", () =>
     observePhotoStage("evaluate", telemetry, () =>
       guidanceFromAnalysis(
         checkId,
         artifactId,
-        withLocation(analysis, itemById(itemId)?.location),
-        checkWithItem(itemId)?.siteId,
+        withLocation(analysis, item.location),
+        siteId,
       ),
     ),
   );
-  updateItemAnalysis(itemId, {
-    status: "analyzed",
-    repairingRegistration: undefined,
-    recovery: undefined,
-    artifactId,
+  advance({
+    type: "guidance",
     checkId,
-    sourceAnalysis: analysis,
-    georeferencedAddress: analysis.georeferencedAddress || "",
     assessment: guidance.assessment,
     conditions: guidance.conditions || assessment.conditions,
     tasks: guidance.tasks || [],
   });
-  checkDuplicates(itemId, guidance.tasks || [], analysis.analysisId);
+  checkDuplicates(item.id, guidance.tasks || [], analysis.analysisId);
 }
 
 /**
@@ -628,8 +583,12 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
  * auto-resume share one entry point. Called by capture, describe-instead, and
  * the perimeter check's resume path.
  * @param {string} itemId
+ * @param {{ manual?: boolean, resume?: boolean }} [options]
  */
-export function analyzeEvidenceItem(itemId, { manual = false } = {}) {
+export function analyzeEvidenceItem(
+  itemId,
+  { manual = false, resume = false } = {},
+) {
   const item = itemById(itemId);
   if (!item || evidenceInFlight(itemId)) return;
   if (manual && !canManuallyRetry(item)) return;
@@ -637,13 +596,11 @@ export function analyzeEvidenceItem(itemId, { manual = false } = {}) {
   if (!manual && item.analysis?.status && !shouldResumeEvidenceItem(item))
     return;
   active.add(itemId); // Claim synchronously, before any mutation or await.
-  void runOnce(itemId, manual)
+  void runOnce(item, { manual, resume })
     .catch(() => {})
     .finally(() => {
       active.delete(itemId);
-      globalThis.dispatchEvent?.(
-        new CustomEvent(EVIDENCE_SETTLED_EVENT, { detail: { itemId } }),
-      );
+      evidenceSettled(itemId);
     });
   return true;
 }
@@ -651,17 +608,30 @@ export function analyzeEvidenceItem(itemId, { manual = false } = {}) {
 /** Fired on window after each item run ends, however it ended. */
 export const EVIDENCE_SETTLED_EVENT = "checkevidencesettled";
 
-/**
- * Serialize an item's run across tabs. A tab that finds the item already
- * running elsewhere skips it: its in-memory copy may predate that tab's
- * upload, and replaying it would register a duplicate artifact.
- * @param {string} itemId
- */
-function runOnce(itemId, manual) {
+function evidenceSettled(itemId) {
+  globalThis.dispatchEvent?.(
+    new CustomEvent(EVIDENCE_SETTLED_EVENT, { detail: { itemId } }),
+  );
+}
+
+/** Serialize an item's run across tabs, including the read before a retry. */
+function runOnce(item, { manual, resume }) {
+  const itemId = item.id;
   const locks = globalThis.navigator?.locks;
-  if (!locks) return run(itemId, manual);
+  async function start() {
+    if (resume) {
+      // A different tab may have finished between two wake-ups. Read inside
+      // the lock, before run() can save this tab's older snapshot.
+      const check = checkWithItem(itemId);
+      if (!check || sessionItem(check, itemId) !== item) return;
+      if (!(await refreshCheckForRecovery(check))) return;
+      if (!ownsItem(check, item) || !shouldResumeEvidenceItem(item)) return;
+    }
+    return run(item, manual);
+  }
+  if (!locks) return start();
   return locks.request(`check-item:${itemId}`, { ifAvailable: true }, (lock) =>
-    lock ? run(itemId, manual) : undefined,
+    lock ? start() : undefined,
   );
 }
 
@@ -746,9 +716,9 @@ async function retryMediaMetadata(item) {
  * @param {string} itemId
  * @returns {Promise<void>}
  */
-const evidenceRemovals = new Map();
 export function removeEvidenceItem(itemId) {
-  if (evidenceRemovals.has(itemId)) return evidenceRemovals.get(itemId);
+  const existing = removingEvidence.get(itemId);
+  if (existing) return existing.pending;
   const check = checkWithItem(itemId);
   const item = sessionItem(check, itemId);
   if (!check || !item) return Promise.resolve();
@@ -759,76 +729,71 @@ export function removeEvidenceItem(itemId) {
     );
   if (active.has(itemId))
     return Promise.reject(new Error("Evidence is still processing"));
-  removingEvidence.add(itemId);
   const pending = Promise.resolve()
-    .then(async () => {
-      const wasPending = item.deletionPending;
-      updateItem(itemId, { deletionPending: true });
-      if (!(await confirmLocalSave(check))) {
-        updateItem(itemId, { deletionPending: wasPending });
-        throw new Error("Could not save evidence removal");
-      }
-      if (artifactId) {
-        try {
-          await deleteArtifact(check.id, artifactId, {
-            originSiteId: check.siteId,
-          });
-        } catch (error) {
-          // The artifact is already gone, but task cleanup is still waiting
-          // for filing to settle. Keep durable intent for the retry queue;
-          // artifact absence alone cannot confirm this deletion is complete.
-          if (error?.body?.code === "EvidenceDeletionPending") throw error;
-          if (error?.status !== 404) {
-            const rejected =
-              error?.status >= 400 &&
-              error.status < 500 &&
-              ![408, 429].includes(error.status);
-            if (!rejected) throw error;
-            // A previous interrupted DELETE may already have succeeded. A
-            // rejection of its replay cannot establish whether the item exists.
-            let alreadyDeleted = false;
-            if (wasPending) {
-              const detail = await getCheck(check.id, {
-                originSiteId: check.siteId,
-              });
-              if (!Array.isArray(detail.artifacts)) throw error;
-              alreadyDeleted = !detail.artifacts.some(
-                (entry) => entry.artifactId === artifactId,
-              );
-            }
-            if (!alreadyDeleted) {
-              updateItem(itemId, { deletionPending: false });
-              if (!(await confirmLocalSave(check))) {
-                updateItem(itemId, { deletionPending: true });
-                throw new Error("Could not save evidence removal");
-              }
-              throw error;
-            }
-          }
-        }
-      }
-      const index = check.items.indexOf(item);
-      if (item.media) {
-        await deleteCapturePhoto(check, item.media.key);
-        removeItem(itemId, { mediaDeleted: true });
-        // The reference and bytes are already durably removed together. A
-        // later save must never resurrect a reference to those deleted bytes.
-        return;
-      } else removeItem(itemId);
-      if (!(await confirmLocalSave(check))) {
-        check.items.splice(Math.max(0, index), 0, item);
-        updateItemAnalysis(itemId, {});
-        throw new Error("Could not save evidence removal");
-      }
-    })
+    .then(() => removeEvidence(check, item, artifactId))
     .finally(() => {
-      evidenceRemovals.delete(itemId);
       removingEvidence.delete(itemId);
-      if (itemById(itemId)) updateItemAnalysis(itemId, {});
+      if (ownsItem(check, item)) updateItemAnalysis(itemId, {});
+      evidenceSettled(itemId);
     });
-  evidenceRemovals.set(itemId, pending);
+  removingEvidence.set(itemId, { checkId: check.id, pending });
   updateItemAnalysis(itemId, {});
   return pending;
+}
+
+async function saveRemovalIntent(check, item, pending) {
+  assertItem(check, item);
+  const previous = item.deletionPending;
+  updateItem(item.id, { deletionPending: pending });
+  const saved = await confirmLocalSave(check);
+  assertItem(check, item);
+  if (!saved) {
+    updateItem(item.id, { deletionPending: previous });
+    throw new Error("Could not save evidence removal");
+  }
+}
+
+async function removeEvidence(check, item, artifactId) {
+  const intent = { artifactId, replay: item.deletionPending };
+  await saveRemovalIntent(check, item, true);
+  const options = { originSiteId: check.siteId };
+  let action = transitionRemoval(intent, { type: "saved" });
+  if (action === "delete") {
+    try {
+      await deleteArtifact(check.id, artifactId, options);
+      action = transitionRemoval(intent, { type: "deleted" });
+    } catch (error) {
+      assertItem(check, item);
+      action = transitionRemoval(intent, { type: "failed", error });
+      if (action === "verify") {
+        const detail = await getCheck(check.id, options);
+        action = transitionRemoval(intent, {
+          type: "verified",
+          artifacts: detail.artifacts,
+        });
+      }
+      if (action === "restore") await saveRemovalIntent(check, item, false);
+      if (action !== "remove") throw error;
+    }
+  }
+  // A reopened draft has its own durable deletion intent. Let that copy
+  // reconcile the server result instead of writing our older snapshot.
+  assertItem(check, item);
+  if (item.media) {
+    await deleteCapturePhoto(check, item.media.key);
+    assertItem(check, item);
+    removeItem(item.id, { mediaDeleted: true });
+    return;
+  }
+  const index = check.items.indexOf(item);
+  removeItem(item.id);
+  if (!(await confirmLocalSave(check))) {
+    if (isHeld(check)) {
+      check.items.splice(index, 0, item);
+      updateItemAnalysis(item.id, {});
+    }
+    throw new Error("Could not save evidence removal");
+  }
 }
 
 export async function refreshRecoveredQuestion(item, response) {
@@ -1126,33 +1091,152 @@ export async function answerAnalysisQuestion(
   return result;
 }
 
-async function run(itemId, manual = false) {
-  const check = checkWithItem(itemId);
-  const item = sessionItem(check, itemId);
-  if (!check || !item) return;
+// Session IDs survive a reload or site switch. A late response may only
+// update the exact item that started the work, including a background check.
+function ownsItem(check, item) {
+  return (
+    checkWithItem(item.id) === check && sessionItem(check, item.id) === item
+  );
+}
 
+function assertItem(check, item) {
+  if (!ownsItem(check, item))
+    throw new DOMException("Check owner changed", "AbortError");
+}
+
+async function saveCheckpoint(check, item) {
+  assertItem(check, item);
+  const saved = await confirmLocalSave(check);
+  assertItem(check, item);
+  if (!saved)
+    throw Object.assign(new Error("Storage unavailable"), {
+      leg: "storage",
+      status: 400,
+    });
+}
+
+async function restartAnalysis(check, item, advance) {
+  await saveCheckpoint(check, item);
+  const metadata = await retryMediaMetadata(item);
+  assertItem(check, item);
+  await withLeg("restart", () =>
+    registerArtifact(
+      check.id,
+      {
+        artifactId: item.analysis.artifactId || item.upload?.artifactId,
+        s3Key: item.analysis.s3Key || item.upload?.s3Key,
+        ...metadata,
+        ...(item.kind === "text" ? { text: item.text } : {}),
+        retryRequestId: item.analysis.restartRequestId,
+        expectedGeneration: item.analysis.serverGeneration,
+      },
+      { originSiteId: check.siteId },
+    ),
+  );
+  advance({ type: "restarted" });
+}
+
+// The transfer slot ends after registration. Observing analysis never holds it.
+async function transferEvidence(check, item, advance, read) {
+  const uploadLocation = () => (read ? read.atUpload() : item.location);
+  await withLeg("start", () => ensureRemoteCheck(check));
+  const action = advance({
+    type: "header",
+    textId:
+      item.kind === "text" && !item.upload?.artifactId
+        ? photoAttemptId()
+        : undefined,
+  });
+  if (action === "text") {
+    await saveCheckpoint(check, item);
+    const artifactId = await withLeg("upload", () =>
+      registerTextArtifact(check.id, {
+        artifactId: item.upload.artifactId,
+        originSiteId: check.siteId,
+        text: item.text,
+        capturedAt: item.uploadedAt,
+        ...(uploadLocation() ?? {}),
+      }),
+    );
+    advance({ type: "registered", upload: { artifactId } });
+  } else if (action === "photo") {
+    const original = item.media
+      ? (await getCaptureMedia(item.media.key))?.original
+      : null;
+    assertItem(check, item);
+    if (item.media && !original)
+      throw Object.assign(new Error("Pending original is unavailable"), {
+        leg: "storage",
+        status: 400,
+      });
+    const upload = await withLeg("upload", () =>
+      uploadArtifact(check.id, {
+        ...(original ? { blob: original } : { dataUrl: item.dataUrl }),
+        capturedAt: item.uploadedAt,
+        location: uploadLocation,
+        ...(item.note ? { text: item.note } : {}),
+        tag: item.id,
+        checkpoint: item.upload,
+        originSiteId: check.siteId,
+        onCheckpoint: async (checkpoint) => {
+          advance({ type: "checkpoint", upload: checkpoint });
+          await saveCheckpoint(check, item);
+        },
+        onLeg: (leg) => {
+          if (leg === LEG.PUT && ownsItem(check, item))
+            updateItemAnalysis(item.id, {
+              stages: { uploaded: new Date().toISOString() },
+            });
+        },
+      }),
+    );
+    advance({ type: "registered", upload });
+  }
+  const artifactId = item.analysis?.artifactId || item.upload?.artifactId;
+  const sent = read?.atUpload();
+  if (sent) updateItem(item.id, { location: sent });
+  else if (read) {
+    void read.later.then((location) => {
+      if (!location || !ownsItem(check, item) || item.deletionPending) return;
+      updateItem(item.id, { location, locationUnsent: true });
+      return sendLocation(item.id, check.id, artifactId, location);
+    });
+  }
+  return artifactId;
+}
+
+async function run(item, manual = false) {
+  const check = checkWithItem(item.id);
+  if (!check || !ownsItem(check, item)) return;
   const assertOwner = async () => {
-    if (
-      !isHeld(check) ||
-      (check.siteId && (await getSite())?.siteId !== check.siteId)
-    )
+    if (check.siteId && (await getSite())?.siteId !== check.siteId)
       throw new DOMException("Check owner changed", "AbortError");
+    assertItem(check, item);
   };
+  /** @param {import("../domain/evidence.js").EvidenceEvent} event */
+  function advance(event) {
+    assertItem(check, item);
+    const step = transitionEvidence(item, event, Date.now());
+    if (step.action === "wait")
+      throw new DOMException("Evidence paused", "AbortError");
+    if (step.patch) updateItem(item.id, step.patch);
+    return step.action;
+  }
   const startedAt = Date.now();
   try {
     await assertOwner();
-    if (!(await confirmLocalSave(check))) {
-      updateItemAnalysis(itemId, {
-        status: "failed",
-        localSaveConfirmed: false,
-        recovery: { stage: "storage", state: "manual", attempts: 0 },
-      });
-      return;
-    }
+    await saveCheckpoint(check, item);
     if (!connectionAvailable())
       throw Object.assign(new Error("Connection unavailable"), { status: 0 });
-    if (needsRegistrationRepair(item)) {
-      // Reuse persisted identity only; never guess between unrelated photos.
+    const action = advance({
+      type: "start",
+      manual,
+      requestId:
+        item.analysis?.serverGeneration && !item.analysis.restartRequestId
+          ? photoAttemptId()
+          : undefined,
+    });
+    if (action === "lookup") {
       const detail = await getCheck(check.id, {
         originSiteId: check.siteId,
       }).catch((error) => {
@@ -1160,64 +1244,11 @@ async function run(itemId, manual = false) {
         throw error;
       });
       await assertOwner();
-      const knownId =
-        item.upload?.artifactId || item.analysis?.sourceAnalysis?.artifactId;
-      const artifact =
-        knownId &&
-        detail?.artifacts?.find((entry) => entry.artifactId === knownId);
-      if (artifact) {
-        updateItemAnalysis(itemId, { artifactId: artifact.artifactId });
-        updateItem(itemId, {
-          upload: {
-            ...item.upload,
-            status: "uploaded",
-            artifactId: artifact.artifactId,
-          },
-        });
-      }
-      updateItemAnalysis(itemId, { repairingRegistration: true });
+      advance({ type: "lookup", artifacts: detail?.artifacts || [] });
+    } else if (action === "restart") {
+      await restartAnalysis(check, item, advance);
     }
-    const recovery = manual
-      ? { ...item.analysis?.recovery, attempts: 0 }
-      : item.analysis?.recovery;
-    updateItemAnalysis(itemId, {
-      status: "queued",
-      localSaveConfirmed: true,
-      recovery: { ...recovery, state: "working", nextAttemptAt: undefined },
-    });
-    if (
-      (manual || item.analysis?.restartRequestId) &&
-      item.analysis?.serverGeneration &&
-      ["analyze", "restart"].includes(recovery?.stage)
-    ) {
-      const retryRequestId = item.analysis.restartRequestId || photoAttemptId();
-      updateItemAnalysis(itemId, { restartRequestId: retryRequestId });
-      if (!(await confirmLocalSave(check)))
-        throw Object.assign(new Error("Storage unavailable"), {
-          leg: "storage",
-          status: 400,
-        });
-      const metadata = await retryMediaMetadata(item);
-      await withLeg("restart", () =>
-        registerArtifact(
-          check.id,
-          {
-            artifactId: item.analysis.artifactId || item.upload?.artifactId,
-            s3Key: item.analysis.s3Key || item.upload?.s3Key,
-            ...metadata,
-            ...(item.kind === "text" ? { text: item.text } : {}),
-            retryRequestId,
-            expectedGeneration: item.analysis.serverGeneration,
-          },
-          { originSiteId: check.siteId },
-        ),
-      );
-      updateItemAnalysis(itemId, {
-        sourceAnalysis: undefined,
-        serverGeneration: undefined,
-        restartRequestId: undefined,
-      });
-    }
+    // Give GPS time to settle while the transfer is waiting for a slot.
     const read =
       hasCoordinates(item.location) ||
       item.analysis?.artifactId ||
@@ -1226,202 +1257,31 @@ async function run(itemId, manual = false) {
         : readCaptureDeviceLocation(
             item.kind === "text" ? undefined : check.flowType,
           );
-    const uploadLocation = () => (read ? read.atUpload() : item.location);
-    updateItemAnalysis(itemId, { status: "queued" });
     const artifactId = await withUploadSlot(async () => {
       await assertOwner();
-      if (item.kind === "photo" && item.upload?.status !== "uploaded")
-        updateItem(itemId, { upload: { ...item.upload, status: "uploading" } });
-      await withLeg("start", () => ensureRemoteCheck(check));
-      // An interrupted run may have completed the upload before analysis started:
-      // the artifact coordinates then live only under `upload`. Adopt them here
-      // so run() and the poll both see them instead of re-uploading.
-      let artifactId =
-        item.analysis?.artifactId ||
-        (item.upload?.status === "uploaded"
-          ? item.upload?.artifactId
-          : undefined);
-      if (artifactId && !item.analysis?.artifactId) {
-        updateItemAnalysis(itemId, {
-          artifactId,
-          ...(item.upload?.s3Key ? { s3Key: item.upload.s3Key } : {}),
-        });
-      }
-      if (!artifactId) {
-        if (item.kind === "text") {
-          updateItem(itemId, {
-            upload: { ...item.upload, status: "uploading" },
-          });
-          const textArtifactId = item.upload?.artifactId || photoAttemptId();
-          updateItem(itemId, {
-            upload: {
-              ...item.upload,
-              artifactId: textArtifactId,
-              status: "uploading",
-            },
-          });
-          if (!(await confirmLocalSave(check)))
-            throw Object.assign(new Error("Storage unavailable"), {
-              leg: "storage",
-              status: 400,
-            });
-          artifactId = await withLeg("upload", () =>
-            registerTextArtifact(check.id, {
-              artifactId: textArtifactId,
-              originSiteId: check.siteId,
-              text: item.text,
-              capturedAt: item.uploadedAt,
-              ...(uploadLocation() ?? {}),
-            }),
-          );
-          updateItem(itemId, {
-            upload: { status: "uploaded", artifactId },
-          });
-        } else {
-          updateItem(itemId, {
-            upload: { ...item.upload, status: "uploading" },
-          });
-          let original = item.media
-            ? (await getCaptureMedia(item.media.key))?.original
-            : null;
-          if (item.media && !original)
-            throw Object.assign(new Error("Pending original is unavailable"), {
-              leg: "storage",
-              status: 400,
-            });
-          const {
-            artifactId: uploadedId,
-            s3Key,
-            contentType,
-            contentLength,
-          } = await withLeg("upload", () =>
-            uploadArtifact(check.id, {
-              ...(original ? { blob: original } : { dataUrl: item.dataUrl }),
-              capturedAt: item.uploadedAt,
-              location: uploadLocation,
-              ...(item.note ? { text: item.note } : {}),
-              tag: item.id,
-              checkpoint: item.upload,
-              originSiteId: check.siteId,
-              onCheckpoint: async (checkpoint) => {
-                updateItem(itemId, {
-                  upload: { ...checkpoint, status: "uploading" },
-                });
-                if (!(await confirmLocalSave(check)))
-                  throw Object.assign(new Error("Storage unavailable"), {
-                    leg: "storage",
-                    status: 400,
-                  });
-              },
-              onLeg: (leg) => {
-                if (leg === LEG.PUT) {
-                  // Bytes reached S3 — the card's "Photo uploaded" check.
-                  updateItemAnalysis(itemId, {
-                    stages: { uploaded: new Date().toISOString() },
-                  });
-                }
-                // presign/register are sub-second steps; the "sent to analyzer"
-                // stamp lands when evaluateArtifact takes over, which is the
-                // point the user cares about.
-              },
-            }),
-          );
-          original = null;
-          artifactId = uploadedId;
-          // Persist the s3Key with the artifact: retry re-registers the SAME
-          // artifact from these coordinates (no new upload, no new object).
-          updateItem(itemId, {
-            upload: {
-              status: "uploaded",
-              artifactId,
-              s3Key,
-              contentType,
-              contentLength,
-            },
-          });
-          updateItemAnalysis(itemId, { s3Key });
-        }
-      }
-      const sent = read?.atUpload();
-      if (sent) updateItem(itemId, { location: sent });
-      else if (read) {
-        // GPS hadn't answered yet; send its fix if one comes within 10 s.
-        void read.later.then((location) => {
-          if (!location) return;
-          updateItem(itemId, { location, locationUnsent: true });
-          return sendLocation(itemId, check.id, artifactId, location);
-        });
-      }
-      return artifactId;
+      return transferEvidence(check, item, advance, read);
     });
-    if (!(await confirmLocalSave(check)))
-      throw Object.assign(new Error("Storage unavailable"), {
-        leg: "storage",
-        status: 400,
-      });
+    await saveCheckpoint(check, item);
     await assertOwner();
     if (item.media && item.upload?.status === "uploaded")
       // Cleanup failure leaves recoverable bytes; it must not stop analysis.
       await releaseCaptureOriginal(item.media.key, artifactId).catch(() => {});
-    await evaluateArtifact(check.id, itemId, artifactId);
-  } catch (err) {
-    // Pausing or leaving a check stops its poll; it is not an analysis failure.
-    if (err?.name === "AbortError") return;
-    const latestItem = itemById(itemId);
-    if (!latestItem || !isHeld(check)) return;
-    if (err?.body?.code === "analyses_pending" && connectionAvailable()) {
-      const recovery = failedRecovery(
-        latestItem.analysis?.recovery,
-        "observe",
-        err,
-      );
-      if (recovery.state === "scheduled")
-        recovery.nextAttemptAt = Math.max(
-          recovery.nextAttemptAt,
-          Date.now() + 15_000,
-        );
-      updateItemAnalysis(itemId, {
-        status: recovery.state === "manual" ? "failed" : "analyzing",
-        recovery,
-        lastTriedAt: new Date().toISOString(),
-        failure: { leg: "analyze", uploaded: true, code: "analyses_pending" },
-      });
-    } else if (err?.leg === "storage") {
-      updateItemAnalysis(itemId, {
-        status: "failed",
-        localSaveConfirmed: false,
-        recovery: { stage: "storage", state: "manual", attempts: 0 },
-      });
-    } else if (isConnectionFailure(err) || !connectionAvailable()) {
-      updateItemAnalysis(itemId, {
-        status: "waiting",
-        localSaveConfirmed: await confirmLocalSave(check),
-        recovery: {
-          ...latestItem.analysis?.recovery,
-          state: "waiting",
-          nextAttemptAt: undefined,
-        },
-        error: undefined,
-        failure: undefined,
-      });
-    } else {
-      const stage = err?.leg || "start";
-      const recovery = failedRecovery(
-        latestItem.analysis?.recovery,
-        stage,
-        err,
-      );
-      updateItemAnalysis(itemId, {
-        status: recovery.state === "scheduled" ? "queued" : "failed",
-        recovery,
-        lastTriedAt: new Date().toISOString(),
-        failure: {
-          leg: stage === "restart" ? "analyze" : stage,
-          uploaded: latestItem.upload?.status === "uploaded",
-          waitedMs: Date.now() - startedAt,
-        },
-      });
-    }
+    await evaluateArtifact(check, item, artifactId, advance);
+  } catch (error) {
+    if (error?.name === "AbortError" || !ownsItem(check, item)) return;
+    const online = connectionAvailable();
+    const saved =
+      (isConnectionFailure(error) || !online) &&
+      (await confirmLocalSave(check));
+    if (!ownsItem(check, item)) return;
+    advance({
+      type: "failed",
+      error,
+      online,
+      saved,
+      startedAt,
+      sample: Math.random(),
+    });
     await confirmLocalSave(check);
   }
 }

@@ -8,7 +8,7 @@ const harness = `<!doctype html><html lang="en"><head><title>Perimeter recovery 
 import '/src/styles/tokens.css'; import '/src/styles/base.css';
 import * as state from '/src/state/check-session.js';
 import {setSite,saveDraft} from '/src/db.js';
-import {analyzeEvidenceItem,retryEvidenceItem} from '/src/services/photo-analysis.js';
+import {analyzeEvidenceItem,retryEvidenceItem,EVIDENCE_SETTLED_EVENT} from '/src/services/photo-analysis.js';
 import {startCheckSubmissionRecovery,resumeCheckSubmissions} from '/src/services/check-submissions.js';
 import {analysisCards} from '/src/components/analysis-results.templates.js';
 import {startHealthMonitoring} from '/src/services/backend-health.js';
@@ -19,12 +19,16 @@ const render=()=>{const check=state.getCurrentCheck(); document.querySelector('#
 state.onCheckSessionChange(render); render();
 document.querySelector('#capture').onclick=()=>{const item=state.addItem({kind:'photo',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='}); analyzeEvidenceItem(item.id);};
 document.querySelector('#cards').onclick=(event)=>{const button=event.target.closest('[data-analysis-action="retry"]'); if(button&&retryEvidenceItem(button.closest('[data-item-id]').dataset.itemId)) button.disabled=true;};
-/** @type {any} */ (window).recoveryTest={state,saveDraft,resumeCheckSubmissions}; startCheckSubmissionRecovery(); startHealthMonitoring(); /** @type {any} */ (window).ready=true;
+const recoveryTest = {state, saveDraft, analyzeEvidenceItem, resumeCheckSubmissions, settled:0};
+window.addEventListener(EVIDENCE_SETTLED_EVENT, () => recoveryTest.settled++);
+/** @type {any} */ (window).recoveryTest=recoveryTest;
+if (window.deferUploads) await resumeCheckSubmissions({uploads:false});
+else startCheckSubmissionRecovery();
+startHealthMonitoring(); /** @type {any} */ (window).ready=true;
 </script></body></html>`;
 
-/** @param {import("@playwright/test").Page} page */
-async function setup(page) {
-  const server = {
+function createServer() {
+  return {
     interrupted: false,
     complete: false,
     loseNextUploadReply: false,
@@ -37,6 +41,10 @@ async function setup(page) {
     registrations: 0,
     completions: /** @type {{completedAt: string}[]} */ ([]),
   };
+}
+
+/** @param {import("@playwright/test").Page} page */
+async function setup(page, server = createServer()) {
   await page.route("**/__recovery_test", (route) =>
     route.fulfill({ contentType: "text/html", body: harness }),
   );
@@ -163,6 +171,247 @@ test("a stored photo with a lost PUT reply is verified without retransmitting by
   expect(server.uploads).toBe(1);
   expect(server.stored.size).toBe(1);
   expect(server.registrations).toBe(1);
+});
+
+for (const outcome of [
+  "finishes",
+  "finishes before the first retry",
+  "closes",
+  "closes after registration",
+  "replaces the draft",
+]) {
+  test(`a second tab recovers queued text safely when the first tab ${outcome}`, async ({
+    page,
+    context,
+  }) => {
+    await page.clock.install();
+    const server = await setup(page);
+    server.complete = true;
+    // Pause after the mock responds, so closing the tab leaves no outstanding
+    // routes. The client holds its real Web Lock but has no text artifact ID.
+    await page.evaluate(async (pausePoll) => {
+      const test = /** @type {any} */ (window).recoveryTest;
+      const { state, analyzeEvidenceItem } = test;
+      const original = window.fetch;
+      const paused = new Promise((resolve) => {
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          const path = new URL(response.url).pathname;
+          if (path === "/v1/checks") {
+            resolve(true);
+            await new Promise((resume) => {
+              test.resume = resume;
+            });
+          } else if (pausePoll && /^\/v1\/checks\/[^/]+$/.test(path)) {
+            test.polling = true;
+            await new Promise(() => {});
+          }
+          return response;
+        };
+      });
+      const item = state.addItem({
+        kind: "text",
+        text: "Synthetic description near the entrance",
+      });
+      analyzeEvidenceItem(item.id);
+      await paused;
+    }, outcome === "closes after registration");
+    const other = await context.newPage();
+    const deferred = outcome === "finishes before the first retry";
+    if (deferred)
+      await other.addInitScript(() => {
+        /** @type {any} */ (window).deferUploads = true;
+      });
+    await setup(other, server);
+    const settled = () =>
+      other.evaluate(() => /** @type {any} */ (window).recoveryTest.settled);
+    await expect.poll(settled).toBe(deferred ? 0 : 1);
+    expect(await statuses(other)).toEqual(["queued"]);
+    expect(server.registrations).toBe(0);
+
+    const finishes = deferred || outcome === "finishes";
+    if (finishes || outcome === "closes after registration")
+      await page.evaluate(() =>
+        /** @type {any} */ (window).recoveryTest.resume(),
+      );
+    if (outcome === "closes after registration") {
+      // Closing while polling must retain the registered artifact's identity.
+      await page.waitForFunction(
+        () => /** @type {any} */ (window).recoveryTest.polling,
+      );
+      expect(server.registrations).toBe(1);
+      await page.close();
+    } else if (finishes) {
+      await expect.poll(() => statuses(page)).toEqual(["analyzed"]);
+      await page.evaluate(async () => {
+        const { state, saveDraft } = /** @type {any} */ (window).recoveryTest;
+        state.addItem({
+          kind: "text",
+          text: "Newer evidence saved in the first tab",
+        });
+        await saveDraft(state.getCurrentCheck());
+      });
+    } else {
+      if (outcome === "replaces the draft")
+        await page.evaluate(async () => {
+          const { state, saveDraft } = /** @type {any} */ (window).recoveryTest;
+          state.startCheck("example");
+          await saveDraft(state.getCurrentCheck());
+        });
+      await page.close();
+    }
+
+    // Wait for the actual retry to settle before checking both tabs' writes.
+    await other.clock.fastForward(61_000);
+    await expect.poll(settled).toBe(deferred ? 1 : 2);
+    const saved = await other.evaluate(async () => {
+      const dbPath = "/src/db.js";
+      const { getDraft } = await import(dbPath);
+      const draft = await getDraft("perimeter");
+      return {
+        count: draft.items.length,
+        artifactId: draft.items[0]?.analysis.artifactId,
+        extra: draft.items[1]?.text,
+      };
+    });
+    if (outcome === "replaces the draft") {
+      expect(server.registrations).toBe(0);
+      expect(saved.count).toBe(0);
+      return;
+    }
+    expect(server.registrations).toBe(1);
+    expect(saved.artifactId).toBe([...server.artifacts.keys()][0]);
+    expect(saved.extra).toBe(
+      finishes ? "Newer evidence saved in the first tab" : undefined,
+    );
+    expect(await statuses(other)).toEqual(
+      finishes ? ["analyzed", "idle"] : ["analyzed"],
+    );
+    if (outcome === "finishes") {
+      // The other tab now holds an idle copy of the added evidence. Its next
+      // retry must also see the upload that finishes between timer ticks.
+      await page.evaluate(() => {
+        const { state, analyzeEvidenceItem } = /** @type {any} */ (window)
+          .recoveryTest;
+        analyzeEvidenceItem(state.getCurrentCheck().items[1].id);
+      });
+      await expect.poll(() => statuses(page)).toEqual(["analyzed", "analyzed"]);
+      await other.clock.fastForward(61_000);
+      await expect.poll(settled).toBe(3);
+      expect(server.registrations).toBe(2);
+      expect(await statuses(other)).toEqual(["analyzed", "analyzed"]);
+    }
+  });
+}
+
+test("finishes a background check as soon as a pending deletion settles", async ({
+  page,
+}) => {
+  const server = await setup(page);
+  server.artifacts.set("keep", { artifactId: "keep" });
+  server.artifacts.set("remove", { artifactId: "remove" });
+  await page.route("**/v1/checks/*/artifacts/remove", (route) => {
+    server.artifacts.delete("remove");
+    return route.fulfill({ json: { status: "deleted" } });
+  });
+  const finished = await page.evaluate(async () => {
+    const { state, resumeCheckSubmissions } = /** @type {any} */ (window)
+      .recoveryTest;
+    const analysisPath = "/src/services/photo-analysis.js";
+    const submitPath = "/src/services/submit-check.js";
+    const { removeEvidenceItem } = await import(analysisPath);
+    const { finalizeCaptureScorecardInBackground } = await import(submitPath);
+    await resumeCheckSubmissions();
+    state.addItem({
+      kind: "text",
+      text: "Surviving evidence at the entrance",
+      analysis: { status: "analyzed", artifactId: "keep" },
+    });
+    const item = state.addItem({
+      kind: "text",
+      text: "Evidence to remove",
+      analysis: {
+        status: "failed",
+        artifactId: "remove",
+        recovery: { state: "manual" },
+      },
+    });
+    const deleting = removeEvidenceItem(item.id);
+    const check = state.markCaptureComplete();
+    const started = finalizeCaptureScorecardInBackground(check.id);
+    state.startCheck("example");
+    await deleting;
+    return {
+      started: Boolean(started),
+      submittedAt: check.submittedAt,
+      id: check.id,
+    };
+  });
+  expect(finished.started).toBe(false);
+  expect([...server.artifacts.keys()]).toEqual(["keep"]);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) =>
+          /** @type {any} */ (window).recoveryTest.state.getCheck(id)
+            ?.scorecardDone,
+        finished.id,
+      ),
+    )
+    .toBe(true);
+  expect(server.completions).toEqual([{ completedAt: finished.submittedAt }]);
+});
+
+test("Retry saving resumes automatically after a temporary scorecard failure", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const server = await setup(page);
+  server.artifacts.set("saved", { artifactId: "saved" });
+  await page.route(
+    "**/v1/checks/paused/complete",
+    (route) =>
+      route.fulfill({
+        status: 429,
+        headers: { "retry-after": "4" },
+        json: { error: "busy" },
+      }),
+    { times: 1 },
+  );
+  const submittedAt = "2026-08-27T00:21:00.000Z";
+  await page.evaluate(async (submittedAt) => {
+    const modulePath = "/src/db.js";
+    const { saveFinishedCheck } = await import(modulePath);
+    await saveFinishedCheck({
+      id: "paused",
+      siteId: "example",
+      status: "capture-complete",
+      submittedAt,
+      finalizationRecovery: { stage: "complete", state: "manual", attempts: 3 },
+      items: [
+        {
+          id: "item",
+          kind: "text",
+          text: "Example litter by the entrance",
+          upload: { status: "uploaded", artifactId: "saved" },
+          analysis: { status: "analyzed", artifactId: "saved" },
+        },
+      ],
+    });
+    await /** @type {any} */ (window).recoveryTest.resumeCheckSubmissions();
+  }, submittedAt);
+  const notice = page.locator('[data-operation-error="check-save:paused"]');
+  await notice.getByRole("button", { name: t("notice.retrySaving") }).click();
+  await expect(notice).toHaveCount(0);
+  const check = () =>
+    page.evaluate(() =>
+      /** @type {any} */ (window).recoveryTest.state.getCheck("paused"),
+    );
+  expect((await check()).finalizationRecovery.state).toBe("scheduled");
+  // No reload, visibility change, or second user action to wake the queue.
+  await page.clock.fastForward(4_001);
+  await expect.poll(async () => (await check()).scorecardDone).toBe(true);
+  expect(server.completions).toEqual([{ completedAt: submittedAt }]);
 });
 
 test("reopening a legacy finished check registers its saved upload exactly once", async ({

@@ -2,7 +2,10 @@ import { nextRecovery } from "../domain/evidence-retry.js";
 import { getHealthState } from "./backend-health.js";
 
 export { AUTO_RETRIES } from "../domain/evidence-retry.js";
-export const removingEvidence = new Set();
+// A text item can leave the in-memory list before its removal is durable.
+// Keep the owning check blocked until that save or rollback settles.
+/** @type {Map<string, {checkId:string, pending:Promise<void>}>} */
+export const removingEvidence = new Map();
 
 export function connectionAvailable() {
   return (

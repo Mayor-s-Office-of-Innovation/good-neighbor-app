@@ -56,10 +56,7 @@ import {
   retryEvidenceItem,
   removeEvidenceItem,
 } from "../services/photo-analysis.js";
-import {
-  expectedArtifactCountForCheck,
-  finalizeCaptureScorecardInBackground,
-} from "../services/submit-check.js";
+import { finalizeCaptureScorecardInBackground } from "../services/submit-check.js";
 import { isAccepted311Filing } from "../domain/task-actions.js";
 import { hasEvidence, hasLiveEvidence } from "../domain/check-completion.js";
 import {
@@ -472,15 +469,13 @@ class ProblemReport extends HTMLElement {
       this._syncControls();
       return;
     }
-    const expectedArtifacts = expectedArtifactCountForCheck(check);
     this._finishing = true;
     this._cleanupSubscription();
     markCaptureComplete({
       checkId: check?.id,
       submissionKind: "problem_report",
-      expectedArtifacts,
     });
-    finalizeCaptureScorecardInBackground(check?.id, { expectedArtifacts });
+    finalizeCaptureScorecardInBackground(check?.id);
     // Replace-at-completion: back can never revisit the finished flow.
     replaceRoute("/today");
   }

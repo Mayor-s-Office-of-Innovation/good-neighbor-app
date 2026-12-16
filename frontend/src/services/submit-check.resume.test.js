@@ -130,6 +130,37 @@ describe("capture scorecard finalization", () => {
     );
   });
 
+  it("waits for a successful local save before polling and keeps the retry budget on storage failure", async () => {
+    const { finalizeCaptureScorecardInBackground: finalize } = await import(
+      "./submit-check.js"
+    );
+    const session = await import("../state/check-session.js");
+    const check = {
+      ...makeDraft(),
+      finalizationRecovery: {
+        stage: "complete",
+        attempts: 2,
+        state: "scheduled",
+      },
+    };
+    getCurrentCheck.mockReturnValue(check);
+    vi.mocked(session.updateCheckRecovery).mockRejectedValueOnce(
+      new DOMException("Storage full", "QuotaExceededError"),
+    );
+    await expect(finalize(check.id)).rejects.toMatchObject({
+      name: "QuotaExceededError",
+    });
+    expect(waitForAnalyses).not.toHaveBeenCalled();
+    expect(completeCheck).not.toHaveBeenCalled();
+    expect(check.finalizationRecovery).toMatchObject({
+      state: "waiting",
+      attempts: 2,
+    });
+    await finalize(check.id);
+    expect(completeCheck).toHaveBeenCalledTimes(1);
+    expect(session.markScorecardDone).toHaveBeenCalledExactlyOnceWith(check.id);
+  });
+
   it("holds direct completion until a restored reservation is registered", async () => {
     const { finalizeCaptureScorecardInBackground: finalize } = await import(
       "./submit-check.js"
@@ -172,8 +203,14 @@ describe("capture scorecard finalization", () => {
       "./submit-check.js"
     );
     const { removingEvidence } = await import("./evidence-recovery.js");
-    removingEvidence.add("item-1");
+    removingEvidence.set("item-1", {
+      checkId: "check-1",
+      pending: Promise.resolve(),
+    });
     try {
+      const item = getCurrentCheck().items.pop();
+      expect(finalize("check-1")).toBeNull();
+      getCurrentCheck().items.push(item);
       expect(finalize("check-1")).toBeNull();
     } finally {
       removingEvidence.delete("item-1");
@@ -211,6 +248,47 @@ describe("capture scorecard finalization", () => {
       }
       expect(completeCheck).not.toHaveBeenCalled();
       expect(session.markScorecardDone).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["poll", "complete", "failure"])(
+    "keeps a restored check untouched after an older %s reply",
+    async (leg) => {
+      const { finalizeCaptureScorecardInBackground: finalize } = await import(
+        "./submit-check.js"
+      );
+      const session = await import("../state/check-session.js");
+      const restored = {
+        ...makeDraft(),
+        finalizationRecovery: { state: "working" },
+      };
+      const before = structuredClone(restored);
+      if (leg === "poll") {
+        waitForAnalyses.mockImplementationOnce(async () => {
+          getCurrentCheck.mockReturnValue(restored);
+          return {
+            artifacts: [{ artifactId: "artifact-uploaded" }],
+            analyses: [{ artifactId: "artifact-uploaded" }],
+          };
+        });
+      } else {
+        completeCheck.mockImplementationOnce(async () => {
+          getCurrentCheck.mockReturnValue(restored);
+          if (leg === "failure")
+            throw Object.assign(new Error("busy"), { status: 503 });
+          return { grade: "A", issueCount: 0 };
+        });
+      }
+      await expect(finalize(restored.id)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      if (leg === "poll") expect(completeCheck).not.toHaveBeenCalled();
+      expect(session.markScorecardDone).not.toHaveBeenCalled();
+      expect(restored).toEqual(before);
+      await finalize(restored.id);
+      expect(session.markScorecardDone).toHaveBeenCalledExactlyOnceWith(
+        restored.id,
+      );
     },
   );
 

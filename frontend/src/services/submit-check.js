@@ -1,8 +1,4 @@
-import {
-  connectionAvailable,
-  failedRecovery,
-  removingEvidence,
-} from "./evidence-recovery.js";
+import { connectionAvailable, removingEvidence } from "./evidence-recovery.js";
 import {
   getCheck as getHeldCheck,
   updateCheckRecovery,
@@ -26,7 +22,8 @@ import { showInlineError } from "../components/error-notice.js";
 */
 import { waitForAnalyses, completeCheck } from "./api.js";
 import { getSite } from "../db.js";
-import { scorecardWork } from "../domain/check-recovery.js";
+import { transitionCheck } from "../domain/check-workflow.js";
+import { transitionScorecard } from "../domain/scorecard.js";
 export { expectedArtifactCountForCheck } from "../domain/check-recovery.js";
 import { startRun, span, mark } from "./instrument.js";
 import { t } from "../i18n/i18n.js";
@@ -116,60 +113,113 @@ export function submitErrorMessage(err) {
   return t(leg[causeOf(err)] ?? leg.default);
 }
 
-async function finalizeCaptureScorecard(checkId, work) {
-  const { expectedArtifacts, originSiteId, completedAt } = work;
-  async function assertCurrent() {
-    const site = await getSite();
-    const latest = scorecardWork(getHeldCheck(checkId), {
-      boundSiteId: site?.siteId,
-      online: connectionAvailable(),
-      nowMs: Date.now(),
-      active: false,
-      removing: removingEvidence,
-    });
-    if (
-      latest.action !== "request" ||
-      latest.originSiteId !== originSiteId ||
-      latest.expectedArtifacts !== expectedArtifacts ||
-      latest.completedAt !== completedAt
-    )
-      throw new DOMException("Check changed during finalization", "AbortError");
-  }
-  await assertCurrent();
-  startRun("captureScorecard", { checkId });
-  const endAnalyze = span("captureScorecard:wait", {
-    expected: expectedArtifacts,
-  });
-  const last = await withLeg("analyze", () =>
-    waitForAnalyses(checkId, {
-      expected: expectedArtifacts,
-      ...(originSiteId ? { originSiteId } : {}),
-    }),
-  );
-  endAnalyze({
-    analyzed: last.analyses.length,
-    artifacts: last.artifacts.length,
-  });
-
-  await assertCurrent();
-  const endComplete = span("captureScorecard:completeCheck");
-  const completion = await withLeg("complete", () =>
-    originSiteId || completedAt !== undefined
-      ? completeCheck(checkId, {
-          originSiteId,
-          ...(completedAt !== undefined ? { completedAt } : {}),
-        })
-      : completeCheck(checkId),
-  );
-  endComplete({ grade: completion?.grade, issues: completion?.issueCount });
-  mark("captureScorecard:done", {
-    expectedArtifacts: last.artifacts.length,
-    checkId,
-  });
-  return completion;
+/**
+ * @param {import("../domain/check-recovery.js").RecoveryCheck} check
+ * @param {string} boundSiteId
+ */
+export function checkContext(check, boundSiteId) {
+  return {
+    boundSiteId,
+    online: connectionAvailable(),
+    nowMs: Date.now(),
+    scorecardActive: pendingScorecardFinalizations.has(check.id),
+    removalPending: [...removingEvidence.values()].some(
+      ({ checkId }) => checkId === check.id,
+    ),
+  };
 }
 
-function showSaveRecovery(checkId, expectedArtifacts, target = null) {
+// A reload can restore a different device record with the same check ID.
+// Late replies belong only to the object that started this attempt.
+function assertHeld(check) {
+  if (getHeldCheck(check.id) !== check)
+    throw new DOMException("Check session changed", "AbortError");
+}
+
+/**
+ * @param {import("../domain/scorecard.js").Attempt} first
+ * @param {import("../domain/check-recovery.js").RecoveryCheck} check
+ */
+async function runScorecard(first, check) {
+  const { checkId, expectedArtifacts, originSiteId, completedAt } = first;
+  assertHeld(check);
+  let step = first;
+  let completion = null;
+  let artifactCount = 0;
+  try {
+    for (;;) {
+      if (step.action === "checkpoint") {
+        await updateCheckRecovery(checkId, step.recovery);
+      } else if (step.action === "poll") {
+        startRun("captureScorecard", { checkId });
+        const end = span("captureScorecard:wait", {
+          expected: expectedArtifacts,
+        });
+        const last = await withLeg("analyze", () =>
+          waitForAnalyses(checkId, {
+            expected: expectedArtifacts,
+            originSiteId,
+          }),
+        );
+        artifactCount = last.artifacts.length;
+        end({ analyzed: last.analyses.length, artifacts: artifactCount });
+      } else if (step.action === "complete") {
+        const end = span("captureScorecard:completeCheck");
+        completion = await withLeg("complete", () =>
+          completeCheck(checkId, {
+            originSiteId,
+            ...(completedAt !== undefined ? { completedAt } : {}),
+          }),
+        );
+        end({ grade: completion?.grade, issues: completion?.issueCount });
+        mark("captureScorecard:done", {
+          expectedArtifacts: artifactCount,
+          checkId,
+        });
+      }
+      const siteId =
+        step.action === "complete" ? originSiteId : (await getSite())?.siteId;
+      assertHeld(check);
+      const next = transitionScorecard(
+        step,
+        { type: "succeeded" },
+        { ...checkContext(check, siteId), check },
+      );
+      if (next.action === "finish") break;
+      if (next.action !== "poll" && next.action !== "complete")
+        throw new DOMException(
+          "Check changed during finalization",
+          "AbortError",
+        );
+      step = next;
+    }
+    await updateCheckRecovery(checkId, undefined);
+    assertHeld(check);
+    markScorecardDone(checkId);
+    closeNotice(checkId);
+    return completion;
+  } catch (error) {
+    assertHeld(check);
+    const next = transitionScorecard(
+      step,
+      { type: "failed", error, sample: Math.random() },
+      { ...checkContext(check, originSiteId), check },
+    );
+    if (next.action !== "recover") throw error;
+    await updateCheckRecovery(checkId, next.recovery);
+    assertHeld(check);
+    closeNotice(checkId);
+    if (next.recovery.state === "manual") showSaveRecovery(checkId);
+    throw error;
+  }
+}
+
+function closeNotice(checkId) {
+  saveNotices.get(checkId)?.close();
+  saveNotices.delete(checkId);
+}
+
+function showSaveRecovery(checkId, target = null) {
   // Keep the retry action available while finalization is deliberately paused.
   const noticeTarget =
     target ||
@@ -194,10 +244,7 @@ function showSaveRecovery(checkId, expectedArtifacts, target = null) {
       retryLabel: t("notice.retrySaving"),
       retryAvailable: () => connectionAvailable(),
       retry: () =>
-        finalizeCaptureScorecardInBackground(checkId, {
-          expectedArtifacts,
-          manual: true,
-        }),
+        finalizeCaptureScorecardInBackground(checkId, { manual: true }),
     }),
   });
 }
@@ -211,7 +258,7 @@ export function restoreFinalizationNotices(check, target) {
   for (const id of ids) {
     const held = getHeldCheck(id) || (check?.id === id ? check : null);
     if (held?.finalizationRecovery?.state === "manual")
-      showSaveRecovery(id, held.expectedArtifacts, target);
+      showSaveRecovery(id, target);
     else if (saveNotices.get(id)?.expiresAt !== undefined) {
       saveNotices.get(id)?.close();
       saveNotices.delete(id);
@@ -219,42 +266,52 @@ export function restoreFinalizationNotices(check, target) {
   }
 }
 
+/**
+ * A caller's saved count can predate an evidence deletion. Use the live items
+ * for each attempt, including retries from older sessions.
+ * @param {string} checkId
+ * @param {{manual?:boolean, expectedArtifacts?:number}} [options]
+ */
 export function finalizeCaptureScorecardInBackground(
   checkId,
-  { expectedArtifacts = undefined, manual = false } = {},
+  { manual = false } = {},
 ) {
   const check = getHeldCheck(checkId);
-  const recovery = check?.finalizationRecovery;
-  // Claim synchronously for simultaneous wake-ups. Verify the actual binding
-  // after the durable checkpoint and again after polling.
-  const work = scorecardWork(check, {
-    boundSiteId: check?.siteId,
-    online: connectionAvailable(),
-    nowMs: Date.now(),
-    active: pendingScorecardFinalizations.has(checkId),
-    removing: removingEvidence,
-    manual,
-  });
+  if (!check) return null;
+  const { scorecard } = transitionCheck(
+    check,
+    manual ? "manual" : "settled",
+    checkContext(check, check.siteId),
+  );
+  return applyScorecard(check, scorecard, { manual });
+}
+
+/**
+ * Claim synchronously so simultaneous wake-ups share a single attempt.
+ * @param {import("../domain/check-recovery.js").RecoveryCheck} check
+ * @param {import("../domain/scorecard.js").Step} work
+ */
+export function applyScorecard(check, work, { manual = false } = {}) {
+  const checkId = check.id;
+  if (getHeldCheck(checkId) !== check) return null;
   if (work.action === "reuse")
     return pendingScorecardFinalizations.get(checkId);
-  if (work.action === "wait") {
-    if (recovery?.state === "manual" && !check.scorecardDone)
-      showSaveRecovery(checkId, expectedArtifacts);
-    return null;
-  }
   if (work.action === "finish") {
     const local = updateCheckRecovery(checkId, undefined).then(async () => {
+      assertHeld(check);
       markScorecardDone(checkId);
-      saveNotices.get(checkId)?.close();
-      saveNotices.delete(checkId);
+      closeNotice(checkId);
       if (work.clear) await clearSubmittedSession(checkId);
       return null;
     });
     return trackFinalization(checkId, local);
   }
-  expectedArtifacts = work.expectedArtifacts;
-  saveNotices.get(checkId)?.close();
-  saveNotices.delete(checkId);
+  if (work.action !== "checkpoint") {
+    if (check.finalizationRecovery?.state === "manual" && !check.scorecardDone)
+      showSaveRecovery(checkId);
+    return null;
+  }
+  closeNotice(checkId);
   if (manual)
     saveNotices.set(
       checkId,
@@ -264,45 +321,10 @@ export function finalizeCaptureScorecardInBackground(
         warning: true,
       }),
     );
-  const run = Promise.resolve()
-    .then(async () => {
-      await updateCheckRecovery(checkId, {
-        ...recovery,
-        ...(manual ? { attempts: 0 } : {}),
-        state: "working",
-        nextAttemptAt: undefined,
-      });
-      return finalizeCaptureScorecard(checkId, work);
-    })
-    .then(async (result) => {
-      await updateCheckRecovery(checkId, undefined);
-      markScorecardDone(checkId);
-      saveNotices.get(checkId)?.close();
-      saveNotices.delete(checkId);
-      return result;
-    })
-    .catch(async (err) => {
-      const previous = manual ? { ...recovery, attempts: 0 } : recovery;
-      const next =
-        err?.name === "AbortError" ||
-        err?.name === "SiteBindingChangedError" ||
-        !connectionAvailable() ||
-        causeOf(err) === "network"
-          ? { ...previous, state: "waiting" }
-          : causeOf(err) === "pending"
-            ? {
-                ...previous,
-                state: "scheduled",
-                nextAttemptAt: Date.now() + 15_000,
-              }
-            : failedRecovery(previous, "complete", err);
-      await updateCheckRecovery(checkId, next);
-      saveNotices.get(checkId)?.close();
-      saveNotices.delete(checkId);
-      if (next.state === "manual") showSaveRecovery(checkId, expectedArtifacts);
-      throw err;
-    });
-  return trackFinalization(checkId, run);
+  return trackFinalization(
+    checkId,
+    Promise.resolve().then(() => runScorecard(work, check)),
+  );
 }
 
 function trackFinalization(checkId, work) {

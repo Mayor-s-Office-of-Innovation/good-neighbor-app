@@ -60,10 +60,7 @@ import {
   retryEvidenceItem,
   removeEvidenceItem,
 } from "../services/photo-analysis.js";
-import {
-  expectedArtifactCountForCheck,
-  finalizeCaptureScorecardInBackground,
-} from "../services/submit-check.js";
+import { finalizeCaptureScorecardInBackground } from "../services/submit-check.js";
 import { isAccepted311Filing } from "../domain/task-actions.js";
 import {
   completionStatus,
@@ -257,7 +254,7 @@ class PerimeterCheck extends HTMLElement {
   _resumePendingEvidence() {
     for (const item of getItems()) {
       if (shouldResumeEvidenceItem(item)) {
-        analyzeEvidenceItem(item.id);
+        analyzeEvidenceItem(item.id, { resume: true });
       }
     }
   }
@@ -562,7 +559,6 @@ class PerimeterCheck extends HTMLElement {
   async _finishCheck() {
     if (this._captureFiles.busy) return;
     const check = getCurrentCheck();
-    const expectedArtifacts = expectedArtifactCountForCheck(check);
     this._finishing = true;
     this._deletionUnsub?.();
     this._unsubscribe?.();
@@ -570,9 +566,8 @@ class PerimeterCheck extends HTMLElement {
     markCaptureComplete({
       checkId: check?.id,
       submissionKind: "check",
-      expectedArtifacts,
     });
-    finalizeCaptureScorecardInBackground(check?.id, { expectedArtifacts });
+    finalizeCaptureScorecardInBackground(check?.id);
     // Replace-at-completion: back can never revisit the finished flow.
     replaceRoute("/today");
   }

@@ -1,47 +1,143 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import { many, one, whole } from "../test-support/fuzz.js";
-import {
-  evidenceWork,
-  nextRecoveryDelay,
-  scorecardWork,
-} from "./check-recovery.js";
-import { nextRecovery } from "./evidence-retry.js";
+import { nextRecoveryDelay } from "./check-recovery.js";
+import { finishCapture, transitionCheck } from "./check-workflow.js";
+import { transitionEvidence, transitionRemoval } from "./evidence.js";
+import { transitionScorecard } from "./scorecard.js";
 
 const siteId = "site-a";
-const submittedAt = "2026-08-27T00:21:00.000Z";
-const photo = () => ({
-  id: "photo",
+const photo = (id) => ({
+  id,
   kind: "photo",
   media: { key: "synthetic" },
   analysis: { status: "waiting" },
 });
 
-// Only deliver a result to work the preceding pass actually started. Reload
-// keeps the device record and server facts, but loses both in-flight requests.
-/** @param {string[]} events */
-function run(events) {
-  let check = { id: "check", siteId, status: "in-progress", items: [] };
+/**
+ * Apply the same patches as the device. Keep server facts and outstanding
+ * requests separate, so a reload loses only the latter. Each numbered event
+ * delivers one result to a request that must have actually been started.
+ * @param {{events: string[], count: number, deleting?: boolean}} input
+ */
+function run({ events, count, deleting }) {
+  /** @type {import("./check-recovery.js").RecoveryCheck} */
+  let check = {
+    id: "check",
+    siteId,
+    status: "in-progress",
+    items: Array.from({ length: count }, (_, i) => photo(String(i))),
+  };
   const context = { nowMs: 100_000, boundSiteId: siteId, online: false };
-  let sending = false,
-    completing = false;
-  let uploaded = false,
-    registered = false,
-    analyzed = false;
-  let requests = 0;
-  let resumeAt = 0;
-  for (const [index, event] of events.entries()) {
-    try {
-      if (event === "reload") {
-        check = JSON.parse(JSON.stringify(check));
-        sending = completing = false;
+  const activeItems = new Set();
+  const uploaded = new Set();
+  const registered = new Set();
+  const analyzed = new Set();
+  const retryAt = new Map();
+  if (deleting) {
+    check.items.push({
+      id: "old",
+      kind: "text",
+      deletionPending: true,
+      analysis: { status: "analyzed", artifactId: "old" },
+    });
+    registered.add("old");
+    analyzed.add("old");
+  }
+  let submittedAt;
+  let attempts = 0;
+  /** @type {import("./scorecard.js").Attempt | null} */
+  let score = null;
+
+  /**
+   * @param {import("./evidence.js").Evidence} item
+   * @param {import("./evidence.js").EvidenceEvent} event
+   */
+  function send(item, event) {
+    const step = transitionEvidence(item, event, context.nowMs);
+    Object.assign(item, step.patch);
+    return step.action;
+  }
+
+  /** @param {"resume" | "settled" | "manual"} event */
+  function pass(event) {
+    const { evidence, scorecard } = transitionCheck(check, event, {
+      ...context,
+      activeItems,
+      scorecardActive: Boolean(score),
+    });
+    const connected = context.online && context.boundSiteId === siteId;
+    for (const { item, action } of evidence) {
+      const { id } = item;
+      assert(connected && event === "resume" && !activeItems.has(id));
+      activeItems.add(id);
+      if (id === "old") {
+        assert.equal(action, "delete");
+        continue;
       }
-      if (event === "capture") check.items.push(photo());
-      const item = check.items[0];
+      assert.equal(action, "analyze");
+      assert(!analyzed.has(id));
+      assert(context.nowMs >= (retryAt.get(id) ?? 0));
+      assert.equal(send(item, { type: "start", manual: false }), "transfer");
+      assert.equal(
+        send(item, { type: "header" }),
+        registered.has(id) ? "save" : "photo",
+      );
+      if (registered.has(id))
+        assert.equal(send(item, { type: "saved", artifactId: id }), "observe");
+    }
+    if (score) assert.equal(scorecard.action, "reuse");
+    else if (scorecard.action === "checkpoint") {
+      assert(connected && submittedAt && !check.scorecardDone);
+      assert(
+        !activeItems.size && !check.items.some((item) => item.deletionPending),
+      );
+      assert.equal(registered.size, check.items.length);
+      assert.deepEqual(analyzed, registered);
+      if (attempts === 4) assert.equal(event, "manual");
+      attempts++;
+      check.finalizationRecovery = scorecard.recovery;
+      const poll = transitionScorecard(
+        scorecard,
+        { type: "succeeded" },
+        { ...context, check },
+      );
+      assert(poll.action === "poll");
+      assert.equal(poll.expectedArtifacts, registered.size);
+      const request = transitionScorecard(
+        poll,
+        { type: "succeeded" },
+        { ...context, check },
+      );
+      assert(request.action === "complete");
+      assert.equal(request.originSiteId, siteId);
+      assert.equal(request.completedAt, submittedAt);
+      score = request;
+    } else assert.equal(scorecard.action, "wait");
+
+    const delay = nextRecoveryDelay([check], context);
+    if (context.boundSiteId !== siteId || check.scorecardDone)
+      assert.equal(delay, null);
+    else if (!context.online && delay !== null) assert.equal(delay, 60_000);
+  }
+
+  for (const [index, step] of events.entries()) {
+    try {
+      const [event, id] = step.split(" ");
+      const item = check.items.find((entry) => entry.id === id);
+      if (id) assert(item && activeItems.has(id));
       switch (event) {
+        case "reload":
+          check = structuredClone(check);
+          activeItems.clear();
+          score = null;
+          break;
         case "finish":
-          check.status = "capture-complete";
-          check.submittedAt = submittedAt;
+          submittedAt = new Date(context.nowMs).toISOString();
+          Object.assign(
+            check,
+            finishCapture(check, { submissionKind: "check" }, context.nowMs),
+          );
           break;
         case "offline":
           context.online = false;
@@ -59,154 +155,194 @@ function run(events) {
           context.boundSiteId = siteId;
           break;
         case "upload":
-          assert(sending && !uploaded);
-          uploaded = true;
-          item.upload = {
-            status: "uploading",
-            artifactId: "reserved",
-            bytesUploaded: true,
-          };
+          assert(!uploaded.has(id));
+          uploaded.add(id);
+          assert.equal(
+            send(item, {
+              type: "checkpoint",
+              upload: { artifactId: id, bytesUploaded: true },
+            }),
+            "save",
+          );
           break;
         case "register":
-          assert(sending && uploaded);
-          assert.equal(item.upload.artifactId, "reserved");
-          assert.equal(item.upload.bytesUploaded, true);
-          registered = true;
-          item.upload.status = "uploaded";
-          item.analysis = { status: "analyzing", artifactId: "reserved" };
+          assert(uploaded.has(id) && !registered.has(id));
+          assert.deepEqual(item.upload, {
+            status: "uploading",
+            artifactId: id,
+            bytesUploaded: true,
+          });
+          registered.add(id);
+          assert.equal(
+            send(item, { type: "registered", upload: { artifactId: id } }),
+            "save",
+          );
+          assert.equal(
+            send(item, { type: "saved", artifactId: id }),
+            "observe",
+          );
           break;
         case "analyze":
-          assert(sending && registered);
-          sending = false;
-          analyzed = true;
-          item.analysis.status = "analyzed";
-          delete item.analysis.recovery;
+          assert(registered.has(id) && !analyzed.has(id));
+          assert.equal(
+            send(item, {
+              type: "analysis",
+              result: { artifactId: id, status: "analyzed" },
+            }),
+            "evaluate",
+          );
+          assert.equal(
+            send(item, {
+              type: "guidance",
+              checkId: check.id,
+              assessment: {},
+              conditions: [],
+              tasks: [],
+            }),
+            "done",
+          );
+          analyzed.add(id);
+          activeItems.delete(id);
+          break;
+        case "delete":
+          assert.equal(
+            transitionRemoval(
+              { artifactId: id, replay: true },
+              { type: "deleted" },
+            ),
+            "remove",
+          );
+          registered.delete(id);
+          analyzed.delete(id);
+          check.items.splice(check.items.indexOf(item), 1);
+          activeItems.delete(id);
           break;
         case "timeout":
-          assert(sending);
-          sending = false;
-          resumeAt = context.nowMs + 2000;
-          item.analysis.recovery = nextRecovery(
-            null,
-            registered ? "observe" : "upload",
-            { status: 503 },
-            context.nowMs,
-            0.5,
+          assert.equal(
+            send(item, {
+              type: "failed",
+              error: {
+                leg: registered.has(id) ? "observe" : "upload",
+                status: 503,
+              },
+              online: true,
+              startedAt: context.nowMs,
+              sample: 0.5,
+            }),
+            "stop",
           );
+          retryAt.set(id, context.nowMs + 2000);
+          activeItems.delete(id);
           break;
         case "early":
           context.nowMs += 1999;
+          assert.equal(nextRecoveryDelay([check], context), 1000);
           break;
         case "due":
           context.nowMs++;
           break;
-        case "save failed":
-          assert(completing);
-          completing = false;
-          check.finalizationRecovery = nextRecovery(
-            check.finalizationRecovery,
-            "complete",
-            { status: 503 },
-            context.nowMs,
-            0.5,
+        case "save-failed": {
+          assert(score);
+          const next = transitionScorecard(
+            score,
+            { type: "failed", error: { status: 503 }, sample: 0.5 },
+            { ...context, check },
           );
+          assert(next.action === "recover");
+          check.finalizationRecovery = next.recovery;
+          score = null;
           break;
+        }
         case "advance":
           context.nowMs += 10_000;
           break;
         case "complete":
-          assert(completing);
+          assert(score);
+          assert.equal(
+            transitionScorecard(
+              score,
+              { type: "succeeded" },
+              { ...context, check },
+            ).action,
+            "finish",
+          );
           check.scorecardDone = true;
-          completing = false;
+          score = null;
           break;
       }
-
-      const uploads = event !== "settled" && event !== "analyze";
-      const connected = context.online && context.boundSiteId === siteId;
-      const work = evidenceWork(item, {
-        ...context,
-        siteId,
-        uploads,
-        active: sending,
-      });
-      const score = scorecardWork(check, {
-        ...context,
-        active: completing,
-        manual: event === "manual",
-      });
-      const delay = nextRecoveryDelay([check], context);
-      if (context.boundSiteId !== siteId || check.scorecardDone)
-        assert.equal(delay, null);
-      if (!context.online && delay !== null) assert.equal(delay, 60_000);
-      if (event === "early") assert.equal(delay, 1000);
-      if (work.action !== "wait") {
-        assert(connected && uploads && !sending && !analyzed);
-        assert.equal(work.action, "resume");
-        assert(context.nowMs >= resumeAt);
-        sending = true;
-      }
-      if (completing) assert.equal(score.action, "reuse");
-      else if (score.action === "request") {
-        assert(
-          connected &&
-            registered &&
-            analyzed &&
-            check.submittedAt &&
-            !check.scorecardDone,
-        );
-        if (requests === 4) assert.equal(event, "manual");
-        else if (requests > 0) assert.equal(event, "advance");
-        assert.equal(score.originSiteId, siteId);
-        assert.equal(score.completedAt, submittedAt);
-        assert.equal(score.expectedArtifacts, 1);
-        completing = true;
-        requests++;
-      } else assert.equal(score.action, "wait");
+      if (event === "manual") pass("manual");
+      else if (
+        ["settled", "analyze", "delete", "timeout", "finish"].includes(event)
+      )
+        pass("settled");
+      else pass("resume");
     } catch (error) {
       error.message = `Step ${index + 1}: ${events.slice(0, index + 1).join(" → ")}\n${error.message}`;
       throw error;
     }
   }
+  assert(check.scorecardDone);
   assert.equal(
-    requests,
-    1 + events.filter((event) => event === "save failed").length,
+    attempts,
+    1 + events.filter((event) => event === "save-failed").length,
   );
 }
 
 it("resumes a stored upload after reopening offline and coalesces two wake-ups", () => {
-  run([
-    "capture",
-    "finish",
-    "reload",
-    "online",
-    "upload",
-    "reload",
-    "register",
-    "analyze",
-    "wake",
-    "wake",
-    "complete",
-    "wake",
-  ]);
+  run({
+    count: 1,
+    events: [
+      "finish",
+      "reload",
+      "online",
+      "upload 0",
+      "reload",
+      "register 0",
+      "analyze 0",
+      "wake",
+      "wake",
+      "complete",
+      "wake",
+    ],
+  });
 });
 
-it("recovers across interruptions before upload, registration or analysis", () => {
+it("recovers across interruptions with interleaved uploads, deletion and scorecard retries", () => {
   many((random) => {
-    const events = ["capture", "online", "upload", "register", "analyze"];
-    events.splice(1 + whole(random, events.length), 0, "finish");
-    const before = one(random, ["upload", "register", "analyze"]);
+    const count = 2 + whole(random, 4);
+    const deleting = random() < 0.5;
+    const queues = Array.from({ length: count }, (_, i) => [
+      `upload ${i}`,
+      `register ${i}`,
+      `analyze ${i}`,
+    ]);
+    if (deleting) queues.push(["delete old"]);
+    const events = ["online"];
+    // Vary response order across items while preserving each item's own order.
+    while (queues.length) {
+      const i = whole(random, queues.length);
+      events.push(queues[i].shift());
+      if (!queues[i].length) queues.splice(i, 1);
+    }
+    events.splice(whole(random, events.length + 1), 0, "finish");
+    const before = one(
+      random,
+      events.filter((event) => /^(upload|register|analyze) /.test(event)),
+    );
+    const id = before.split(" ")[1];
     const pause = one(random, [
       ["offline", "reload", "online"],
       ["offline", "reload", "unbind", "online", "switch", "return"],
-      ["timeout", "offline", "reload", "online", "early", "due"],
+      [`timeout ${id}`, "offline", "reload", "online", "early", "due"],
       ["reload", "wake"],
     ]);
     events.splice(events.indexOf(before), 0, ...pause);
-    events.splice(1 + whole(random, events.length), 0, "settled");
+    events.splice(whole(random, events.length + 1), 0, "settled");
     const failures = whole(random, 5);
-    for (let i = 0; i < failures; i++) events.push("save failed", "advance");
+    for (let i = 0; i < failures; i++) events.push("save-failed", "advance");
     if (failures === 4) events.push("manual");
-    return [...events, "wake", "complete", "reload", "wake"];
+    events.push("wake", "complete", "reload", "wake");
+    return { events, count, deleting };
   }, run);
 });
 
@@ -214,28 +350,19 @@ it("counts only surviving registrations after deletion or repair", () => {
   many(
     (random) => ({
       saved: whole(random, 4),
-      rejected: one(random, [true, false]),
-      registered: one(random, [true, false]),
-      blocked: one(random, [true, false]),
+      rejected: random() < 0.5,
+      registered: random() < 0.5,
+      blocked: random() < 0.5,
     }),
     ({ saved, rejected, registered, blocked }) => {
-      const context = {
-        nowMs: 1000,
-        boundSiteId: siteId,
-        online: true,
-        active: false,
-      };
-      const full = { ...context, siteId, uploads: true };
-      const ids = new Set(
-        Array.from({ length: saved }, (_, i) => `saved-${i}`),
-      );
-      const others = [...ids].map((id) => ({
-        id,
+      const context = { nowMs: 1000, boundSiteId: siteId, online: true };
+      const others = Array.from({ length: saved }, (_, i) => ({
+        id: String(i),
         kind: "text",
-        analysis: { status: "analyzed", artifactId: id },
+        analysis: { status: "analyzed", artifactId: String(i) },
       }));
       const item = {
-        ...photo(),
+        ...photo("photo"),
         deletionPending: true,
         upload: {
           status: registered ? "uploaded" : "uploading",
@@ -251,39 +378,47 @@ it("counts only surviving registrations after deletion or repair", () => {
         status: "capture-complete",
         items: [...others, item],
       };
-      if (registered) ids.add("reserved");
-      const score = () => scorecardWork(check, context);
-      assert.equal(score().action, "wait", "pending deletion");
-      assert.equal(evidenceWork(item, full).action, "delete");
-      if (!rejected) {
-        ids.delete("reserved");
-        check.items.pop();
-      } else {
-        item.deletionPending = false;
-        const saving = { removing: new Set([item.id]) };
-        assert.equal(
-          scorecardWork(check, { ...context, ...saving }).action,
-          "wait",
-          "saving rejection",
+      const pending = transitionCheck(check, "resume", context);
+      assert.equal(pending.scorecard.action, "wait");
+      assert.deepEqual(pending.evidence, [{ item, action: "delete" }]);
+      const action = transitionRemoval(
+        { artifactId: "reserved" },
+        rejected
+          ? { type: "failed", error: { status: 409 } }
+          : { type: "deleted" },
+      );
+      if (action === "remove") check.items.pop();
+      else if (action === "restore") item.deletionPending = false;
+      else assert.fail(action);
+
+      // The item can leave the list before the durable save completes.
+      const saving = transitionCheck(check, "resume", {
+        ...context,
+        removalPending: true,
+        activeItems: new Set([item.id]),
+      });
+      assert.equal(saving.scorecard.action, "wait");
+      assert.deepEqual(saving.evidence, []);
+      if (rejected && !registered && !blocked) {
+        const repair = transitionCheck(check, "resume", context);
+        assert.equal(repair.scorecard.action, "wait");
+        assert.deepEqual(repair.evidence, [{ item, action: "analyze" }]);
+        const found = transitionEvidence(
+          item,
+          {
+            type: "lookup",
+            artifacts: [{ artifactId: "reserved" }],
+          },
+          context.nowMs,
         );
-        assert.equal(
-          evidenceWork(item, { ...full, active: true }).action,
-          "wait",
-        );
-        if (!registered && !blocked) {
-          assert.equal(score().action, "wait", "reservation alone");
-          assert.equal(evidenceWork(item, full).action, "repair");
-          item.upload.status = "uploaded";
-          ids.add("reserved");
-        }
+        Object.assign(item, found.patch);
       }
-      const result = score();
-      if (ids.size) {
-        assert.equal(result.action, "request");
-        assert.equal(result.expectedArtifacts, ids.size);
-      } else {
-        assert.deepEqual(result, { action: "finish", clear: !rejected });
-      }
+      const expected = saved + Number(rejected && (registered || !blocked));
+      const result = transitionCheck(check, "settled", context).scorecard;
+      if (expected) {
+        assert(result.action === "checkpoint");
+        assert.equal(result.expectedArtifacts, expected);
+      } else assert.deepEqual(result, { action: "finish", clear: !rejected });
     },
   );
 });

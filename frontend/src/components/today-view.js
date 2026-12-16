@@ -745,9 +745,7 @@ class TodayView extends HTMLElement {
       effectivePendingSession?.status === "capture-complete" &&
       !effectivePendingSession.scorecardDone
     ) {
-      finalizeCaptureScorecardInBackground(effectivePendingSession.id, {
-        expectedArtifacts: effectivePendingSession.expectedArtifacts,
-      });
+      finalizeCaptureScorecardInBackground(effectivePendingSession.id);
     }
 
     if (generation !== this._homeRefreshGeneration) return;

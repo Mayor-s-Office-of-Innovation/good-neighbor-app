@@ -342,6 +342,18 @@ it("sends a late location once when two retries start together", async () => {
   expect(updateArtifactLocation).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the location pending on a restored copy when the old request settles", async () => {
+  const original = unsentPhoto("reopened");
+  const sent = deferred();
+  vi.mocked(updateArtifactLocation).mockReturnValue(sent.promise);
+  const sending = resendItemLocation("check", original);
+  const restored = unsentPhoto("reopened");
+  restored.location = { latitude: 1, longitude: 2 };
+  sent.resolve(undefined);
+  await sending;
+  expect(restored.locationUnsent).toBe(true);
+});
+
 it("puts a late location on the tasks after the user moves to a new check", async () => {
   const photo = photoCheck("moved-on");
   const original = vi.mocked(getCurrentCheck)();

@@ -35,7 +35,7 @@ export const MIN_DESCRIPTION_LENGTH = 20;
 export const MIN_TEXT_EVIDENCE_LENGTH = 5;
 
 /**
- * @typedef {{ id: string, kind?: string, text?: string, deletionPending?: boolean,
+ * @typedef {{ id: string, kind?: string, text?: string, deletionPending?: boolean, captureSaving?: boolean,
  *   upload?: { status?: string, artifactId?: string },
  *   analysis?: { status?: string, artifactId?: string, recovery?: {state?: string, nextAttemptAt?: number}, sourceAnalysis?: { shotType?: string } } }} EvidenceItem
  * @typedef {{ items?: EvidenceItem[] } | null | undefined} SessionCheck
@@ -59,7 +59,7 @@ export const MIN_TEXT_EVIDENCE_LENGTH = 5;
  * @returns {boolean}
  */
 export function itemCountsTowardCompletion(item) {
-  if (!item || ("captureSaving" in item && item.captureSaving)) return false;
+  if (!item || item.captureSaving) return false;
   // A presign reservation has an ID before an ART# row exists on the server.
   if (
     item.analysis?.artifactId ||

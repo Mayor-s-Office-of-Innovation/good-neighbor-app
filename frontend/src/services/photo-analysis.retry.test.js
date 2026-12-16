@@ -72,6 +72,7 @@ import {
 } from "../db.js";
 import {
   analyzeEvidenceItem,
+  evidenceInFlight,
   retryEvidenceItem,
   reconcileFailedEvidence,
   removeEvidenceItem,
@@ -795,6 +796,124 @@ it("adopts a registered saved identity without uploading restored evidence again
   await vi.waitFor(() => expect(item.analysis.artifactId).toBe("artifact"));
   await vi.waitFor(() => expect(item.analysis.status).toBe("analyzed"));
   expect(uploadArtifact).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "new generation"])(
+  "observes fresh analysis when the saved registration has changed (%s)",
+  async (change) => {
+    const artifactId = "text-artifact";
+    const item = photo({
+      kind: "text",
+      dataUrl: undefined,
+      text: "Example litter near the entrance",
+      upload: { status: "uploading", artifactId },
+      analysis: {
+        status: "analyzed",
+        sourceAnalysis: {
+          ...successful,
+          artifactId,
+          analysisGeneration: "old",
+        },
+      },
+    });
+    const artifact = { artifactId, analysisGeneration: "new" };
+    vi.mocked(getCheck)
+      .mockResolvedValueOnce({
+        check: {},
+        artifacts: change === "missing" ? [] : [artifact],
+        analyses: [],
+      })
+      .mockResolvedValue({
+        check: {},
+        artifacts: [artifact],
+        analyses: [{ ...successful, ...artifact }],
+      });
+    expect(analyzeEvidenceItem(item.id)).toBe(true);
+    await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+    expect(item.analysis.sourceAnalysis.analysisGeneration).toBe("new");
+    expect(item.analysis.status).toBe("analyzed");
+  },
+);
+
+it("checks the saved registration again after an interrupted repair and reload", async () => {
+  const item = photo({
+    analysis: {
+      status: "analyzed",
+      sourceAnalysis: { ...successful, artifactId: "saved" },
+    },
+  });
+  vi.mocked(getCheck)
+    .mockRejectedValueOnce(Object.assign(new Error("busy"), { status: 503 }))
+    .mockResolvedValue({
+      check: {},
+      artifacts: [{ artifactId: "saved" }],
+      analyses: [{ ...successful, artifactId: "saved" }],
+    });
+  analyzeEvidenceItem(item.id);
+  await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+  held.check = structuredClone(held.saved.at(-1));
+  const restored = held.check.items[0];
+  expect(restored.analysis.recovery.state).toBe("scheduled");
+  restored.analysis.recovery.nextAttemptAt = 0;
+  expect(analyzeEvidenceItem(restored.id)).toBe(true);
+  await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+  expect(uploadArtifact).not.toHaveBeenCalled();
+  expect(restored.analysis).toMatchObject({
+    status: "analyzed",
+    artifactId: "saved",
+  });
+});
+
+it("retries the same server restart after its local checkpoint failed", async () => {
+  const item = photo({
+    upload: { status: "uploaded", artifactId: "artifact" },
+    analysis: {
+      status: "failed",
+      artifactId: "artifact",
+      serverGeneration: "exhausted",
+      recovery: { state: "manual", stage: "analyze", attempts: 0 },
+    },
+  });
+  vi.mocked(saveDraft)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("storage"));
+  expect(retryEvidenceItem(item.id)).toBe(true);
+  await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+  expect(item.analysis.recovery.stage).toBe("storage");
+  const requestId = item.analysis.restartRequestId;
+  expect(requestId).toBeTruthy();
+  expect(registerArtifact).not.toHaveBeenCalled();
+  expect(retryEvidenceItem(item.id)).toBe(true);
+  await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+  expect(registerArtifact).toHaveBeenCalledWith(
+    "check",
+    expect.objectContaining({
+      retryRequestId: requestId,
+      expectedGeneration: "exhausted",
+    }),
+    { originSiteId: "site" },
+  );
+  expect(item.analysis.status).toBe("analyzed");
+});
+
+it("does not apply an old upload reply to a restored session with the same IDs", async () => {
+  const item = photo();
+  vi.mocked(uploadArtifact).mockImplementationOnce(async () => {
+    held.check = structuredClone(held.check);
+    held.check.items[0].analysis = { status: "waiting" };
+    return {
+      artifactId: "artifact",
+      s3Key: "synthetic",
+      contentLength: 9,
+      contentType: "image/jpeg",
+    };
+  });
+  analyzeEvidenceItem(item.id);
+  await vi.waitFor(() => expect(evidenceInFlight(item.id)).toBe(false));
+  expect(held.check.items[0].analysis).toEqual({ status: "waiting" });
+  expect(held.check.items[0].upload?.status).not.toBe("uploaded");
+  expect(getCheck).not.toHaveBeenCalled();
+  expect(evaluateAssessment).not.toHaveBeenCalled();
 });
 
 it("retains registration repair identity through an interrupted analysis retry", async () => {

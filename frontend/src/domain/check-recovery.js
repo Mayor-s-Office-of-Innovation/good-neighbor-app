@@ -8,11 +8,12 @@ import {
 /**
  * @typedef {{ latitude?: number, longitude?: number }} Coordinates
  * @typedef {import("./check-completion.js").EvidenceItem & {
- *   location?: Coordinates, locationUnsent?: boolean, captureSaving?: boolean
+ *   location?: Coordinates, locationUnsent?: boolean
  * }} RecoveryItem
+ * @typedef {{state?: string, stage?: string, attempts?: number, nextAttemptAt?: number}} ScorecardRecovery
  * @typedef {{ id: string, siteId: string, status: string, submittedAt?: string,
  *   scorecardDone?: boolean, items?: RecoveryItem[],
- *   finalizationRecovery?: {state?: string, nextAttemptAt?: number} }} RecoveryCheck
+ *   finalizationRecovery?: ScorecardRecovery }} RecoveryCheck
  * @typedef {{ nowMs: number, online: boolean, boundSiteId?: string }} RecoveryContext
  */
 
@@ -86,12 +87,11 @@ export function expectedArtifactCountForCheck(check) {
  * A reservation alone is insufficient. A registered terminal failure still
  * counts toward the server's coverage target.
  * @param {import("./check-completion.js").SessionCheck} check
- * @param {ReadonlySet<string>} [removing] Includes removals still being saved.
  */
-export function readyForScorecard(check, removing) {
+export function readyForScorecard(check) {
   return checkItems(check).every(
     (item) =>
-      !removing?.has(item.id) &&
+      !item.captureSaving &&
       !item.deletionPending &&
       (!itemHasLiveEvidence(item) ||
         (hasRegisteredArtifact(item) &&
@@ -102,7 +102,9 @@ export function readyForScorecard(check, removing) {
 
 /**
  * @param {RecoveryCheck | null} check
- * @param {RecoveryContext & {active: boolean, manual?: boolean, removing?: ReadonlySet<string>}} context
+ * @param {RecoveryContext & {active: boolean, manual?: boolean, removalPending?: boolean}} context
+ * @returns {{action:"wait" | "reuse"} | {action:"finish", clear:boolean} |
+ *   {action:"request", expectedArtifacts:number, originSiteId:string, completedAt?:string}}
  */
 export function scorecardWork(check, context) {
   const { online, nowMs, boundSiteId, active, manual } = context;
@@ -115,7 +117,8 @@ export function scorecardWork(check, context) {
   )
     return { action: "wait" };
   if (active) return { action: "reuse" };
-  if (!readyForScorecard(check, context.removing)) return { action: "wait" };
+  if (context.removalPending || !readyForScorecard(check))
+    return { action: "wait" };
   const expectedArtifacts = expectedArtifactCountForCheck(check);
   if (!expectedArtifacts)
     return { action: "finish", clear: checkItems(check).length === 0 };
@@ -162,11 +165,7 @@ export function nextRecoveryDelay(checks, { boundSiteId, online, nowMs }) {
       if (item.deletionPending) pending();
       else if (recovery?.state === "scheduled")
         pending(recovery.nextAttemptAt ?? 0);
-      else if (
-        item.analysis?.status === "waiting" ||
-        needsRegistrationRepair(item) ||
-        hasUnsentLocation(item)
-      )
+      else if (resumeAction(item, nowMs) !== "wait" || hasUnsentLocation(item))
         pending();
     }
     const finalization = check.finalizationRecovery;

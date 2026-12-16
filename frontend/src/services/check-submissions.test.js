@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const held = vi.hoisted(() => ({ finished: [], inProgress: null }));
+const held = vi.hoisted(() => ({
+  finished: [],
+  inProgress: null,
+  notify: undefined,
+}));
 
 vi.mock("../db.js", () => ({
   getSite: vi.fn(async () => ({ siteId: "site-1" })),
 }));
 vi.mock("../state/check-session.js", () => ({
+  onCheckSessionChange: (notify) => {
+    held.notify = notify;
+  },
   getCheck: (id) =>
     held.inProgress?.id === id
       ? held.inProgress
@@ -14,7 +21,9 @@ vi.mock("../state/check-session.js", () => ({
   loadFinishedChecks: vi.fn(async () => [...held.finished]),
   updateCheckRecovery: vi.fn(async (id, recovery) => {
     const check = held.finished.find((entry) => entry.id === id);
-    if (check) check.finalizationRecovery = recovery;
+    if (!check) return;
+    check.finalizationRecovery = recovery;
+    held.notify?.(check);
   }),
   clearSubmittedSession: vi.fn(),
   markScorecardDone: vi.fn((id) => {
@@ -79,6 +88,7 @@ beforeEach(() => {
   vi.mocked(getSite).mockResolvedValue({ siteId: "site-1" });
   held.finished = [];
   held.inProgress = null;
+  held.notify = undefined;
   vi.stubGlobal("navigator", { onLine: true });
 });
 
@@ -139,8 +149,8 @@ describe("resumeCheckSubmissions", () => {
     expect(resendItemLocation).not.toHaveBeenCalled();
     await resumeCheckSubmissions();
     expect(vi.mocked(analyzeEvidenceItem).mock.calls).toEqual([
-      ["photo"],
-      ["repair"],
+      ["photo", { resume: true }],
+      ["repair", { resume: true }],
     ]);
     expect(interrupted.upload).toEqual(checkpoint);
     expect(removeEvidenceItem).toHaveBeenCalledExactlyOnceWith("delete");
@@ -160,10 +170,10 @@ describe("resumeCheckSubmissions", () => {
       items: [waiting("3")],
     };
     await resumeCheckSubmissions();
-    expect(vi.mocked(analyzeEvidenceItem).mock.calls.flat()).toEqual([
-      "1",
-      "2",
-      "3",
+    expect(vi.mocked(analyzeEvidenceItem).mock.calls).toEqual([
+      ["1", { resume: true }],
+      ["2", { resume: true }],
+      ["3", { resume: true }],
     ]);
     expect(waitForAnalyses).not.toHaveBeenCalled();
   });
@@ -229,6 +239,83 @@ describe("retry while items wait", () => {
     return { queue, analyze: vi.mocked(analysis.analyzeEvidenceItem) };
   }
 
+  it("wakes a reopened draft after an earlier upload releases its claim", async () => {
+    vi.useFakeTimers();
+    try {
+      const { queue, analyze } = await freshQueue();
+      held.inProgress = {
+        id: "draft",
+        siteId: "site-1",
+        status: "in-progress",
+        items: [{ ...waiting("photo"), analysis: { status: "queued" } }],
+      };
+      // A prior session's upload held the item lock during the full pass.
+      // Its settled event must not immediately restart an upload.
+      await queue.resumeCheckSubmissions({ uploads: false });
+      expect(analyze).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(queue.WAITING_RETRY_MS);
+      expect(analyze).toHaveBeenCalledExactlyOnceWith("photo", {
+        resume: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not postpone a waiting upload each time another item settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const { queue, analyze } = await freshQueue();
+      held.finished = [finishedCheck("a", [waiting("photo")])];
+      await queue.resumeCheckSubmissions({ uploads: false });
+      await vi.advanceTimersByTimeAsync(queue.WAITING_RETRY_MS - 1);
+      await queue.resumeCheckSubmissions({ uploads: false });
+      expect(analyze).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(analyze).toHaveBeenCalledExactlyOnceWith("photo", {
+        resume: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows newly saved deadlines without delaying another check", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", new EventTarget());
+    try {
+      const { queue } = await freshQueue();
+      const api = await import("./api.js");
+      const save = vi.mocked(api.completeCheck);
+      save.mockRejectedValueOnce({ status: 429, retryAfterMs: 4_000 });
+      const scheduled = finishedCheck("scheduled", [uploaded("1")], {
+        finalizationRecovery: {
+          state: "scheduled",
+          nextAttemptAt: Date.now() + 10_000,
+        },
+      });
+      held.finished = [scheduled, finishedCheck("busy", [uploaded("2")])];
+      queue.startCheckSubmissionRecovery();
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(save.mock.calls.map(([id]) => id)).toEqual(["busy"]);
+      save.mockRejectedValueOnce({ status: 429, retryAfterMs: 8_000 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(save.mock.calls.map(([id]) => id)).toEqual(["busy", "busy"]);
+      // The second failure is due at 12s. The other check is still due at 10s.
+      await vi.advanceTimersByTimeAsync(5_999);
+      expect(save).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(save.mock.calls.at(-1)[0]).toBe("scheduled");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(save).toHaveBeenCalledTimes(4);
+      expect(held.finished.every((check) => check.scorecardDone)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("resumes an interrupted upload at its saved deadline, never before", async () => {
     vi.useFakeTimers();
     try {
@@ -245,7 +332,7 @@ describe("retry while items wait", () => {
       await vi.advanceTimersByTimeAsync(2299);
       expect(analyze).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
-      expect(analyze).toHaveBeenCalledExactlyOnceWith("due");
+      expect(analyze).toHaveBeenCalledExactlyOnceWith("due", { resume: true });
     } finally {
       vi.useRealTimers();
     }
@@ -415,7 +502,9 @@ it("holds finalization for restored analyzed evidence without registration", asy
   expect(readyForScorecard(check)).toBe(false);
   held.finished = [check];
   await resumeCheckSubmissions();
-  expect(analyzeEvidenceItem).toHaveBeenCalledWith("restored");
+  expect(analyzeEvidenceItem).toHaveBeenCalledWith("restored", {
+    resume: true,
+  });
   expect(waitForAnalyses).not.toHaveBeenCalled();
   item.analysis.artifactId = "registered";
   expect(readyForScorecard(check)).toBe(true);

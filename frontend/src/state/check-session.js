@@ -26,6 +26,7 @@
   progress after a new check starts (services/check-submissions.js drives them).
 */
 import { onHealthChange } from "../services/backend-health.js";
+import { finishCapture } from "../domain/check-workflow.js";
 import { cancelCheckPolling } from "../services/check-polling.js";
 import { completeFirstPerimeterCheck } from "../services/install-prompt.js";
 import {
@@ -36,6 +37,7 @@ import {
   saveDraft,
   clearDraft,
   getDraft,
+  refreshStoredCheck,
   saveFinishedCheck,
   listFinishedChecks,
   deleteFinishedCheck,
@@ -200,6 +202,17 @@ export function getCurrentCheck() {
 export function getCheck(checkId) {
   if (current?.id === checkId) return current;
   return finished.get(checkId) || null;
+}
+
+/** Refresh the held session without mirroring an older copy to storage. */
+export async function refreshCheckForRecovery(check) {
+  if (
+    !(await refreshStoredCheck(check, normalizeCheck)) ||
+    getCheck(check.id) !== check
+  )
+    return false;
+  emit(check);
+  return true;
 }
 
 /** The in-memory check (current or finished) that holds an evidence item, or null. */
@@ -487,14 +500,12 @@ export function markCaptureComplete({
   expectedArtifacts,
 } = {}) {
   if (!current || !canMutateCurrentSession(checkId)) return null;
-  current.status = "capture-complete";
+  Object.assign(
+    current,
+    finishCapture(current, { submissionKind, expectedArtifacts }, Date.now()),
+  );
   if (current.flowType === "perimeter" && submissionKind === "check")
     completeFirstPerimeterCheck();
-  current.submittedAt = current.submittedAt || new Date().toISOString();
-  current.submissionKind = submissionKind;
-  if (typeof expectedArtifacts === "number") {
-    current.expectedArtifacts = expectedArtifacts;
-  }
   persist();
   void clearDraft({
     flowType: current.flowType,

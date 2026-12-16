@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { finishCapture, transitionCheck } from "./check-workflow.js";
 import {
   evidenceWork,
   nextRecoveryDelay,
@@ -28,6 +29,27 @@ const finished = {
   status: "capture-complete",
   items: [photo],
 };
+
+it("waits for a photo save and keeps the original finish time across reloads", () => {
+  const item = { ...photo, captureSaving: true };
+  const check = { ...finished, items: [item] };
+  const options = { submissionKind: /** @type {const} */ ("problem_report") };
+  const saved = { ...check, ...finishCapture(check, options, context.nowMs) };
+  assert.equal(saved.expectedArtifacts, 0);
+  assert.equal(
+    transitionCheck(saved, "settled", context).scorecard.action,
+    "wait",
+  );
+  const restored = structuredClone(saved);
+  restored.items[0].captureSaving = false;
+  const again = finishCapture(restored, options, context.nowMs + 1000);
+  assert.equal(again.submittedAt, new Date(context.nowMs).toISOString());
+  assert.equal(again.submissionKind, "problem_report");
+  const { scorecard } = transitionCheck(restored, "settled", context);
+  assert(scorecard.action === "checkpoint");
+  assert.equal(scorecard.expectedArtifacts, 1);
+  assert.equal(scorecard.completedAt, saved.submittedAt);
+});
 
 it("only sends a valid late location for a registered item in a full pass", () => {
   assert.deepEqual(evidenceWork(photo, full), {

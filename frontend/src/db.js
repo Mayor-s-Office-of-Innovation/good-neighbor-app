@@ -1026,6 +1026,34 @@ function captureSnapshot(check) {
   return { ...check, items: check.items.map((item) => ({ ...item })) };
 }
 
+/**
+ * Reload the whole record before resuming an upload. A later checkpoint
+ * writes the whole check, including any evidence added in another tab.
+ * Reuse capture reconciliation to preserve item references and edits made
+ * during the read. Never recreate a removed draft or adopt its replacement.
+ * @param {{id:string, siteId:string, flowType?:string, status:string, items:object[]}} check
+ * @param {(saved:object) => object} normalize
+ */
+export async function refreshStoredCheck(check, normalize) {
+  const before = captureSnapshot(check);
+  await checkWrites.get(check.siteId || check.id);
+  const saved =
+    before.status === "in-progress"
+      ? await getDraft(before.flowType)
+      : await tx("review", "readonly", (os) =>
+          reqToPromise(os.get(finishedCheckKey(before.siteId, before.id))),
+        );
+  if (
+    saved?.id !== before.id ||
+    saved.siteId !== before.siteId ||
+    saved.status !== before.status ||
+    check.status !== before.status
+  )
+    return false;
+  reconcileCaptureCheck(check, before, normalize(saved));
+  return true;
+}
+
 function captureItems(check) {
   if (Array.isArray(check.items)) return check.items;
   const places = check.places || {};

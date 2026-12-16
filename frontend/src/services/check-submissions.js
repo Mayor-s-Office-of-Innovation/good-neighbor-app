@@ -23,11 +23,13 @@ import { connectionAvailable } from "./evidence-recovery.js";
   background sync (iOS does not support it).
 */
 import { getSite } from "../db.js";
-import { evidenceWork, nextRecoveryDelay } from "../domain/check-recovery.js";
+import { nextRecoveryDelay } from "../domain/check-recovery.js";
+import { transitionCheck } from "../domain/check-workflow.js";
 import {
   getCheck,
   getCurrentCheck,
   loadFinishedChecks,
+  onCheckSessionChange,
 } from "../state/check-session.js";
 import {
   analyzeEvidenceItem,
@@ -37,7 +39,7 @@ import {
   resendItemLocation,
   EVIDENCE_SETTLED_EVENT,
 } from "./photo-analysis.js";
-import { finalizeCaptureScorecardInBackground } from "./submit-check.js";
+import { checkContext, applyScorecard } from "./submit-check.js";
 import { checkItems } from "../domain/check-completion.js";
 
 export {
@@ -58,6 +60,7 @@ async function heldChecks(site) {
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let retryTimer;
+let retryAt = 0;
 
 /**
  * Restart waiting items and build any scorecards that are ready.
@@ -77,45 +80,55 @@ export async function resumeCheckSubmissions({ uploads = true } = {}) {
       }
       const check = getCheck(id);
       if (!check || check.siteId !== site.siteId) continue;
-      const online = connectionAvailable();
-      for (const item of checkItems(check)) {
-        const work = evidenceWork(item, {
-          siteId: check.siteId,
-          boundSiteId: site.siteId,
-          nowMs: Date.now(),
-          online,
-          uploads,
-          active: evidenceInFlight(item.id),
-        });
-        if (work.action === "delete")
+      const activeItems = new Set();
+      if (uploads)
+        for (const item of checkItems(check))
+          if (evidenceInFlight(item.id)) activeItems.add(item.id);
+      const work = transitionCheck(check, uploads ? "resume" : "settled", {
+        ...checkContext(check, site.siteId),
+        activeItems,
+      });
+      for (const { item, action } of work.evidence) {
+        if (action === "delete")
           void removeEvidenceItem(item.id).catch(() => {});
-        if (work.action === "resume" || work.action === "repair")
-          analyzeEvidenceItem(item.id);
-        if (work.sendLocation) void resendItemLocation(check.id, item);
+        else if (action === "analyze")
+          analyzeEvidenceItem(item.id, { resume: true });
+        else void resendItemLocation(check.id, item);
       }
-      if (check.status === "capture-complete" && !check.scorecardDone)
-        finalizeCaptureScorecardInBackground(check.id);
+      applyScorecard(check, work.scorecard);
     }
-    scheduleRetry(
-      nextRecoveryDelay(
-        checks.map(({ id }) => getCheck(id)),
-        {
-          boundSiteId: site.siteId,
-          online: connectionAvailable(),
-          nowMs: Date.now(),
-        },
-      ),
+    const delay = nextRecoveryDelay(
+      checks.map(({ id }) => getCheck(id)),
+      {
+        boundSiteId: site.siteId,
+        online: connectionAvailable(),
+        nowMs: Date.now(),
+      },
     );
+    // A scorecard-only pass didn't retry waiting uploads. Keep their original
+    // wake-up even if other items finish repeatedly during the same minute.
+    scheduleRetry(delay, { earlierOnly: !uploads && delay !== null });
   } catch {
     /* Storage failure must not prevent app startup. */
   }
 }
 
-/** @param {number | null} delay */
-function scheduleRetry(delay) {
+/**
+ * A full pass sees every deadline. An individual save can only bring the
+ * next wake-up forward, since another check may already be due sooner.
+ * @param {number | null} delay
+ */
+function scheduleRetry(delay, { earlierOnly = false } = {}) {
+  const now = Date.now();
+  if (
+    earlierOnly &&
+    (delay === null || (retryTimer !== undefined && retryAt <= now + delay))
+  )
+    return;
   clearTimeout(retryTimer);
   retryTimer = undefined;
   if (delay === null) return;
+  retryAt = now + delay;
   retryTimer = setTimeout(() => {
     retryTimer = undefined;
     // A hidden page retries on `pageshow` / visibility instead.
@@ -141,6 +154,20 @@ export function startCheckSubmissionRecovery() {
   });
   window.addEventListener(EVIDENCE_SETTLED_EVENT, () => {
     void resumeCheckSubmissions({ uploads: false });
+  });
+  // Finalization runs after the pass has set its timer. A manual save can
+  // also fail when there was no pending timer at all.
+  onCheckSessionChange((check) => {
+    if (!["scheduled", "waiting"].includes(check?.finalizationRecovery?.state))
+      return;
+    scheduleRetry(
+      nextRecoveryDelay([check], {
+        boundSiteId: check.siteId,
+        online: connectionAvailable(),
+        nowMs: Date.now(),
+      }),
+      { earlierOnly: true },
+    );
   });
   resume();
 }
