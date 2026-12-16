@@ -335,13 +335,13 @@ function isAbortError(error) {
  * @param {object} options
  * @param {import("../config.js").AppConfig} [options.config]
  * @param {typeof fetch} [options.fetchImpl]
- * @returns {{ lookupResponsibleAgency: (serviceCode: string) => Promise<string>, createServiceRequest: (payload: Record<string, string>) => Promise<{ srNum: string, response: unknown }>, updateServiceRequest: (payload: Record<string, string>) => Promise<{ updateId: string | null, response: unknown }>, getLatestUpdatesBySourceAgency: (agencyId?: string) => Promise<unknown> }}
+ * @returns {{ lookupResponsibleAgency: (serviceCode: string) => Promise<string>, createServiceRequest: (payload: Record<string, string>) => Promise<{ srNum: string, response: unknown }>, updateServiceRequest: (payload: Record<string, string>) => Promise<{ updateId: string | null, response: unknown }>, getServiceRequest: (srNum: string) => Promise<Record<string, any> | null> }}
  */
 export function createSf311Client({ config = getConfig(), fetchImpl = fetch }) {
   const createSrUrl = config.sf311CreateSrUrl;
   const updateSrUrl = config.sf311UpdateSrUrl;
   const agencyLookupUrl = config.sf311AgencyLookupUrl;
-  const latestUpdatesUrl = config.sf311LatestUpdatesUrl;
+  const requestUrl = config.sf311GetRequestUrl;
 
   /**
    * @param {Response} res
@@ -393,44 +393,34 @@ export function createSf311Client({ config = getConfig(), fetchImpl = fetch }) {
   };
 
   const client = {
-    async getLatestUpdatesBySourceAgency(agencyId = GOOD_NEIGHBOR_AGENCY) {
-      if (!latestUpdatesUrl)
-        throw new Error("SF311_LATEST_UPDATES_URL is required");
+    /** @param {string} srNum */
+    async getServiceRequest(srNum) {
+      if (!requestUrl?.includes("{mysr}"))
+        throw new Error("SF311_GET_REQUEST_URL must include {mysr}");
+      if (!/^[a-zA-Z0-9_-]+$/.test(srNum))
+        throw new Error("Invalid service request number");
       const auth = await getSf311BasicAuth(config);
-      const url = latestUpdatesUrl.includes("{agencyID}")
-        ? latestUpdatesUrl.replace("{agencyID}", encodeURIComponent(agencyId))
-        : `${latestUpdatesUrl.replace(/\/$/, "")}/${encodeURIComponent(agencyId)}`;
       const res = await fetchSf311(
-        url,
+        requestUrl.replace("{mysr}", encodeURIComponent(srNum)),
         {
           method: "GET",
+          redirect: "error",
           headers: {
             accept: "application/json",
             authorization: basicAuthHeader(auth),
           },
         },
-        "latest updates",
-        { agencyId },
+        "ticket lookup",
       );
       const body = await readJson(res);
-      const data =
-        body && typeof body === "object" && "data" in body
-          ? /** @type {{data?: unknown}} */ (body).data
-          : body;
-      const returnCode =
-        data && typeof data === "object" && "return_code" in data
-          ? String(
-              /** @type {Record<string, unknown>} */ (data).return_code ?? "",
-            )
-          : "";
-      if (!res.ok || (returnCode && returnCode !== "0")) {
-        throw new Sf311Error("SF311 latest updates failed", {
+      const data = /** @type {Record<string, any>} */ (body)?.data;
+      const code = String(data?.return_code ?? "");
+      if (!res.ok || code !== "0")
+        throw new Sf311Error("SF311 ticket lookup failed", {
           status: res.status,
-          code: returnCode || undefined,
-          body,
+          code: code || "missing_return_code",
         });
-      }
-      return body;
+      return serviceRequestRecord(data, srNum);
     },
     /**
      * @param {string} serviceCode
@@ -581,11 +571,9 @@ export function createSf311Client({ config = getConfig(), fetchImpl = fetch }) {
     },
   };
   return {
-    /** @param {string} [agencyId] */
-    getLatestUpdatesBySourceAgency: (agencyId) =>
-      observeSf311Request("status", () =>
-        client.getLatestUpdatesBySourceAgency(agencyId),
-      ),
+    /** @param {string} srNum */
+    getServiceRequest: (srNum) =>
+      observeSf311Request("status", () => client.getServiceRequest(srNum)),
     /** @param {string} serviceCode */
     lookupResponsibleAgency: (serviceCode) =>
       observeSf311Request("agency_lookup", () =>
@@ -606,5 +594,43 @@ export function createSf311Client({ config = getConfig(), fetchImpl = fetch }) {
               : "update",
         () => client.updateServiceRequest(payload),
       ),
+  };
+}
+
+/** HUB returns parallel arrays. Never attach another ticket's updates to a result.
+ * @param {Record<string, any>} data @param {string} srNum
+ * @returns {Record<string, any> | null}
+ */
+function serviceRequestRecord(data, srNum) {
+  const { CreateSR_Request: tickets = [], UpdateSR_Request: updates = [] } =
+    data;
+  if (!Array.isArray(tickets) || !Array.isArray(updates))
+    throw new Sf311Error("Invalid ticket response", {
+      code: "invalid_response",
+    });
+  const matches = tickets.filter((row) => String(row?.SRNum) === srNum);
+  if (!matches.length) return null;
+  const ticket = matches[0];
+  if (
+    matches.length !== 1 ||
+    (ticket.SourceAgency &&
+      String(ticket.SourceAgency) !== GOOD_NEIGHBOR_AGENCY) ||
+    (ticket.ReturnCode != null && String(ticket.ReturnCode) !== "0")
+  )
+    throw new Sf311Error("Invalid ticket result", { code: "invalid_response" });
+  return {
+    SRNum: srNum,
+    Current_Status: ticket.Current_Status,
+    Status: ticket.Status,
+    ResponsibleAgency:
+      ticket.Current_ResponsibleAgency || ticket.ResponsibleAgency,
+    SourceAgencyReceiveDate: ticket.SourceAgencyReceiveDate,
+    ToHubDate: ticket.ToHubDate,
+    ClosedReason: ticket.ClosedReason,
+    Updates: updates.filter(
+      (row) =>
+        String(row?.SRNum) === srNum &&
+        (row.ReturnCode == null || String(row.ReturnCode) === "0"),
+    ),
   };
 }

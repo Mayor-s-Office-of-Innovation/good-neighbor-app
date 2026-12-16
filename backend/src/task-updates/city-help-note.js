@@ -17,6 +17,7 @@ import {
   getSf311BasicAuth,
   Sf311Error,
 } from "../integrations/sf311-client.js";
+import { freshServiceRequest } from "../integrations/sf311-cache.js";
 import { findServiceRequest } from "../integrations/sf311-status.js";
 import { matchesHubDate } from "../integrations/sf311-dates.js";
 
@@ -368,7 +369,11 @@ async function deliverCityHelpNoteInner(
   try {
     if (priorStatus !== "pending") {
       stage = "reconciliation";
-      const latest = await client.getLatestUpdatesBySourceAgency();
+      const { record: latest } = await freshServiceRequest(
+        client,
+        String(update.cityNotePayload.SRnum),
+        { tableName, siteId, taskId: update.taskId },
+      );
       if (!cityHelpNoteExists(latest, update.cityNotePayload)) {
         logCityNoteFailure(
           "reconciliation",

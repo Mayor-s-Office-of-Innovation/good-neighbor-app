@@ -20,7 +20,7 @@ vi.mock("../integrations/sf311-client.js", async (importOriginal) => ({
   ...(await importOriginal()),
   createSf311Client: () => ({
     updateServiceRequest: mocks.update,
-    getLatestUpdatesBySourceAgency: mocks.latest,
+    getServiceRequest: mocks.latest,
   }),
 }));
 import {

@@ -91,7 +91,7 @@ describe("task update handlers", () => {
     delete process.env.SF311_UPDATESR_URL;
     delete process.env.SF311_CREATESR_URL;
     delete process.env.SF311_AGENCY_LOOKUP_URL;
-    delete process.env.SF311_LATEST_UPDATES_URL;
+    delete process.env.SF311_GET_REQUEST_URL;
     delete process.env.SF311_BASIC_AUTH_USER;
     delete process.env.SF311_BASIC_AUTH_PASS;
   });

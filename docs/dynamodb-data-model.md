@@ -238,6 +238,7 @@ as task update events and every GSI sort key.
 | Provider Manager enrollment | `PROVIDER#<providerId>` | `PROVIDER_MANAGER_ENROLLMENT#<enrollmentId>` | Directly addressable root lifecycle record for one physical device's all-or-nothing provider redemption. Stores the membership generation and up to 21 Site/binding pointers so a Supervisor can revoke every still-active projection in one transaction. List responses derive active/partial/revoked state from the authoritative physical-device and binding rows. |
 | Perimeter-check compliance period | `SITE#<siteId>` | `COMPLIANCE_TERMS#<effectiveStart>#<versionId>` | Immutable effective-dated period containing one or more reason codes, integer checks/day (1–8), a snapshotted `underEnhancedMonitoring` boolean (reason 6 only), and a snapshot of the selected Site manager plus the authenticated generator. The generator—not a client-nominated manager—appears as sender; Compliance managers must be assigned to the Site while supervisors may generate for any Site. Generator phone is required. Start is the server's current Pacific date; the user-facing end date is inclusive and is stored with an exclusive boundary. Reasons 1 or 6 require an end date. Missing expiry means indefinite. A version with an end date carries GSI3 keys (`COMPLIANCE_TERMS#OPEN` / `<expiresOnExclusive>#<siteId>#<versionId>`) until it ends or is superseded. |
 | Global silent 311 control | `SYSTEM#CONTROLS` | `SILENT_311` | `enabled` (missing defaults true), optimistic `revision`, `epochStartedAt`, and authenticated `updatedBy`. Every transition advances the epoch; only new silent task workflows after enablement are eligible. No backlog replay. |
+| SF311 display cache | `SITE#<siteId>` | `SF311#<srNum>` | One `sf311_cache` per ticket. Holds `taskId`, `fetchedAt` and a filtered `record` with status, agency codes, dates and display updates. No customer fields, attachment URLs or raw response. |
 | SF311 job | `SITE#<siteId>` | `SF311_JOB#<taskId>#<phase>` | `SF311_OUTBOX`, committed with task creation, action override, resolution, a "File 311 ticket" tap (phase `filed-<id>`, `trigger: "user_confirmed"`, `actorId`), or a "City help no longer needed" note (phase `note-<updateId>`, `trigger: "city_note"`, `updateSk`; legacy jobs use `updateId` / `updateOccurredAt`; final status may carry `failureReason`). Streams dispatches to SQS; status tracks pending/dispatched/retry/complete/failed and results retain ticket checkpoints. Suppressed silent jobs finish `complete` with `suppressionReason: "silent_filing_disabled"`. |
 | SF311 worker state | `SITE#<siteId>` | `SF311_LOCK#<taskId>` | Expiring worker lease plus durable integration results shared across jobs. Separate from task snapshots so foreground updates cannot erase a filing checkpoint. |
 | Compliance-letter generation job | `SITE#<siteId>` | `LETTER_JOB#<createdAt>#<jobId>` | Transactional outbox item (`COMPLIANCE_LETTER_OUTBOX`) created with a perimeter-check period. DynamoDB Streams dispatches it to SQS; the worker renders the PDF, stores it in S3, and advances the Site letter state idempotently. |
@@ -282,6 +283,12 @@ The analyzer requires a `position_descriptor`. We always send the fixed value
 `source.positionDescriptor`. Nothing makes decisions based on it.
 
 ### Extra task fields
+
+**311 display cache.** Check the site-owned task and filed ticket before reading.
+Refresh on demand after five minutes for active tickets or 24 hours for closed ones.
+Freshness is evaluated on read so older history remains available during an outage.
+Conditional writes prevent older responses from replacing newer ones. Skip cache writes
+above 350,000 serialized bytes. Recompute age and response deadlines at display time.
 
 **311 state.** Tasks expose 311 app-action results as attributes with no dedicated
 ticket index. Background jobs and durable integration checkpoints also live in

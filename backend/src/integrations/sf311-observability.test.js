@@ -299,13 +299,14 @@ it("normalizes fetch network failures through the real client", async () => {
     config: /** @type {any} */ ({
       sf311BasicAuthUser: "synthetic",
       sf311BasicAuthPass: "synthetic",
-      sf311LatestUpdatesUrl: "https://hub.example.test/latest/{agencyID}",
+      sf311GetRequestUrl:
+        "https://hub.example.test/get_request_by_srnum/{mysr}",
     }),
     fetchImpl: vi.fn(async () => {
       throw new TypeError("fetch failed");
     }),
   });
-  await expect(client.getLatestUpdatesBySourceAgency()).rejects.toMatchObject({
+  await expect(client.getServiceRequest("synthetic")).rejects.toMatchObject({
     code: "sf311_network_error",
   });
   expect(events()[0]).toMatchObject({
@@ -322,7 +323,8 @@ it("instruments status, creation and update operations through the real client",
       sf311BasicAuthPass: "synthetic",
       sf311CreateSrUrl: "https://hub.example.test/create",
       sf311UpdateSrUrl: "https://hub.example.test/update",
-      sf311LatestUpdatesUrl: "https://hub.example.test/latest/{agencyID}",
+      sf311GetRequestUrl:
+        "https://hub.example.test/get_request_by_srnum/{mysr}",
     }),
     fetchImpl: vi.fn(
       async () =>
@@ -337,7 +339,7 @@ it("instruments status, creation and update operations through the real client",
         ),
     ),
   });
-  await client.getLatestUpdatesBySourceAgency();
+  await client.getServiceRequest("synthetic");
   await client.createServiceRequest({});
   for (const type of ["11", "8", "5"])
     await client.updateServiceRequest({ UpdateType: type });

@@ -893,6 +893,7 @@ class ReportsTypeView extends ReportsScreen {
         (tickets.requests || []).some(
           ({ request }) =>
             !request?.status ||
+            request.stale ||
             (report.period.endExclusive <= report.today &&
               request.status === "Closed" &&
               !(request.events || []).some(

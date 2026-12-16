@@ -581,7 +581,61 @@ describe("get311RequestDetails", () => {
     stubBatch({ failWhenIncludes: ["t60"] });
     const res = await get311RequestDetails(pairs(120));
     expect(res.requests).toHaveLength(70);
+    expect(res.unavailable).toEqual(pairs(120).slice(50, 100));
     expect(res.requests.some((r) => r.taskId === "t60")).toBe(false);
+  });
+
+  it("retries only deferred pairs and replaces stale results by ticket, even on one task", async () => {
+    const tickets = [pair(0), { ...pair(1), taskId: "t0" }];
+    const row = (index, stale = false) => ({
+      taskId: "t0",
+      request: { requestNumber: tickets[index].srNum, status: "Open", stale },
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          requests: [row(0), row(1, true)],
+          deferred: [tickets[1], pair(99)],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ requests: [row(1)] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await get311RequestDetails(tickets)).toEqual({
+      requests: [row(0), row(1)],
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).requests).toEqual([
+      tickets[1],
+    ]);
+  });
+
+  it("stops on no progress and retains results if a continuation fails", async () => {
+    const row = {
+      taskId: "t0",
+      request: { status: "Open", requestNumber: "SR-0" },
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ requests: [row], deferred: [pair(1)] }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: "offline" }, { status: 503 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ requests: [], deferred: [pair(1)] }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    expect(await get311RequestDetails(pairs(2))).toEqual({
+      requests: [row],
+      unavailable: [pair(1)],
+    });
+    expect(await get311RequestDetails([pair(1)])).toEqual({
+      requests: [],
+      unavailable: [pair(1)],
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("rejects when every batch fails", async () => {

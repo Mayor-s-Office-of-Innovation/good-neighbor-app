@@ -303,6 +303,12 @@ describe("issue reporting metrics", () => {
       },
     };
     expect(attentionFlags(task, report).awaiting).toBe(true);
+    expect(
+      attentionFlags(
+        { ...task, report311: { ...task.report311, stale: true } },
+        report,
+      ).awaiting,
+    ).toBe(false);
     task.report311.status = "Closed";
     task.report311.events = [
       { kind: "resolved", value: "", occurredAt: "2026-10-02T12:00:00Z" },

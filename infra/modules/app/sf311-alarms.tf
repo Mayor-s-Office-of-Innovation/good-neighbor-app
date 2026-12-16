@@ -33,7 +33,7 @@ resource "aws_cloudwatch_metric_alarm" "sf311_connection_failed" {
 
 resource "aws_cloudwatch_metric_alarm" "sf311_reconciliation_blocked" {
   alarm_name          = "${local.name_prefix}-311-reconciliation-blocked"
-  alarm_description   = "311 reconciliation needs attention: closure state is unknown or a prior creation/attachment/note cannot be confirmed. Query marker=Sf311ActionFailure, category=reconciliation for Operation, reason and jobId. Missing feed data does not prove a deleted ticket; do not blindly replay non-idempotent calls. See docs/runbooks/sf311.md."
+  alarm_description   = "311 reconciliation needs attention: closure state is unknown or a prior creation/attachment/note cannot be confirmed. Query marker=Sf311ActionFailure, category=reconciliation for Operation, reason and jobId. Missing history does not prove a deleted ticket. Do not blindly replay non-idempotent calls. See docs/runbooks/sf311.md."
   namespace           = local.metrics_namespace
   metric_name         = "Sf311ReconciliationBlocked"
   statistic           = "Sum"

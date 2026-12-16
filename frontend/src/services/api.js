@@ -1332,15 +1332,63 @@ export function get311RequestDetail(taskId, srNum) {
 /** The backend rejects a `311-requests:batch` body with more than this many items. */
 export const MAX_311_BATCH_SIZE = 50;
 
+/** @typedef {{taskId:string,srNum:string}} TicketPair */
+/** @typedef {{taskId:string, request:Record<string,any>}} TicketResult */
+/** @typedef {{requests:TicketResult[],deferred?:TicketPair[],unavailable?:TicketPair[]}} TicketBatch */
+
 /**
- * POST /v1/311-requests:batch — live SF311 status for filed tickets. The
- * backend caps a batch at 50, and the home hub can hold far more filed
- * tickets than that, so the pairs are split into capped batches sent in
- * parallel and merged. A batch that fails is dropped so the others still
- * hydrate their cards; the call rejects only when every batch failed.
- * @param {Array<{ taskId: string, srNum: string }>} requests
+ * Retry only deferred pairs, keeping stale results until a refresh succeeds.
+ * @param {TicketPair[]} batch
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<TicketBatch>}
+ */
+async function loadTicketBatch(batch, signal) {
+  let pending = batch;
+  /** @type {Map<string,TicketResult>} */
+  const results = new Map();
+  /** @type {TicketPair[]} */
+  const unavailable = [];
+  // At eight concurrent lookups and two ten-second waves per call, four
+  // calls cover a cold batch of 50 even at the upstream timeout.
+  for (let round = 0; round < 4 && pending.length; round++) {
+    /** @type {TicketBatch} */
+    let page;
+    try {
+      page = await request("POST", "/v1/311-requests:batch", {
+        body: { requests: pending },
+        signal,
+      });
+    } catch (error) {
+      if (!round || signal?.aborted) throw error;
+      break;
+    }
+    for (const row of page.requests || []) {
+      results.set(
+        JSON.stringify([row.taskId, row.request?.requestNumber]),
+        row,
+      );
+    }
+    unavailable.push(...(page.unavailable || []));
+    const remaining = pending.filter((pair) =>
+      page.deferred?.some(
+        (other) => other.taskId === pair.taskId && other.srNum === pair.srNum,
+      ),
+    );
+    if (remaining.length === pending.length) break;
+    pending = remaining;
+  }
+  return {
+    requests: [...results.values()],
+    unavailable: [...unavailable, ...pending],
+  };
+}
+
+/**
+ * Split at the backend cap. Preserve failed pairs so callers can mark
+ * previous values stale. Reject when every batch fails.
+ * @param {TicketPair[]} requests
  * @param {{signal?: AbortSignal}} [options]
- * @returns {Promise<{ requests: Array<{ taskId: string, request: Record<string, any> }> }>}
+ * @returns {Promise<TicketBatch>}
  */
 export async function get311RequestDetails(requests, { signal } = {}) {
   const batches = [];
@@ -1348,19 +1396,18 @@ export async function get311RequestDetails(requests, { signal } = {}) {
     batches.push(requests.slice(i, i + MAX_311_BATCH_SIZE));
   }
   const settled = await Promise.allSettled(
-    batches.map((batch) =>
-      request("POST", "/v1/311-requests:batch", {
-        body: { requests: batch },
-        signal,
-      }),
-    ),
+    batches.map((batch) => loadTicketBatch(batch, signal)),
   );
   const fulfilled = settled.filter((r) => r.status === "fulfilled");
   if (batches.length && !fulfilled.length) {
     throw /** @type {PromiseRejectedResult} */ (settled[0]).reason;
   }
+  const unavailable = settled.flatMap((r, i) =>
+    r.status === "fulfilled" ? r.value.unavailable || [] : batches[i],
+  );
   return {
-    requests: fulfilled.flatMap((r) => r.value?.requests || []),
+    requests: fulfilled.flatMap((r) => r.value.requests),
+    ...(unavailable.length ? { unavailable } : {}),
   };
 }
 

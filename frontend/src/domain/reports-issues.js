@@ -416,6 +416,7 @@ export function attentionFlags(task, report) {
   const waiting = Boolean(
     ticket &&
       request &&
+      !request.stale &&
       before(submitted) &&
       !closed &&
       (request.status !== "Closed" ||

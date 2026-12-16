@@ -2602,6 +2602,7 @@
   "ticket.overdue.message": "市政府的預計回應時間已超過 {elapsed}。",
   "ticket.photo.fallbackSubject": "311 工單",
   "ticket.photo.none": "沒有可用的相片",
+  "ticket.stale": "311 狀態可能已過時",
   "ticket.summary.aria": "工單摘要",
   "ticket.updates.empty": "尚無任何更新。",
   "ticket.updates.title": "工單更新",

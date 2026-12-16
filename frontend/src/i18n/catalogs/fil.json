@@ -2602,6 +2602,7 @@
   "ticket.overdue.message": "Lumipas na ang inaasahang oras ng tugon ng Lungsod {elapsed} na ang nakalipas.",
   "ticket.photo.fallbackSubject": "ang tiket sa 311",
   "ticket.photo.none": "Walang available na larawan",
+  "ticket.stale": "Maaaring luma na ang status sa 311",
   "ticket.summary.aria": "Buod ng kahilingan",
   "ticket.updates.empty": "Wala pang available na update.",
   "ticket.updates.title": "Mga update sa kahilingan",

@@ -16,14 +16,7 @@ import {
 import { deriveSiteId } from "../lib/principal.js";
 import { GSI2_NAME, artifactKey, taskKey, taskWorklistPk } from "./keys.js";
 import { mediaPathsFor } from "../lib/media-cookie.js";
-import {
-  createSf311Client,
-  GOOD_NEIGHBOR_AGENCY,
-} from "../integrations/sf311-client.js";
-import {
-  findServiceRequest,
-  normalizeSf311Detail,
-} from "../integrations/sf311-status.js";
+import { ticketDetail } from "../integrations/sf311-cache.js";
 import {
   batchGetAll,
   withConditionDismissals,
@@ -183,40 +176,9 @@ async function withEvidenceKinds(tableName, siteId, tasks) {
   });
 }
 
-const updateCache = new Map();
-const UPDATE_CACHE_MS = 60_000;
-
 /** @param {Record<string, any>} task @param {string} srNum */
 function taskHasTicket(task, srNum) {
   return Boolean(filedTicket(task, srNum));
-}
-
-/** @param {import("../config.js").AppConfig} config */
-async function latestUpdates(config) {
-  // Simulator edits must be visible on the next refresh; retain the production cache.
-  if (
-    /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/])/.test(
-      config.sf311LatestUpdatesUrl || "",
-    )
-  )
-    return createSf311Client({ config }).getLatestUpdatesBySourceAgency();
-  const cached = updateCache.get(GOOD_NEIGHBOR_AGENCY);
-  if (cached && Date.now() - cached.at < UPDATE_CACHE_MS) return cached.body;
-  if (cached?.pending) return cached.pending;
-  const pending = createSf311Client({ config })
-    .getLatestUpdatesBySourceAgency()
-    .then((body) => {
-      updateCache.set(GOOD_NEIGHBOR_AGENCY, { at: Date.now(), body });
-      return body;
-    })
-    .catch((error) => {
-      if (updateCache.get(GOOD_NEIGHBOR_AGENCY)?.pending === pending) {
-        updateCache.delete(GOOD_NEIGHBOR_AGENCY);
-      }
-      throw error;
-    });
-  updateCache.set(GOOD_NEIGHBOR_AGENCY, { at: 0, pending });
-  return pending;
 }
 
 /** @param {Record<string, any>} task */
@@ -261,23 +223,18 @@ export const get311RequestDetail = async (event) => {
     return jsonResponse(200, {
       request: simulated311Detail(taskWithResponseWindow(task), ticket),
     });
-  const body = await latestUpdates(config);
-  const record = findServiceRequest(body, srNum);
-  if (!record)
-    return jsonResponse(404, { error: "311 request has no status data yet" });
-  // Open tickets created before the response-time rubric shipped have no
-  // persisted deadline. Resolve those legacy tasks by stable ruleId so the
-  // current operational response window also appears on their detail view.
-  return jsonResponse(200, {
-    request: normalizeSf311Detail({
-      record,
-      task: taskWithResponseWindow(task),
-      srNum,
-    }),
-  });
+  const request = await ticketDetail(
+    config,
+    siteId,
+    taskWithResponseWindow(task),
+    srNum,
+  );
+  return request
+    ? jsonResponse(200, { request })
+    : jsonResponse(404, { error: "311 request has no status data yet" });
 };
 
-/** Fetch normalized status summaries for multiple site-owned requests using one HUB feed load. */
+/** Fetch normalized status summaries for multiple site-owned requests with bounded HUB concurrency. */
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2WithJWTAuthorizer} */
 export const get311RequestDetails = async (event) => {
   let body;
@@ -330,15 +287,46 @@ export const get311RequestDetails = async (event) => {
     return jsonResponse(404, { error: "311 request not found" });
   }
 
-  const tickets = normalized.map(({ srNum }, index) =>
-    filedTicket(tasks[index] || {}, srNum),
-  );
-  const needsCity = tickets.some((ticket) => !isSimulated311Ticket(ticket));
-  // Preserve simulated responses even if the City feed is unavailable.
-  const hasSimulated = tickets.some(isSimulated311Ticket);
-  const updates = needsCity
-    ? await latestUpdates(config).catch((error) => {
-        if (!hasSimulated) throw error;
+  // Leave room for the last 10-second HUB request within the API timeout.
+  const deadline = Date.now() + 15_000;
+  const results = new Array(normalized.length);
+  /** @type {typeof normalized} */
+  const deferred = [];
+  /** @type {typeof normalized} */
+  const unavailable = [];
+  /** @type {Array<() => void>} */
+  const waiting = [];
+  let slots = 8;
+  function release() {
+    const next = waiting.shift();
+    if (next) next();
+    else slots++;
+  }
+  await Promise.all(
+    normalized.map(async (pair, index) => {
+      async function acquire() {
+        if (slots) slots--;
+        else
+          await new Promise((resolve) =>
+            waiting.push(() => resolve(undefined)),
+          );
+        if (Date.now() >= deadline) {
+          deferred.push(pair);
+          release();
+          return undefined;
+        }
+        return release;
+      }
+      const { taskId, srNum } = pair;
+      const task = taskWithResponseWindow(tasks[index] || {});
+      const ticket = filedTicket(task, srNum);
+      try {
+        const request = isSimulated311Ticket(ticket)
+          ? simulated311Detail(task, ticket)
+          : await ticketDetail(config, siteId, task, srNum, acquire);
+        if (request) results[index] = { taskId, request };
+      } catch (error) {
+        unavailable.push(pair);
         // Keep the failure location without logging upstream messages or payloads.
         const safe = new Error("City ticket status unavailable");
         const name =
@@ -350,34 +338,20 @@ export const get311RequestDetails = async (event) => {
             .split("\n")
             .filter((line) => /^\s+at /.test(line))
             .join("\n")}`;
-        logServerError("311 status feed", safe, { extra: { name } });
-        return null;
-      })
-    : null;
-  const results = normalized.flatMap(({ taskId, srNum }, index) => {
-    const task = tasks[index];
-    if (isSimulated311Ticket(tickets[index]))
-      return [
-        {
-          taskId,
-          request: simulated311Detail(
-            taskWithResponseWindow(task || {}),
-            tickets[index],
-          ),
-        },
-      ];
-    const record = findServiceRequest(updates, srNum);
-    if (!task || !record) return [];
-    return [
-      {
-        taskId,
-        request: normalizeSf311Detail({
-          record,
-          task: taskWithResponseWindow(task),
-          srNum,
-        }),
-      },
-    ];
+        logServerError("311 ticket lookup", safe, { extra: { name } });
+      }
+    }),
+  );
+  const completed = results.filter(Boolean);
+  if (
+    !completed.length &&
+    unavailable.length &&
+    unavailable.length + deferred.length === normalized.length
+  )
+    return jsonResponse(503, { error: "City ticket status unavailable" });
+  return jsonResponse(200, {
+    requests: completed,
+    ...(deferred.length ? { deferred } : {}),
+    ...(unavailable.length ? { unavailable } : {}),
   });
-  return jsonResponse(200, { requests: results });
 };

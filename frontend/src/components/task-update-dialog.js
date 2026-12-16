@@ -240,6 +240,8 @@ export class TaskUpdateDialog extends HTMLElement {
           ),
         );
         if (generation !== this._loadGeneration) return;
+        if (response.unavailable?.length && !response.requests.length)
+          throw new Error("311 unavailable");
         this._task = taskWith311Status(
           this._task,
           map311StatusResponse(response),
@@ -269,7 +271,9 @@ export class TaskUpdateDialog extends HTMLElement {
             label: event.title,
           }));
       } catch {
-        // A City feed failure must not prevent access to the app's own timeline.
+        if (generation !== this._loadGeneration) return;
+        if (this._task.ticketStatus || this._cityUpdates.length)
+          this._task = { ...this._task, ticketStatusStale: true };
       }
     } else {
       this._cityUpdates = [];
