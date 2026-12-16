@@ -13,6 +13,7 @@
     "perf": "speed-check",
     "size": "size-limit",
     "test": "vitest run --passWithNoTests",
+    "test:fuzz": "vitest run .fuzz.test.js",
     "typecheck": "tsc -p tsconfig.json",
     "i18n:check": "node scripts/i18n-check.mjs",
     "test:capture:ui": "playwright test -c ../e2e/capture-media.config.js"

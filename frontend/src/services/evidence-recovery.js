@@ -1,6 +1,7 @@
+import { nextRecovery } from "../domain/evidence-retry.js";
 import { getHealthState } from "./backend-health.js";
 
-export const AUTO_RETRIES = 3;
+export { AUTO_RETRIES } from "../domain/evidence-retry.js";
 export const removingEvidence = new Set();
 
 export function connectionAvailable() {
@@ -20,27 +21,13 @@ export function canManuallyRetry(item) {
   );
 }
 
-/** @param {any} previous @param {string} stage @param {any} error */
+/**
+ * @param {Parameters<typeof nextRecovery>[0]} previous
+ * @param {string} stage
+ * @param {Parameters<typeof nextRecovery>[2]} error
+ */
 export function failedRecovery(previous, stage, error) {
-  const attempts = previous?.stage === stage ? previous.attempts || 0 : 0;
-  const transient =
-    !error?.status ||
-    error.status === 408 ||
-    error.status === 429 ||
-    error.status >= 500;
-  if (!transient) return { stage, attempts, state: "blocked" };
-  if (attempts >= AUTO_RETRIES) return { stage, attempts, state: "manual" };
-  return {
-    stage,
-    attempts: attempts + 1,
-    state: "scheduled",
-    nextAttemptAt:
-      Date.now() +
-      Math.max(
-        error?.retryAfterMs || 0,
-        2000 * 2 ** attempts * (0.8 + Math.random() * 0.4),
-      ),
-  };
+  return nextRecovery(previous, stage, error, Date.now(), Math.random());
 }
 
 const transfers = [];
