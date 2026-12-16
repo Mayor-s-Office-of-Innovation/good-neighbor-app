@@ -6,6 +6,15 @@ vi.mock("../config.js", () => ({ getDynamoTableName: () => "table" }));
 beforeEach(() => send.mockReset());
 const base = { pk: "SITE#one" };
 describe("system status reporting", () => {
+  it("projects the site provider into the reporting directory", () => {
+    expect(
+      statusRecords({
+        ...base,
+        sk: "#META",
+        providerName: "Example Provider",
+      })[0],
+    ).toMatchObject({ pk: "STATUS_SITES", providerName: "Example Provider" });
+  });
   it("does not count unconfirmed deletion attempts", () => {
     expect(
       statusRecords({

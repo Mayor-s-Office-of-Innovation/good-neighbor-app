@@ -123,6 +123,7 @@ async function summarize(site, start, now) {
   return {
     siteId: site.siteId,
     name: site.name,
+    providerName: site.providerName,
     counts,
     groups,
     active: submissions.length > 0,
@@ -161,6 +162,17 @@ export const getSystemStatus = (event) =>
         ExpressionAttributeValues: { ":pk": "STATUS_SITES" },
       })
     ).Items;
+    // Older directory snapshots lack provider names until the next site update.
+    const legacy = directory.filter((site) => site.providerName === undefined);
+    const metadata = await batchGet(
+      legacy.map((site) => ({ pk: `SITE#${site.siteId}`, sk: "#META" })),
+    );
+    const providers = new Map(
+      metadata.map((row) => [row.pk, row.providerName]),
+    );
+    for (const site of legacy)
+      site.providerName = providers.get(`SITE#${site.siteId}`) || "";
+
     const sites = [];
     // Bounded fan-out; all query pages are included before publishing any totals.
     for (let i = 0; i < directory.length; i += 5)
