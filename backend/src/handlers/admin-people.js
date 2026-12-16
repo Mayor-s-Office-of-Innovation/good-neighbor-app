@@ -101,6 +101,7 @@ async function providerManagerAssignments(people) {
         byProvider.set(providerId, record.status);
     }
     return [...byProvider].map(([providerId, status]) => ({
+      personId: person.personId,
       firstName: person.firstName,
       lastName: person.lastName,
       email: person.email,

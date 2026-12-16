@@ -3,6 +3,50 @@ import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
 
+const departmentNames = {
+  DPH: "Department of Public Health",
+  HSH: "Department of Homelessness and Supportive Housing",
+};
+
+/** @param {string} department */
+function departmentLabels(department) {
+  const label = department.trim();
+  const suffix = /\s+\(([A-Z][A-Z0-9]+)\)$/.exec(label);
+  if (suffix) {
+    const [, abbreviation] = suffix;
+    return {
+      name:
+        Object.entries(departmentNames).find(
+          ([key]) => key === abbreviation,
+        )?.[1] || label.slice(0, suffix.index),
+      abbreviation,
+    };
+  }
+
+  const known = Object.entries(departmentNames).find(
+    ([abbreviation, name]) =>
+      abbreviation === label.toUpperCase() ||
+      name.toLowerCase() === label.toLowerCase() ||
+      name.replace(/^Department of /, "").toLowerCase() === label.toLowerCase(),
+  );
+  return known
+    ? { name: known[1], abbreviation: known[0] }
+    : { name: label, abbreviation: label };
+}
+
+/** Shared sign-off and support links for perimeter check notices. */
+export function complianceEmailClosing(programManagerEmail = "") {
+  const email = programManagerEmail.trim();
+  const contact = email ? ` at ${email}` : "";
+  return `Thank you for partnering with us to keep San Francisco's streets clean and safe for everyone.
+
+- Good Neighbor app team
+
+- For more on the Good Neighbor policy, please visit: https://www.sf.gov/citywide-good-neighbor-policy
+- For Good Neighbor compliance support for your site, please contact your City program manager${contact}.
+- If you don't already have access to the Good Neighbor app, contact your site manager.`;
+}
+
 /** Snapshot recipients and copy so a resend uses the original message.
  * @param {Record<string, any>} site
  * @param {Record<string, any>} manager
@@ -82,14 +126,20 @@ export async function complianceLetterEmail(
     }
   }
   const to = String(manager.email).trim().toLowerCase();
+  const programManagerEmail = String(generator.email).trim();
   const cc = [
     ...new Set(
-      [String(generator.email), ...providerEmails, ...siteEmails]
+      [programManagerEmail, ...providerEmails, ...siteEmails]
         .map((email) => email.trim().toLowerCase())
         .filter((email) => email && email !== to),
     ),
   ];
-  const text = `Dear ${manager.firstName},\n\nYour site's perimeter check requirements have been updated by ${generator.firstName} ${generator.lastName} at San Francisco's ${department}, under terms of the Good Neighbor Policy.\n\nThe attached letter describes the reason for the update and any new expectations for your perimeter checking.\n\nPlease reach out to your program manager directly if you have any questions.\n\nThank you for being a part of the Good Neighbor Policy and helping keep San Francisco's streets clean and safe for all.\n\n- Good Neighbor app team`;
+  const labels = departmentLabels(department);
+  const text = `The ${labels.name} has updated the perimeter check requirements for your site under the Good Neighbor Policy. The update was issued by ${generator.firstName} ${generator.lastName} at ${labels.abbreviation}.
+
+Please review the attached letter. It explains why the requirements changed and what is expected of your site.
+
+${complianceEmailClosing(programManagerEmail)}`;
   return {
     providerManagerNames: [...new Set(providerManagerNames)],
     to,

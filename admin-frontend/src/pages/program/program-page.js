@@ -1,3 +1,4 @@
+import { bindManagerAssignmentSearch } from "../site/manager-assignment-search.js";
 // The Program page: a Program record or the new Program form. It owns its
 // state and reads, so its tests fake only the Program calls.
 import { START_UP_LISTS } from "../../admin-catalog.js";
@@ -42,6 +43,7 @@ export class AdminProgramPage extends HTMLElement {
 
   disconnectedCallback() {
     this.stopListening?.();
+    this.stopStaffSearch?.();
   }
 
   /**
@@ -93,6 +95,7 @@ export class AdminProgramPage extends HTMLElement {
   }
 
   render() {
+    this.stopStaffSearch?.();
     const route = this.route;
     if (!route || !this.shows(route)) {
       this.innerHTML = "";
@@ -102,7 +105,10 @@ export class AdminProgramPage extends HTMLElement {
     this.innerHTML =
       route.name === "program-new"
         ? newProgramView(this.catalog)
-        : programView(this.state.program, canEdit);
+        : programView(this.state.program, canEdit, this.staffDirectory);
+    this.stopStaffSearch = bindManagerAssignmentSearch(
+      this.querySelector("[data-assign-program-staff]"),
+    );
     const form = this.querySelector("#program-details-form");
     if (form instanceof HTMLFormElement) trackDirtyForm(form);
     // Admins who can't create Sites shouldn't see a link to the new Site form.

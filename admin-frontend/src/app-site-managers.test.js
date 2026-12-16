@@ -48,6 +48,44 @@ function overseenData() {
   return data;
 }
 
+test("assigned-site search keeps an outside assignment visible by default and preserves selections", async () => {
+  const data = managerData();
+  data.providers.find((provider) => provider.providerId === "v2").status =
+    "active";
+  data.sites.find((site) => site.siteId === "s1").providerId = "v2";
+  data.sites.push({
+    siteId: "outside",
+    name: "Outside Site",
+    providerId: "v2",
+    status: "active",
+  });
+  await openManager("/managers/u3", { data });
+  const search = $("[data-assigned-site-search]");
+  const showAll = $("[data-show-all-assigned-sites]");
+  assert.equal(siteBox("s1").closest("label").hidden, false);
+  assert.equal(siteBox("outside").closest("label").hidden, true);
+  assert.equal(showAll.hidden, false);
+  await fill(search, "north");
+  assert.equal(showAll.hidden, true);
+  await fill(search, "outside");
+  assert.equal(showAll.hidden, false);
+  assert.equal(saveButton().disabled, true);
+  await click(showAll);
+  assert.equal(showAll.hidden, true);
+  assert.equal(siteBox("outside").closest("label").hidden, false);
+  assert.equal(siteBox("s1").closest("label").hidden, true);
+  assert.equal(siteBox("s1").checked, true);
+  await click(siteBox("outside"));
+  await fill(search, "north");
+  assert.equal(siteBox("outside").checked, true);
+  assert.equal(saveButton().textContent, t("admin.managers.saveAndInvite"));
+});
+
+test("the assigned-site list offers no expansion when every site is in scope", async () => {
+  await openManager("/managers/new");
+  assert.equal($("[data-show-all-assigned-sites]").hidden, true);
+});
+
 test("a legacy staff ID opens the person record under its canonical URL", async () => {
   await openManager("/managers/legacy3?returnSite=s1");
   assert.equal(title(), "Morgan Person");
@@ -83,8 +121,13 @@ test("saving a person manager updates the record and reconciles Site assignments
   assert.equal(saveButton().disabled, true);
   await fill(field("manager-first-name"), "Morgana");
   await click(siteBox("s3"));
+  assert.equal(saveButton().textContent, t("admin.managers.saveAndInvite"));
   await click(siteBox("s1"));
   await click(saveButton());
+  assert.deepEqual(
+    api.calls("POST", /^sites\/s3\/manager-grants$/).map(({ body }) => body),
+    [{ membershipId: "m9", deliveryMode: "link" }],
+  );
   assert.equal(title(), "Morgana Person");
   assert.deepEqual(api.calls("POST", /manager-memberships$/), []);
   assert.equal(
@@ -92,6 +135,36 @@ test("saving a person manager updates the record and reconciles Site assignments
     1,
   );
   assert.equal(siteBox("s3").checked, true);
+});
+
+test("a failed invite leaves the assignments saved and keeps sending the remaining new invites", async () => {
+  const data = managerData();
+  data.sites.push({
+    siteId: "s4",
+    name: "South Site",
+    providerId: "v1",
+    leadProgramId: "p1",
+    status: "active",
+  });
+  const { api } = await openManager("/managers/u3", {
+    data,
+    setup(api) {
+      api.on("POST", /^sites\/s3\/manager-grants$/, {
+        json: { grant: { deliveryStatus: "failed" } },
+      });
+    },
+  });
+  await click(siteBox("s3"));
+  await click(siteBox("s4"));
+  await click(saveButton());
+  assert.deepEqual(
+    api.calls("POST", /manager-grants$/).map(({ path }) => path),
+    ["sites/s3/manager-grants", "sites/s4/manager-grants"],
+  );
+  assert.equal(siteBox("s1").checked, true);
+  assert.equal(siteBox("s3").checked, true);
+  assert.equal(siteBox("s4").checked, true);
+  assert.equal(saveButton().textContent, t("admin.managers.saveChanges"));
 });
 
 test("a failed assignment removal keeps the new assignment for a safe retry", async () => {

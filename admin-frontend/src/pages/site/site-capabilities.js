@@ -34,7 +34,7 @@ export function applySiteCapabilities(root, state) {
   if (state.siteManager && !canEditSiteManager(state)) {
     root
       .querySelectorAll(
-        "#site-manager-record-form input, #site-manager-record-form wa-input, #site-manager-record-form wa-select, #site-manager-record-form wa-checkbox, #site-manager-record-form button, #revoke-manager-devices input, #revoke-manager-devices wa-input, #revoke-manager-devices button",
+        "#site-manager-record-form input, #site-manager-record-form wa-input:not([data-assigned-site-search]), #site-manager-record-form wa-select, #site-manager-record-form wa-checkbox, #site-manager-record-form button:not([data-show-all-assigned-sites]), #revoke-manager-devices input, #revoke-manager-devices wa-input, #revoke-manager-devices button",
       )
       .forEach((element) => {
         /** @type {any} */ (element).disabled = true;

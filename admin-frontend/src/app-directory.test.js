@@ -85,6 +85,10 @@ test("search lists matching Sites, Programs, Providers and managers", async () =
   await searchFor("Example");
   assert.equal(query().get("q"), "Example");
   assert.equal($$(`${results} h3`).length, 4);
+  assert.equal(
+    $(`${results} a[href="/sites/s1"] .entity-meta`).textContent.trim(),
+    "100 Example St, San Francisco, CA 94103 · Example Provider",
+  );
   assert.ok(
     $(results).textContent.includes("Example Program — Example Provider"),
   );
@@ -92,6 +96,19 @@ test("search lists matching Sites, Programs, Providers and managers", async () =
   assert.equal(
     $(resultStatus).textContent,
     t("admin.directory.resultCount", { count: 4 }),
+  );
+});
+
+test("Site search results can show a provider without an address", async () => {
+  await openDirectoryPage("/sites?q=Example", {
+    setup: (api) => {
+      api.data.sites[0].address = "";
+      api.data.sites[0].providerName = "";
+    },
+  });
+  assert.equal(
+    $(`${results} a[href="/sites/s1"] .entity-meta`).textContent.trim(),
+    "Example Provider",
   );
 });
 

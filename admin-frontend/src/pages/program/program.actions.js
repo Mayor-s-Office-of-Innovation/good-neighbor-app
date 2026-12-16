@@ -4,6 +4,7 @@ import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
 import { adminErrorMessage } from "../../admin-error-messages.js";
 import { navigate } from "../../router.js";
+import { saveWithFeedback } from "../../save-feedback.js";
 import {
   formValue,
   showFormSaveError,
@@ -13,6 +14,21 @@ import { loadProgramStaff } from "./program-staff.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 
 export const programActions = {
+  /** Keep unsaved program details and their version through staff-only redraws. */
+  renderStaffRefresh() {
+    const draftForm = this.querySelector(
+      '#program-details-form[data-is-dirty="true"]',
+    );
+    const draftName = draftForm?.querySelector('[name="program-name"]')?.value;
+    const draftVersion = draftForm?.dataset.expectedUpdatedAt;
+    this.render();
+    if (draftName !== undefined) {
+      const detailsForm = this.querySelector("#program-details-form");
+      detailsForm.querySelector('[name="program-name"]').value = draftName;
+      detailsForm.dataset.expectedUpdatedAt = draftVersion;
+      syncDirtyForm(detailsForm);
+    }
+  },
   async refreshProgramStaff(programId) {
     const visit = this.visit;
     const result = await adminApi.getProgram(programId);
@@ -27,7 +43,7 @@ export const programActions = {
         ...user,
       })),
     };
-    this.render();
+    this.renderStaffRefresh();
   },
   /**
    * Read the Program and its staff; false when open() or leave() ran again first.
@@ -36,7 +52,12 @@ export const programActions = {
    */
   async loadProgram(programId) {
     const visit = this.visit;
-    const data = await adminApi.getProgram(programId);
+    const [data, directory] = await Promise.all([
+      adminApi.getProgram(programId),
+      this.session.capabilities.createEntities
+        ? adminApi.listPeople().catch(() => ({ failed: true }))
+        : null,
+    ]);
     const program = {
       ...data.program,
       sites: data.sites,
@@ -48,6 +69,7 @@ export const programActions = {
     };
     if (visit !== this.visit) return false;
     this.state.program = program;
+    this.staffDirectory = directory;
     return true;
   },
   /** ?addStaff=1 comes from links that send the user here to add staff. */
@@ -120,6 +142,28 @@ export const programActions = {
       throw error;
     }
   },
+  async assignProgramStaff(form) {
+    const programId = this.state.program.programId;
+    const personId = formValue(new FormData(form), "manager-user-id");
+    if (!personId || !this.session.capabilities.createEntities) return;
+    const visit = this.visit;
+    await saveWithFeedback(form, async () => {
+      await adminApi.createProgramUser(programId, { personId });
+      actionFeedback("admin.toast.staffAdded").success();
+      this.catalog.invalidate("managers");
+      try {
+        if (visit === this.visit && (await this.loadProgram(programId))) {
+          this.renderStaffRefresh();
+          this.querySelector(
+            "[data-assign-program-staff] [data-manager-search]",
+          )?.focus();
+        }
+      } catch (error) {
+        this.reportError(error);
+      }
+    });
+  },
+
   async addProgramStaff(form) {
     const feedback = actionFeedback("admin.toast.staffAdded");
     try {
@@ -224,7 +268,8 @@ export const programActions = {
     try {
       const result = await adminApi.updateProgram(program.programId, {
         name: formValue(new FormData(form), "program-name"),
-        expectedUpdatedAt: program.updatedAt || "",
+        expectedUpdatedAt:
+          form.dataset.expectedUpdatedAt ?? program.updatedAt ?? "",
       });
       this.catalog.addProgram(result.program);
       this.catalog.invalidate("managers");

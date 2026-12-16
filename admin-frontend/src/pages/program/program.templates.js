@@ -1,3 +1,5 @@
+import { managerAssignmentSearch } from "../site/manager-assignment-search.templates.js";
+import { managerRoles } from "../person-roles.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { primaryProgramStaffId } from "./program-staff.js";
 import { escapeHtml } from "../../dom.js";
@@ -35,7 +37,7 @@ export function newProgramView(state) {
 }
 
 /** @param {any} program */
-export function programView(program, canAddStaff = false) {
+export function programView(program, canAddStaff = false, directory = null) {
   const primaryId = primaryProgramStaffId(program);
   const staff = (program.users || [])
     .filter((user) => user.status !== "inactive")
@@ -54,7 +56,7 @@ export function programView(program, canAddStaff = false) {
     </div>
     ${
       canAddStaff
-        ? `<form id="program-details-form" data-program-details-form class="site-details-form" data-dirty-form>
+        ? `<form id="program-details-form" data-program-details-form class="site-details-form" data-dirty-form data-expected-updated-at="${escapeHtml(program.updatedAt || "")}">
       ${formInput("program-name", t("admin.programs.name"), program.name, { required: true, autocomplete: "organization" })}
       <button class="btn-primary" type="submit" data-save-button disabled>${escapeHtml(t("common.save"))}</button>
     </form>${discardChangesDialog()}`
@@ -75,6 +77,7 @@ export function programView(program, canAddStaff = false) {
         <h2 id="program-staff-title">${escapeHtml(t("admin.programs.staff"))}</h2>
         ${canAddStaff ? `<button class="btn-primary" id="add-program-staff" data-add-program-staff type="button">${escapeHtml(t("admin.programs.addStaffMember"))}</button>` : ""}
       </div>
+      ${canAddStaff && directory ? programStaffSearch(staff, directory) : ""}
       ${
         staff.length
           ? `<ul class="site-directory-list">${staff
@@ -130,4 +133,26 @@ function programStaffDialog() {
       </div>
     </form>
   </dialog>`;
+}
+
+function programStaffSearch(staff, directory) {
+  if (directory.failed)
+    return `<p role="status">${escapeHtml(t("admin.programs.staffSearchError"))}</p>`;
+  const enrolled = new Set(staff.map((user) => user.personId).filter(Boolean));
+  const legacyEmails = new Set(
+    staff
+      .filter((user) => !user.personId)
+      .map((user) => user.email?.trim().toLowerCase()),
+  );
+  const candidates = (directory.people || [])
+    .filter(
+      (person) =>
+        !enrolled.has(person.personId) &&
+        !legacyEmails.has(person.email?.trim().toLowerCase()) &&
+        managerRoles(person, directory.providerManagerAssignments).length,
+    )
+    .map((person) => ({ ...person, userId: person.personId }));
+  return `<form class="inline-form manager-membership-form" data-assign-program-staff>
+    ${managerAssignmentSearch(candidates, directory.providerManagerAssignments, t("admin.programs.assignExistingStaff"), t("admin.relationships.assignPerson"))}
+  </form>`;
 }
