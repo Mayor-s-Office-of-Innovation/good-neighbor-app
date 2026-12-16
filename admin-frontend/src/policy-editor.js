@@ -697,11 +697,12 @@ class PolicyEditor extends HTMLElement {
       const rule = this.document.rules.find((r) => r.id === this.ruleId);
       if (agency !== rule.agency)
         this.refreshFieldTranslations(`rule.${rule.id}.agency`, agency);
-      Object.assign(rule, { agency, phone });
+      rule.agency = agency;
+      if (rule.actionType === "phone" && phone.trim()) rule.phone = phone;
       this.changed();
       this.querySelector('[data-path$="/agency"]').value = agency;
       const phoneInput = this.querySelector('[data-path$="/phone"]');
-      if (phoneInput) phoneInput.value = phone;
+      if (phoneInput) phoneInput.value = rule.phone;
     } else if (target.id === "policy-routing-preset") {
       this.document.rules.find((r) => r.id === this.ruleId).routing =
         target.value;
