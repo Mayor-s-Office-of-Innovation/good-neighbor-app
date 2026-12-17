@@ -316,6 +316,7 @@ function withTimeout(signal, ms) {
  * @param {boolean} [opts.allowAuthRetry] internal: set false on the retry leg
  *   to stop a 401 loop
  * @param {string} [opts.originSiteId] internal: keep retries bound to the original site
+ * @param {{deviceId: string, localSessionId?: string}} [opts.originSession] Keep queued writes bound to the device session across token refresh.
  * @returns {Promise<any>} the parsed JSON body (null for an empty 2xx)
  */
 async function request(method, path, opts = {}) {
@@ -347,11 +348,23 @@ async function request(method, path, opts = {}) {
 async function requestOnce(
   method,
   path,
-  { headers = {}, body, signal, allowAuthRetry = true, originSiteId } = {},
+  {
+    headers = {},
+    body,
+    signal,
+    allowAuthRetry = true,
+    originSiteId,
+    originSession,
+  } = {},
 ) {
   const hasBody = body !== undefined;
   const site = await getSite().catch(() => null);
-  if (originSiteId && site?.siteId !== originSiteId) {
+  if (
+    (originSiteId && site?.siteId !== originSiteId) ||
+    (originSession &&
+      (site?.deviceId !== originSession.deviceId ||
+        site?.localSessionId !== originSession.localSessionId))
+  ) {
     throw new SiteBindingChangedError();
   }
   const requestSiteId = originSiteId || site?.siteId || "";
@@ -508,6 +521,7 @@ async function requestOnce(
           signal,
           allowAuthRetry: false,
           originSiteId: requestSiteId,
+          originSession,
         });
       } catch (err) {
         if (isAccessTokenError(err)) {

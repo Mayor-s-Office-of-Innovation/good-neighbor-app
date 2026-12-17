@@ -154,6 +154,7 @@ test.describe("proactive care", () => {
     await expect(saved).toHaveCount(1);
     for (const submission of submissions)
       expect(submission).toEqual(submissions[0]);
+    await expectSingleCareLog(id, submissions[0].createdAt);
   });
 });
 
@@ -341,21 +342,51 @@ test("proactive care preserves read-only notes when photos expire and recovers a
   expect(mediaRequests).toBe(0);
 });
 
-/** Expire only this test's unique work ID in the dedicated local test table.
- * @param {string} workId
- */
-async function expireCareReservations(workId) {
+async function careTableClient() {
   const { DynamoDBClient } = await import("@aws-sdk/client-dynamodb");
-  const { DynamoDBDocumentClient, ScanCommand, PutCommand } = await import(
-    "@aws-sdk/lib-dynamodb"
-  );
-  const client = DynamoDBDocumentClient.from(
+  const { DynamoDBDocumentClient } = await import("@aws-sdk/lib-dynamodb");
+  return DynamoDBDocumentClient.from(
     new DynamoDBClient({
       endpoint: E2E_URLS.ddb,
       region: "us-east-1",
       credentials: { accessKeyId: "local", secretAccessKey: "local" },
     }),
   );
+}
+
+/**
+ * The UI merges local and remote entries by ID. Check the stored headers too.
+ * @param {string} workId
+ * @param {string} createdAt
+ */
+async function expectSingleCareLog(workId, createdAt) {
+  const { paginateScan } = await import("@aws-sdk/lib-dynamodb");
+  const client = await careTableClient();
+  try {
+    const logs = [];
+    const pages = paginateScan(
+      { client },
+      {
+        TableName: "gnp-local-e2e",
+        ConsistentRead: true,
+        FilterExpression: "sk = :work",
+        ExpressionAttributeValues: { ":work": `CARE_WORK#${workId}` },
+        ProjectionExpression: "workId, createdAt",
+      },
+    );
+    for await (const page of pages) logs.push(...(page.Items || []));
+    expect(logs).toEqual([{ workId, createdAt }]);
+  } finally {
+    client.destroy();
+  }
+}
+
+/** Expire only this test's unique work ID in the dedicated local test table.
+ * @param {string} workId
+ */
+async function expireCareReservations(workId) {
+  const { ScanCommand, PutCommand } = await import("@aws-sdk/lib-dynamodb");
+  const client = await careTableClient();
   try {
     /** @type {Record<string, any> | undefined} */
     let cursor;
@@ -487,6 +518,7 @@ test("proactive care replays an uncertain saved payload even after its reservati
   await save(page, true);
   expect(submissions).toHaveLength(2);
   expect(submissions[1]).toEqual(submissions[0]);
+  await expectSingleCareLog(submissions[0].workId, submissions[0].createdAt);
 });
 
 test("proactive care renews an expired reservation after an interrupted PUT", async ({
