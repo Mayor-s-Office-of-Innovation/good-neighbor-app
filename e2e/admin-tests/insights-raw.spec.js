@@ -26,6 +26,24 @@ test("a supervisor opens a Severe Issue beside the list, sees its photos and not
   await expect(panel.locator("[data-record-notes]")).toContainText(
     "Synthetic note",
   );
+  await expect(panel.locator("[data-rating-context]")).toContainText(
+    t("admin.insights.origin.ai"),
+  );
+  await expect(panel.locator("[data-action-owner]")).toHaveText(
+    t("admin.insights.record.provider"),
+  );
+  await panel.locator("[data-issue-origin] summary").press("Enter");
+  await expect(panel.locator("[data-staff-edits]")).toContainText(
+    t("admin.insights.origin.edited"),
+  );
+  for (const source of ["staff", "ai", "system"])
+    await expect(
+      panel
+        .locator(`[data-issue-origin] [data-source-label="${source}"]`)
+        .first(),
+    ).toBeVisible();
+  await panel.locator("[data-severity-guide] summary").press("Space");
+  await expect(panel.locator("[data-severity-guide] li")).toHaveCount(3);
   // The list stays where it was behind the panel.
   await expect(page).toHaveURL(
     /\/insights\/raw\/issues\?period=2026-10&severityBand=severe$/,
@@ -41,6 +59,23 @@ test("a supervisor opens a Severe Issue beside the list, sees its photos and not
     /\/insights\/raw\/issues\?period=2026-10&severityBand=severe$/,
   );
   await expect(page.locator('[data-record-link="s1|t1"]')).toBeFocused();
+});
+
+test("expanded issue guidance and response facts fit a narrow panel", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/insights/raw/issues?period=2026-10");
+  await page.locator('[data-record-link="s1|t1"]').click();
+  const panel = page.locator(".insights__panel");
+  await expect(panel.locator("[data-action-owner]")).toBeVisible();
+  await panel.locator("[data-severity-guide] summary").click();
+  await panel.locator("[data-issue-origin] summary").click();
+  await expect(panel.locator("[data-analysis-source]")).toBeVisible();
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
 });
 
 test("a compliance manager sees an Issue's record and its photos", async ({

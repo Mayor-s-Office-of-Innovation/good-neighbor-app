@@ -304,7 +304,7 @@ test("a Site tile count and its Issue list stay on one snapshot when data refres
   );
 });
 
-test("concern criteria expand independently of the status filter", async ({
+test("concern criteria open without moving results or changing the status filter", async ({
   page,
 }) => {
   await mockAdmin(page, { insights: true });
@@ -314,17 +314,28 @@ test("concern criteria expand independently of the status filter", async ({
   const criteria = page.locator("#insights-concern-criteria");
   await expect(button).toHaveAccessibleName(t("admin.insights.show.explain"));
   await expect(criteria).toBeHidden();
+  await button.focus();
+  const before = await siteRows(page).first().boundingBox();
   await button.press("Enter");
-  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect(criteria).toBeInViewport({ ratio: 1 });
+  expect(await siteRows(page).first().boundingBox()).toEqual(before);
   await expect(criteria.locator("li")).toHaveCount(4);
   await expect(criteria).toContainText(t("admin.insights.show.helpTop.checks"));
+  await page.keyboard.press("Escape");
+  await expect(criteria).toBeHidden();
   await button.press("Space");
+  await expect(criteria).toBeVisible();
+  await button.click();
+  await expect(criteria).toBeHidden();
+  await button.click();
+  await expect(criteria).toBeVisible();
+  await page.locator("#insights-label-status").click();
   await expect(criteria).toBeHidden();
   await expect(page.locator('[data-show="top"]')).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await expect(page.locator("[data-check-closure]")).toHaveText(
+  await expect(page.locator("[data-check-closure]")).toContainText(
     t("admin.insights.checkClosure"),
   );
   await expect(siteRows(page)).toHaveCount(2);

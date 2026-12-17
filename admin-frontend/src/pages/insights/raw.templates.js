@@ -1,3 +1,4 @@
+import { severityGuide } from "./issue-explanation.js";
 // Raw data list markup: the controls, the Issue and Check lists and the CSV export.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
 import {
@@ -274,9 +275,24 @@ export function exportDialogView({ kind, count }) {
 /** @param {Row} row */
 export const recordKey = (row) => `${row.siteId}|${row.issueId ?? row.checkId}`;
 
+/** @param {string} id */
+const responseTip = (id) =>
+  helpTip(
+    id,
+    t("admin.insights.raw.issue.response"),
+    t("admin.insights.raw.issue.responseHelp"),
+    true,
+  );
+
 /** @param {string} kind @param {string} key */
-const col = (kind, key) =>
-  `<th role="columnheader" scope="col" ${key === "issues" ? 'class="insights__num"' : ""}>${escapeHtml(t(`admin.insights.raw.${kind}.${key}`))}</th>`;
+const col = (kind, key) => {
+  const title = escapeHtml(t(`admin.insights.raw.${kind}.${key}`));
+  const heading =
+    kind === "issue" && key === "response"
+      ? `<span class="insights__nowrap">${title}${responseTip("insights-tip-issue-response")}</span>`
+      : title;
+  return `<th role="columnheader" scope="col" ${key === "issues" ? 'class="insights__num"' : ""}>${heading}</th>`;
+};
 
 /** Phones show each row as a labelled card, so no field drops. @param {string} kind @param {string} key */
 const label = (kind, key) =>
@@ -424,7 +440,8 @@ export function issuesView(view) {
   const { rows, reply, state, href } = view;
   if (!rows.length)
     return `${bannersView(view)}${emptyView("issues", reply, state)}`;
-  return `${bannersView(view)}
+  return `${bannersView(view)}${severityGuide()}
+  <p class="muted">${escapeHtml(t("admin.insights.deadlineNote"))}<span class="insights__card-response-help">${responseTip("insights-tip-card-response")}</span></p>
   <div class="table-wrap insights__table insights__table--paged" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t(`admin.insights.raw.groupCaption.${state.group}`))}</caption>

@@ -1,3 +1,4 @@
+import { issueContext } from "./issue-context.js";
 import { displayKeyFor } from "../lib/media-display.js";
 // Photos and notes behind one Check or Issue, for Insights' record panels.
 // Read from the live table, since Insights' snapshot keeps no photos or free
@@ -15,6 +16,7 @@ import { queryAllItems } from "../lib/query-all-items.js";
 import { presignGet } from "../s3.js";
 import { jsonResponse } from "../http.js";
 import {
+  assessmentKey,
   checkArtifactPrefix,
   checkHeaderKey,
   complaintKey,
@@ -265,6 +267,22 @@ async function withInsightsAccess(event, read) {
   return read();
 }
 
+/**
+ * Missing assessment history must not prevent access to saved evidence.
+ * @param {string} siteId
+ * @param {Record<string, any>} task
+ */
+async function readIssueContext(siteId, task) {
+  if (DEAD_STATUSES.has(task.status) || !task.category) return;
+  const assessment =
+    task.assessmentId && task.analyzerCategory
+      ? await get(assessmentKey(siteId, task.assessmentId)).catch(
+          () => undefined,
+        )
+      : undefined;
+  return issueContext(task, assessment, getDynamoTableName());
+}
+
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const getRecordPhotos = (event) =>
   withInsightsAccess(event, async () => {
@@ -284,7 +302,10 @@ export const getRecordPhotos = (event) =>
     }
     const task = await get(taskKey(siteId, issueId));
     if (!task) return jsonResponse(404, { error: "issue_not_found" });
-    const members = await issueTasks(siteId, task);
+    const [members, context] = await Promise.all([
+      issueTasks(siteId, task),
+      readIssueContext(siteId, task),
+    ]);
     // Follow-up tasks share their first task's photo, so each shows once.
     const found = new Map(
       members.flatMap((m) =>
@@ -344,6 +365,7 @@ export const getRecordPhotos = (event) =>
       ),
     );
     return jsonResponse(200, {
+      ...(context ? { context } : {}),
       photos: [
         ...sources.flatMap((s) => s.photos),
         ...timelines

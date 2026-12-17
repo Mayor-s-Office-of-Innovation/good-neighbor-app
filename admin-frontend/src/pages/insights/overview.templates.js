@@ -1,3 +1,4 @@
+import { severityGuide, sourceLabel } from "./issue-explanation.js";
 import {
   issuesWithDuePeriods,
   roundedOverduePercent,
@@ -93,8 +94,8 @@ export function filtersView(state, options, me = "") {
         (value) =>
           `<button type="button" class="btn-plain" data-show="${value}" aria-pressed="${state.show === value}">${escapeHtml(t(`admin.insights.show.${value}`))}</button>`,
       ).join("")}</div>
-      <button class="btn-link" id="insights-explain-concerns" type="button" aria-expanded="false" aria-controls="insights-concern-criteria">${escapeHtml(t("admin.insights.show.explain"))}</button>
-      <div id="insights-concern-criteria" hidden>
+      <button class="btn-link" id="insights-explain-concerns" type="button" popovertarget="insights-concern-criteria">${escapeHtml(t("admin.insights.show.explain"))}</button>
+      <div id="insights-concern-criteria" class="insights__tip-body" popover>
         <ul>${[
           t("admin.insights.show.helpTop.checks"),
           t("admin.insights.show.helpTop.severe", {
@@ -109,7 +110,6 @@ export function filtersView(state, options, me = "") {
         ]
           .map((rule) => `<li>${escapeHtml(rule)}</li>`)
           .join("")}</ul>
-        <p class="muted">${escapeHtml(t("admin.insights.show.helpTop.contact"))}</p>
       </div>`,
     )}
     ${controlRow(
@@ -330,7 +330,8 @@ export function resultsView({
   const selected = new Set(state.selected);
   const noData = noDataFor(reply.meta);
   if (!rows.length) return emptyView(reply, state);
-  return `<p class="muted" data-check-closure>${escapeHtml(t("admin.insights.checkClosure"))}</p>
+  return `<p class="muted" data-check-closure>${sourceLabel("system")} ${escapeHtml(t("admin.insights.checkClosure"))}</p>
+  ${severityGuide(true)}
   <div class="table-wrap insights__table insights__table--overview" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.tableCaption", { period: periodLabel(interval) }))}</caption>

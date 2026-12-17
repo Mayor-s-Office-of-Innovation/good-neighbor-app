@@ -617,6 +617,20 @@ export function recordPhotosReply(siteId, params) {
   if (issueId !== issue.issueId) return { json: { photos: [], notes: [] } };
   return {
     json: {
+      context: {
+        checkId: "c1",
+        category: issue.category,
+        originalCategory: issue.category,
+        severity: 4,
+        updatedAt: issue.firstResponseAt,
+        aiIdentified: true,
+        ratingLabel: "Gate obstructs access",
+        edited: true,
+        actionChanged: false,
+        custom: false,
+        ruleAction: "",
+        owner: "provider",
+      },
       photos: [
         CHECK_PHOTO,
         photo("t1-u2-p1", "update", "2026-10-03T17:00:00.000Z"),

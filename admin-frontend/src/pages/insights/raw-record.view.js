@@ -182,7 +182,7 @@ class InsightsRecord extends HTMLElement {
     void showRecordPhotos(
       this.querySelector("[data-record-photos]"),
       photos ?? readRecordPhotos(this.hop, signal),
-      { level: 2, signal },
+      { level: 2, signal, snapshot: reply },
     );
   }
 

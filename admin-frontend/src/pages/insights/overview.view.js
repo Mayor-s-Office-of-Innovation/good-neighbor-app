@@ -473,14 +473,6 @@ class InsightsOverview extends HTMLElement {
     if (!this.contains(button)) return;
     // A button in the table goes with the reload's redraw; focus then goes to the count.
     const inTable = this.region("results").contains(button);
-    if (button.id === "insights-explain-concerns") {
-      const criteria = this.querySelector("#insights-concern-criteria");
-      if (criteria instanceof HTMLElement) {
-        criteria.hidden = !criteria.hidden;
-        button.setAttribute("aria-expanded", String(!criteria.hidden));
-      }
-      return;
-    }
     const show = button.getAttribute("data-show");
     if (show && SHOW.includes(show)) {
       // Pressing the shown view again mustn't drop the picks.

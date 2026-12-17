@@ -1,3 +1,4 @@
+import { severityGuide, sourceLabel } from "./issue-explanation.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -419,13 +420,14 @@ class InsightsTrends extends HTMLElement {
     );
     showLoaded(
       this.region("results"),
-      `<div class="trends__charts">${charts
+      `<p class="trends__muted">${sourceLabel("system")} ${h(t("admin.insights.origin.metrics"))}</p><div class="trends__charts">${charts
         .map((chart) => {
           const filter =
             chart.metric === "actions" || chart.metric === "resolution";
           return `<section class="trends__chart" aria-labelledby="trend-${chart.metric}">
         <h2 id="trend-${chart.metric}">${word(chart.metric)}</h2>
         <p class="trends__muted">${word(`${chart.metric}Help`)}</p>
+          ${chart.metric === "severity" ? severityGuide() : ""}
           ${
             filter && actionsAvailable
               ? `<wa-select size="small" class="trends__chart-filter" data-trend-filter="${chart.metric}"

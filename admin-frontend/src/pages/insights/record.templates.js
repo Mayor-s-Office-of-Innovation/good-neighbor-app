@@ -1,3 +1,9 @@
+import {
+  originView,
+  responseDuration,
+  severityGuide,
+  sourceLabel,
+} from "./issue-explanation.js";
 // One Issue or Check record. The full record page and the side panel show the same body.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
@@ -191,6 +197,16 @@ export function issueBodyView({ reply, checkHref, level, idPrefix }) {
       : muted(t("admin.insights.record.noResponse"));
   const response = issue.responseState;
   const events = timeline(issue);
+  const start = Date.parse(issue.createdAt);
+  const deadline = Date.parse(issue.deadlineAt);
+  const first = Date.parse(issue.firstResponseAt);
+  const target = responseDuration(deadline - start);
+  const elapsed = responseDuration(first - start);
+  const overrun =
+    response === "late" && first > deadline && deadline >= start
+      ? responseDuration(first - deadline)
+      : "";
+
   return `${facts([
     [
       "status",
@@ -204,35 +220,10 @@ export function issueBodyView({ reply, checkHref, level, idPrefix }) {
     ],
     ["parentCheck", parent],
   ])}
+  <p data-rating-context hidden></p>
+  ${severityGuide()}
+  ${originView(issue)}
   <${h} id="${idPrefix}-response">${escapeHtml(t("admin.insights.record.response"))}${helpTip(`${idPrefix}-tip-response`, t("admin.insights.record.response"), t("admin.insights.record.responseHelp"))}</${h}>
-  ${facts([
-    ["created", escapeHtml(formatInstant(issue.createdAt))],
-    [
-      "deadline",
-      issue.deadlineAt
-        ? escapeHtml(formatInstant(issue.deadlineAt))
-        : muted(t("admin.insights.record.noDeadline")),
-    ],
-    ["firstResponse", firstResponse],
-    [
-      "responseState",
-      `<span data-response="${escapeHtml(response)}" class="${responseClass(response)}">${escapeHtml(responseWord(response))}</span>`,
-    ],
-    [
-      "resolved",
-      issue.resolvedAt
-        ? escapeHtml(formatInstant(issue.resolvedAt))
-        : muted(t("admin.insights.record.notResolved")),
-    ],
-  ])}
-  <${h}>${escapeHtml(t("admin.insights.record.timeline"))}</${h}>
-  <ol class="insights__timeline" data-timeline>${events
-    .map(
-      ([, key, at]) =>
-        `<li data-event="${key}"><time datetime="${escapeHtml(at)}">${escapeHtml(formatInstant(at))}</time> ${escapeHtml(t(`admin.insights.record.event.${key}`))}</li>`,
-    )
-    .join("")}</ol>
-  <${h}>${escapeHtml(t("admin.insights.record.actions"))}</${h}>
   ${facts([
     [
       "action",
@@ -243,6 +234,41 @@ export function issueBodyView({ reply, checkHref, level, idPrefix }) {
         ),
       ),
     ],
+    ...(target ? [["target", escapeHtml(target)]] : []),
+    ...(elapsed ? [["elapsed", escapeHtml(elapsed)]] : []),
+    ...(overrun ? [["beyond", escapeHtml(overrun)]] : []),
+
+    [
+      "responseState",
+      `<span data-response="${escapeHtml(response)}" class="${responseClass(response)}">${escapeHtml(responseWord(response))}</span>`,
+    ],
+    ["created", escapeHtml(formatInstant(issue.createdAt))],
+    [
+      "deadline",
+      issue.deadlineAt
+        ? escapeHtml(formatInstant(issue.deadlineAt))
+        : muted(t("admin.insights.record.noDeadline")),
+    ],
+
+    ["firstResponse", firstResponse],
+    [
+      "resolved",
+      issue.resolvedAt
+        ? escapeHtml(formatInstant(issue.resolvedAt))
+        : muted(t("admin.insights.record.notResolved")),
+    ],
+  ])}
+  <dl class="insights__states"><div hidden><dt>${escapeHtml(t("admin.insights.record.owner"))}</dt><dd data-action-owner></dd></div></dl>
+  <p class="muted">${sourceLabel("system")} ${escapeHtml(t("admin.insights.deadlineNote"))}</p>
+  <${h}>${escapeHtml(t("admin.insights.record.timeline"))}</${h}>
+  <ol class="insights__timeline" data-timeline>${events
+    .map(
+      ([, key, at]) =>
+        `<li data-event="${key}"><time datetime="${escapeHtml(at)}">${escapeHtml(formatInstant(at))}</time> ${escapeHtml(t(`admin.insights.record.event.${key}`))}</li>`,
+    )
+    .join("")}</ol>
+  <${h}>${escapeHtml(t("admin.insights.record.actions"))}</${h}>
+  ${facts([
     [
       "updates",
       escapeHtml(

@@ -112,6 +112,11 @@ test("Issues group under the day they were created, the day of their latest acti
     stale: "",
     state: readRaw("issues", "?group=created"),
   });
+  const header = html.slice(html.indexOf("<thead"), html.indexOf("</thead>"));
+  assert.ok(header.includes('popovertarget="insights-tip-issue-response"'));
+  assert.ok(
+    header.includes(escapeHtml(t("admin.insights.raw.issue.responseHelp"))),
+  );
   assert.ok(
     html.includes(`data-group-head>${escapeHtml(dayHeading("2026-10-02"))}<`),
   );

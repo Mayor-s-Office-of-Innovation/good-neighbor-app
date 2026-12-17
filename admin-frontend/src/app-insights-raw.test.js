@@ -135,7 +135,11 @@ test("Issues lists the period's Issues in the server's order, asking for latest 
   );
   assert.deepEqual(recordLinks(), ["s1|t2", "s1|t1", "s4|t9"]);
   assert.deepEqual(
-    $$("[data-insights-table] thead th").map((th) => th.textContent.trim()),
+    $$("[data-insights-table] thead th").map((th) => {
+      const heading = th.cloneNode(true);
+      heading.querySelector("[popover]")?.remove();
+      return heading.textContent.trim();
+    }),
     [
       ...["category", "site", "severity", "status", "response"].map((k) =>
         t(`admin.insights.raw.issue.${k}`),
@@ -683,7 +687,7 @@ test("an Issue record shows its facts, response facts with a ? and a timeline in
     t("admin.insights.record.responseState"),
   );
   assert.equal(
-    text("#insights-record-tip-response"),
+    $("#insights-record-tip-response").textContent,
     t("admin.insights.record.responseHelp"),
   );
   assert.deepEqual(

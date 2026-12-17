@@ -1,3 +1,4 @@
+import { severityGuide, sourceLabel } from "./issue-explanation.js";
 // Site insights markup, top to bottom: Concerns, Contacts, Activity, Severe Issues, Issue Response Time.
 import { resolutionTime } from "../../../../frontend/src/domain/reports-issues.js";
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
@@ -267,7 +268,7 @@ function averageNote(reply) {
         },
       )
     : "";
-  return `<p class="muted" data-check-average>${calculation ? `<strong>${escapeHtml(calculation)}</strong> ` : ""}${escapeHtml(t("admin.insights.checkClosure"))}</p>`;
+  return `<p class="muted" data-check-average>${sourceLabel("system")} ${calculation ? `<strong>${escapeHtml(calculation)}</strong> ` : ""}${escapeHtml(t("admin.insights.checkClosure"))}</p>`;
 }
 
 import { loggedSiteActivity } from "./logged-activity.templates.js";
@@ -371,7 +372,7 @@ function listView(list, reply, tile, issuesHref) {
   const heading =
     list === "severity"
       ? `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.severeIssues"))}</h2>`
-      : `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.responseTime"))}${helpTip("insights-tip-deadline", t("admin.insights.responseTime"), t("admin.insights.deadlineNote"))}</h2>`;
+      : `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.responseTime"))}${helpTip("insights-tip-deadline", t("admin.insights.responseTime"), t("admin.insights.record.responseHelp"))}</h2>`;
   // Before the records begin, no Issues isn't a quiet period.
   const body = noDataFor(reply.meta)
     ? `<p class="muted" data-site-issues-empty>${escapeHtml(t("admin.insights.empty.noIssueData"))}</p>`
@@ -383,7 +384,7 @@ function listView(list, reply, tile, issuesHref) {
             ? `<p><a href="${escapeHtml(issuesHref)}" data-route id="insights-site-raw">${escapeHtml(countWords("admin.insights.viewAllIssues", count))}</a></p>`
             : ""
         }`;
-  return `<section class="insights__group" aria-labelledby="${id}" id="${id}-section" data-list="${list}">${heading}${body}</section>`;
+  return `<section class="insights__group" aria-labelledby="${id}" id="${id}-section" data-list="${list}">${heading}${list === "severity" ? severityGuide() : `<p class="muted">${sourceLabel("system")} ${escapeHtml(t("admin.insights.deadlineNote"))}</p>`}${body}</section>`;
 }
 
 /**
