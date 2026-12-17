@@ -43,6 +43,21 @@ it("preserves the assertion and reports the input before the check changed it", 
   );
 });
 
+it("fails an async check instead of dropping its promise", () => {
+  vi.stubEnv("FUZZ_SEED", "7");
+  vi.stubEnv("FUZZ", "1");
+  assert.throws(
+    () =>
+      many(
+        () => 1,
+        async () => {},
+      ),
+    {
+      message: /^FUZZ_SEED=7 FUZZ=1 1\nmany\(\) cannot wait for an async check/,
+    },
+  );
+});
+
 it.each(["0", "-1", "1.5", "invalid"])("rejects FUZZ=%s", (count) => {
   vi.stubEnv("FUZZ", count);
   assert.throws(

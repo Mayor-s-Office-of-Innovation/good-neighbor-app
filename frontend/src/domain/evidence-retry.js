@@ -11,7 +11,10 @@ export const AUTO_RETRIES = 3;
  *   | {stage: string, attempts: number, state: "blocked" | "manual"}}
  */
 export function nextRecovery(previous, stage, error, nowMs, randomSample) {
-  const attempts = previous?.stage === stage ? previous.attempts || 0 : 0;
+  // The count is read back from storage. Whatever is found there, the budget
+  // stays a whole number from none to all spent, so it can never grow.
+  const kept = previous?.stage === stage ? Number(previous.attempts) : 0;
+  const attempts = kept > 0 ? Math.min(Math.floor(kept), AUTO_RETRIES) : 0;
   const transient =
     !error?.status ||
     error.status === 408 ||
@@ -20,10 +23,12 @@ export function nextRecovery(previous, stage, error, nowMs, randomSample) {
   if (!transient) return { stage, attempts, state: "blocked" };
   if (attempts >= AUTO_RETRIES) return { stage, attempts, state: "manual" };
   const delay = 2000 * 2 ** attempts * (0.8 + randomSample * 0.4);
+  const advised = Number(error?.retryAfterMs);
   return {
     stage,
     attempts: attempts + 1,
     state: "scheduled",
-    nextAttemptAt: nowMs + Math.max(error?.retryAfterMs || 0, delay),
+    nextAttemptAt:
+      nowMs + Math.max(Number.isFinite(advised) ? advised : 0, delay),
   };
 }
