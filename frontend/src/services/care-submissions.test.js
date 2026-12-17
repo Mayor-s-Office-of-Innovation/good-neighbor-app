@@ -11,7 +11,10 @@ vi.mock("./api.js", () => ({
 }));
 vi.mock("../state/toasts.js", () => ({ showToast: vi.fn() }));
 import { getSite, listCareSubmissions, saveCareSubmission } from "../db.js";
-import { canWriteCareSubmission } from "../domain/care-submission.js";
+import {
+  canWriteCareSubmission,
+  ownsCareSubmission,
+} from "../domain/care-submission.js";
 import {
   createCareWork,
   presignCarePhoto,
@@ -40,7 +43,10 @@ beforeEach(async () => {
       .map((r) => structuredClone(r)),
   );
   vi.mocked(saveCareSubmission).mockImplementation(
-    async (r, mode = "insert") => {
+    async (r, mode = "insert", binding = null) => {
+      // As in db.js: the write is refused once the session no longer owns it.
+      if (!ownsCareSubmission(r, await getSite(), binding))
+        throw new Error("Care submission session changed");
       const current = records.get(r.workId);
       if (!canWriteCareSubmission(current, r, mode))
         throw Object.assign(new Error("Care submission changed"), {
@@ -195,9 +201,12 @@ it("stops a run whose session is replaced and hands the work to the new session"
   });
   await service.enqueueCareSubmission(draft());
   await service.retryCareSubmission("work");
-  // The photo that reached storage is not sent again, and the log is created
-  // once, under the session that is current.
-  expect(putMediaWithProgress).toHaveBeenCalledOnce();
+  // The old run may not record its upload, so the new session reserves and
+  // sends the photo again. The log is created once, under the new session.
+  expect(presignCarePhoto).toHaveBeenCalledTimes(2);
+  expect(putMediaWithProgress).toHaveBeenCalledTimes(2);
+  for (const call of vi.mocked(presignCarePhoto).mock.calls.slice(1))
+    expect(call[2]).toMatchObject({ originSession: replacement });
   expect(createCareWork).toHaveBeenCalledOnce();
   expect(createCareWork).toHaveBeenCalledWith(
     expect.anything(),
@@ -223,7 +232,10 @@ it("leaves work pending when the replacement session is another device's", async
   await service.retryCareSubmission("work");
   expect(putMediaWithProgress).toHaveBeenCalledOnce();
   expect(createCareWork).not.toHaveBeenCalled();
-  expect(records.get("work").status).toBe("pending");
+  expect(records.get("work")).toMatchObject({
+    status: "pending",
+    files: [{ uploaded: false }],
+  });
 });
 
 it("persists only the expired photo's replacement before reserving it", async () => {
