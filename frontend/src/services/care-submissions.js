@@ -1,3 +1,11 @@
+import {
+  canRetryCareSubmission,
+  expiredCarePhoto,
+  failedCareSubmission,
+  nextCareStep,
+  pendingCareSubmission,
+  renewCarePhoto,
+} from "../domain/care-submission.js";
 import { showToast } from "../state/toasts.js";
 import { t } from "../i18n/i18n.js";
 import { getSite, listCareSubmissions, saveCareSubmission } from "../db.js";
@@ -33,22 +41,11 @@ export async function enqueueCareSubmission(draft) {
   const site = await getSite();
   if (!site?.siteId || site.siteId !== draft.siteId)
     throw new Error("Site changed");
-  const record = {
-    siteId: site.siteId,
-    deviceId: site.deviceId,
-    workId: draft.workId,
-    kind: draft.kind,
-    note: draft.note,
-    createdAt: (draft.editing && draft.createdAt) || new Date().toISOString(),
-    status: "pending",
-    payload: null,
-    revision: draft.revision,
-    files: draft.files.map(({ file, photoId }) => ({
-      file,
-      photoId,
-      uploaded: false,
-    })),
-  };
+  const record = pendingCareSubmission(
+    draft,
+    site.deviceId,
+    new Date().toISOString(),
+  );
   // Only return to the list once the blobs and submission are durably committed.
   await withWorkLock(site.siteId, record.workId, () =>
     saveCareSubmission(record, draft.editing ? "edit" : "insert", site),
@@ -72,13 +69,8 @@ export async function retryCareSubmission(workId) {
     const record = (await listCareSubmissions(site.siteId)).find(
       (r) => r.workId === workId,
     );
-    if (
-      !record ||
-      record.status === "saved" ||
-      record.deviceId !== site.deviceId
-    )
-      return;
-    await submit(record);
+    if (!canRetryCareSubmission(record, site)) return;
+    await submit(record, site);
   };
   // Serialize across tabs as well as inside one app instance.
   const promise = withWorkLock(site.siteId, workId, run)
@@ -90,87 +82,76 @@ export async function retryCareSubmission(workId) {
   return promise;
 }
 
-async function submit(record) {
+async function submit(record, binding) {
   const options = {
     originSiteId: record.siteId,
+    originSession: {
+      deviceId: binding.deviceId,
+      localSessionId: binding.localSessionId,
+    },
     signal: AbortSignal.timeout(120000),
   };
+  const persist = () => saveCareSubmission(record, "update", binding);
   record.status = "pending";
-  await saveCareSubmission(record, "update");
+  await persist();
   changed();
+  let renewals = 0;
   try {
-    for (let recovery = 0; ; recovery++) {
+    for (;;) {
       try {
-        const site = await getSite();
-        if (site?.siteId !== record.siteId || site.deviceId !== record.deviceId)
-          throw new Error("Care submission session changed");
-        // An uncertain create must replay its exact payload before renewing uploads.
-        if (!record.payload) {
-          for (const entry of record.files) {
-            if (entry.uploaded) continue;
-            const reservation = await presignCarePhoto(
-              record.workId,
-              {
-                photoId: entry.photoId,
-                contentType: entry.file.type,
-                contentLength: entry.file.size,
-              },
-              options,
+        if (!canRetryCareSubmission(record, await getSite(), binding)) return;
+        const step = nextCareStep(record);
+        if (step.action === "upload") {
+          const entry = record.files[step.index];
+          const reservation = await presignCarePhoto(
+            record.workId,
+            {
+              photoId: entry.photoId,
+              contentType: entry.file.type,
+              contentLength: entry.file.size,
+            },
+            options,
+          );
+          if (!canRetryCareSubmission(record, await getSite(), binding)) return;
+          try {
+            await putMediaWithProgress(
+              reservation.uploadUrl,
+              entry.file,
+              reservation.uploadHeaders,
+              () => {},
+              options.signal,
             );
-            try {
-              await putMediaWithProgress(
-                reservation.uploadUrl,
-                entry.file,
-                reservation.uploadHeaders,
-                () => {},
-                options.signal,
-              );
-            } catch (error) {
-              if (error?.status !== 412) throw error;
-            }
-            entry.uploaded = true;
-            await saveCareSubmission(record, "update");
+          } catch (error) {
+            if (error?.status !== 412) throw error;
           }
-          record.payload = {
-            workId: record.workId,
-            ...(record.createdAt ? { createdAt: record.createdAt } : {}),
-            kind: record.kind,
-            note: record.note,
-            photoIds: record.files.map((entry) => entry.photoId),
-          };
-          await saveCareSubmission(record, "update");
+          entry.uploaded = true;
+          await persist();
+          continue;
         }
-        const result = await createCareWork(record.payload, options);
+        if (step.action === "checkpoint") {
+          record.payload = step.payload;
+          await persist();
+          continue;
+        }
+        const result = await createCareWork(step.payload, options);
         record.work = result.work;
         record.status = "saved";
         record.files = [];
-        await saveCareSubmission(record, "update");
+        await persist();
         if ((await getSite())?.siteId === record.siteId)
           summarizeCareCompletion(record.siteId);
-        break;
+        return;
       } catch (error) {
-        const expired = record.files.find(
-          (entry) => entry.photoId === error?.body?.photoId,
-        );
-        if (
-          recovery < 5 &&
-          expired &&
-          ["upload_expired", "photo_expired"].includes(error?.body?.error)
-        ) {
-          expired.photoId = crypto.randomUUID();
-          expired.uploaded = false;
-          record.payload = null;
-          await saveCareSubmission(record, "update");
-          continue;
-        }
-        throw error;
+        const index = expiredCarePhoto(record, error, renewals);
+        if (index === -1) throw error;
+        record = renewCarePhoto(record, index, crypto.randomUUID());
+        renewals++;
+        await persist();
       }
     }
   } catch (error) {
-    record.editable = [400, 422].includes(error?.status);
-    if (record.editable) record.payload = null;
-    record.status = "failed";
-    await saveCareSubmission(record, "update");
+    record = failedCareSubmission(record, error);
+    await persist();
   } finally {
     changed();
   }

@@ -62,7 +62,12 @@ vi.mock("./devices.js", () => ({
 }));
 
 import { refreshDeviceToken } from "./devices.js";
-import { completeTask, getCaptureGuidance, listChecks } from "./api.js";
+import {
+  completeTask,
+  createCareWork,
+  getCaptureGuidance,
+  listChecks,
+} from "./api.js";
 
 /** A valid session the refresh endpoint would mint. */
 const freshSession = {
@@ -809,6 +814,43 @@ describe("durable refresh recovery attempts", () => {
     });
     expect(site.refreshToken).toBe("replacement-refresh");
     expect(site.deviceId).toBe("replacement");
+  });
+});
+
+describe("queued care requests stay bound to the initiating session", () => {
+  const options = {
+    originSiteId: "site_1",
+    originSession: { deviceId: "dev_1", localSessionId: "original" },
+  };
+  it.each([
+    { deviceId: "another-device", localSessionId: "original" },
+    { deviceId: "dev_1", localSessionId: "replacement" },
+  ])("stops before sending under a different session %o", async (session) => {
+    site = { ...site, ...session };
+    vi.stubGlobal("fetch", stubFetch([{ status: 200 }]));
+    await expect(
+      createCareWork({ workId: "work" }, options),
+    ).rejects.toMatchObject({
+      name: "SiteBindingChangedError",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("stops if another tab rebinds after refresh and before the retry", async () => {
+    site.localSessionId = "original";
+    vi.stubGlobal("fetch", stubFetch([{ status: 401 }, { status: 200 }]));
+    vi.mocked(updateSiteSession).mockImplementationOnce(async (session) => {
+      const refreshed = { ...site, ...session };
+      site = { ...refreshed, localSessionId: "replacement" };
+      return refreshed;
+    });
+    await expect(
+      createCareWork({ workId: "work" }, options),
+    ).rejects.toMatchObject({
+      name: "SiteBindingChangedError",
+    });
+    expect(refreshDeviceToken).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });
 
