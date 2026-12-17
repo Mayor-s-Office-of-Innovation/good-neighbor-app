@@ -36,6 +36,36 @@ export function one(random, choices) {
 }
 
 /**
+ * A value of the wrong type or shape, as a careless or hostile caller might
+ * send it. Every value survives JSON, so the replay line shows it as it was.
+ * @param {Random} random
+ * @returns {unknown}
+ */
+export function junk(random) {
+  return one(random, [
+    null,
+    true,
+    false,
+    0,
+    -1,
+    1.5,
+    1e21,
+    "",
+    " ",
+    "0",
+    "abc",
+    "constructor",
+    "__proto__",
+    "<script>alert(1)</script>",
+    "x".repeat(5000),
+    [],
+    [3],
+    {},
+    { length: 1 },
+  ]);
+}
+
+/**
  * Run a synchronous property with synthetic, JSON-serializable inputs.
  * Replay a single failure with FUZZ_SEED=<seed> FUZZ=1 npm run test:fuzz.
  * @template T
@@ -57,7 +87,13 @@ export function many(generate, check) {
     try {
       const input = generate(randomFor(seed));
       json = JSON.stringify(input);
-      check(input);
+      /** @type {unknown} */
+      const result = check(input);
+      // A promise would be dropped here, and its failure with it.
+      assert(
+        typeof (/** @type {any} */ (result)?.then) !== "function",
+        "many() cannot wait for an async check",
+      );
     } catch (error) {
       const replay = `FUZZ_SEED=${seed} FUZZ=1 ${json}`;
       if (!(error instanceof Error)) throw new Error(replay, { cause: error });

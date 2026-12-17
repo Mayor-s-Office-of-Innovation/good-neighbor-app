@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
-import { many, one, whole } from "../test-support/fuzz.js";
-import { nextRecovery } from "./evidence-retry.js";
+import { junk, many, one, whole } from "../test-support/fuzz.js";
+import { AUTO_RETRIES, nextRecovery } from "./evidence-retry.js";
 
 const stages = [
   "start",
@@ -98,4 +98,63 @@ it("starts a fresh budget on a stage change and preserves it across reloads", ()
       now = nextAttemptAt;
     }
   });
+});
+
+it("keeps the budget finite and the schedule real whatever was saved or thrown", () => {
+  many(
+    (random) => {
+      const stage = one(random, stages);
+      const count = () =>
+        one(random, [-1, 0.5, 1.5, 2.5, 3, 4, 1e9, "2", "many", junk(random)]);
+      return {
+        stage,
+        // What an older build, a half-written record or a bad merge could leave.
+        previous: one(random, [
+          junk(random),
+          { stage, attempts: count() },
+          { stage, attempts: count(), state: junk(random) },
+          { stage: junk(random), attempts: count() },
+        ]),
+        now: 1_800_000_000_000 + whole(random, 86_400_000),
+        sample: whole(random, 1000) / 1000,
+        thrown: junk(random),
+        delays: Array.from({ length: AUTO_RETRIES + 1 }, () => junk(random)),
+      };
+    },
+    ({ stage, previous, now, sample, thrown, delays }) => {
+      /**
+       * @param {any} saved
+       * @param {any} error
+       */
+      const next = (saved, error) => {
+        const result = nextRecovery(saved, stage, error, now, sample);
+        assert.equal(result.stage, stage);
+        assert(Number.isInteger(result.attempts));
+        assert(result.attempts >= 0 && result.attempts <= AUTO_RETRIES);
+        if (result.state === "scheduled") {
+          assert(Number.isFinite(result.nextAttemptAt));
+          assert(result.nextAttemptAt >= now + 1600, "retried too soon");
+        } else {
+          assert(["manual", "blocked"].includes(result.state));
+          assert(!("nextAttemptAt" in result));
+        }
+        return result;
+      };
+
+      // Anything at all can be thrown, including nothing.
+      next(previous, thrown);
+      next(previous, { status: thrown, retryAfterMs: thrown });
+
+      // The server stays down. Each automatic retry spends one of the budget,
+      // and then the person is asked, however the count began.
+      let saved = previous;
+      for (const retryAfterMs of delays) {
+        const result = next(saved, { status: 503, retryAfterMs });
+        if (result.state === "manual") return;
+        assert.equal(result.state, "scheduled");
+        saved = JSON.parse(JSON.stringify(result));
+      }
+      assert.fail("Still retrying after the whole budget");
+    },
+  );
 });

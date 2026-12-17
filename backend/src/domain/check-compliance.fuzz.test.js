@@ -4,133 +4,302 @@ import { addDays, pacificDayStartIso } from "../lib/pacific-dates.js";
 import { many, one, whole } from "../test-support/fuzz.js";
 import { requiredOnResolver, summarizeCheckDays } from "./check-compliance.js";
 
-const today = "2027-01-04";
+/** @typedef {import("../test-support/fuzz.js").Random} Random */
+/** @typedef {ReturnType<typeof history>} History */
+/** @typedef {ReturnType<typeof summarizeCheckDays>} Summary */
+
+const HOUR = 3_600_000;
+
+// Records that are in the table but are not a finished check on a known day.
+const STRAY = [
+  null,
+  "x",
+  7,
+  [],
+  {},
+  { checkId: "stray", status: "completed" },
+  { checkId: "stray", status: "completed", startedAt: "not a date" },
+  { checkId: "stray", status: "completed", completedAt: "soon" },
+  { checkId: "stray", status: "COMPLETED", startedAt: "2026-07-01T19:00:00Z" },
+  { checkId: "stray", startedAt: "2026-07-01T19:00:00Z", issueCount: 9 },
+];
 
 /**
- * Keep both days in view. The second day is empty so surplus work on the
- * first day can never hide a shortfall on the second.
- * @param {import("../test-support/fuzz.js").Random} random
- * @returns {{day: string, quota: number, count: number, issues: number, beforeMs: number, afterMs: number}}
+ * A reporting period of a few days, a requirement, and whatever checks a
+ * site might have on record: on any day in or around the period, at any time
+ * of day, finished or not, of either kind, old records without a start.
+ * @param {Random} random
  */
 function history(random) {
-  const day = one(random, [
-    "2026-03-08", // 23 hours
-    "2026-11-01", // 25 hours
-    addDays("2026-01-01", whole(random, 365)),
-  ]);
-  const quota = 1 + whole(random, 5);
+  const span = 1 + whole(random, 6);
+  // Days are counted from `first`. One before and one after the period are
+  // in reach, for checks and for today.
+  const near = () => whole(random, span + 2) - 1;
+  const check = () => ({
+    day: near(),
+    // How far through its Pacific day the check began: 0 is midnight, 1 the
+    // last millisecond.
+    part: one(random, [0, 1, random()]),
+    status: one(random, [
+      "completed",
+      "completed",
+      "completed",
+      "in_progress",
+      "abandoned",
+      null,
+    ]),
+    flowType: one(random, ["perimeter", "perimeter", null, "single-problem"]),
+    issues: whole(random, 5),
+    // Checks from before start times were kept have only a finish.
+    legacy: random() < 0.15,
+    // Some finish, or reach the server, well into another day.
+    finishMs: one(random, [60_000, 36 * HOUR]),
+  });
+  const bound = () => one(random, [null, near()]);
   return {
-    day,
-    quota,
-    count: one(random, [0, quota - 1, quota, quota + 1, whole(random, 9)]),
-    issues: 1 + whole(random, 4),
-    beforeMs: 2 + whole(random, 60_000),
-    afterMs: whole(random, 60_000),
+    first: one(random, [
+      "2026-03-06", // the 23 hour day is in reach
+      "2026-10-30", // the 25 hour day is in reach
+      "2026-12-29",
+      addDays("2026-01-01", whole(random, 365)),
+    ]),
+    span,
+    today: near(),
+    required: random() < 0.85,
+    requiredPerDay: whole(random, 6),
+    periodStart: bound(),
+    periodEnd: bound(),
+    checks: Array.from({ length: whole(random, 13) }, check),
+    stray: Array.from({ length: whole(random, 3) }, () => one(random, STRAY)),
+    extra: { ...check(), status: "completed" },
+    order: Array.from({ length: 12 }, () => random()),
   };
 }
 
-// Expand the compact replay input into check headers only when running the test.
-const scenario = (/** @type {ReturnType<typeof history>} */ input) => {
-  const { day, quota, count, issues, beforeMs, afterMs } = input;
-  const next = addDays(day, 1);
-  const midnight = Date.parse(pacificDayStartIso(next));
-  const report = {
-    dayKeys: [day, next],
-    today,
-    requirement: { required: true, requiredPerDay: quota },
+/**
+ * @param {History} input
+ * @param {History["checks"][number]} spec
+ * @param {string} checkId
+ */
+function header(input, spec, checkId) {
+  const day = addDays(input.first, spec.day);
+  const start = Date.parse(pacificDayStartIso(day));
+  const length = Date.parse(pacificDayStartIso(addDays(day, 1))) - start;
+  const began = start + Math.min(length - 1, Math.floor(spec.part * length));
+  const iso = (/** @type {number} */ ms) => new Date(ms).toISOString();
+  return {
+    checkId,
+    ...(spec.status ? { status: spec.status } : {}),
+    ...(spec.flowType ? { flowType: spec.flowType } : {}),
+    issueCount: spec.issues,
+    ...(spec.legacy
+      ? { completedAt: iso(began) }
+      : { startedAt: iso(began), completedAt: iso(began + spec.finishMs) }),
+    receivedAt: iso(began + spec.finishMs + 1000),
   };
-  // Pairs of devices can start at the same instant.
-  const checks = Array.from({ length: count }, (_, i) => {
-    const start = midnight - (1 + Math.floor(i / 2)) * 3_600_000;
-    return {
-      checkId: `check-${i}`,
-      status: "completed",
-      startedAt: new Date(start).toISOString(),
-      completedAt: new Date(start + 60_000).toISOString(),
-      issueCount: 0,
-    };
+}
+
+/**
+ * What must be so of any summary at all.
+ * @param {Summary} summary
+ * @param {string[]} dayKeys
+ * @param {string} today
+ * @param {number} perDay
+ */
+function sound({ days, totals }, dayKeys, today, perDay) {
+  assert.deepEqual(
+    days.map((day) => day.date),
+    dayKeys,
+  );
+  for (const day of days) {
+    const { date, required, completed, reports, issueCount } = day;
+    for (const count of [required, completed, reports, issueCount])
+      assert(Number.isInteger(count) && count >= 0, `Bad count on ${date}`);
+    assert(required === 0 || required === perDay, `Bad quota on ${date}`);
+    assert.equal(day.checkIds.length, completed + reports);
+    // The meaning of each status, as the report states it.
+    const status =
+      required === 0
+        ? "exempt"
+        : date > today
+          ? "upcoming"
+          : completed >= required
+            ? "complete"
+            : date === today
+              ? "pending"
+              : completed > 0
+                ? "partial"
+                : "missed";
+    assert.equal(day.status, status, date);
+  }
+
+  // Parts make the whole: the totals are the elapsed days added up, with
+  // credit capped at each day's quota and nothing missed until a day is over.
+  const elapsed = days.filter((day) => day.date <= today);
+  const past = elapsed.filter((day) => day.date < today);
+  const credit = (/** @type {Summary["days"][number]} */ day) =>
+    Math.min(day.completed, day.required);
+  const sum = (
+    /** @type {Summary["days"]} */ list,
+    /** @type {(day: Summary["days"][number]) => number} */ count,
+  ) => list.reduce((total, day) => total + count(day), 0);
+  assert.deepEqual(totals, {
+    possible: sum(elapsed, (day) => day.required),
+    completed: sum(elapsed, credit),
+    recorded: sum(elapsed, (day) => day.completed),
+    missed: sum(past, (day) => day.required - credit(day)),
+    issueCount: sum(elapsed, (day) => day.issueCount),
   });
-  const check = {
-    checkId: "last",
-    status: "completed",
-    flowType: "perimeter",
-    startedAt: new Date(midnight - beforeMs).toISOString(),
-    completedAt: new Date(midnight - 1).toISOString(),
-    receivedAt: new Date(midnight - 1).toISOString(),
-    issueCount: issues,
+  // Every check owed on a past day was either done or missed.
+  assert.equal(
+    sum(past, credit) + totals.missed,
+    sum(past, (day) => day.required),
+  );
+}
+
+/**
+ * Expand the compact replay input into what the handler would pass in.
+ * Every summary made here is checked by `sound`.
+ * @param {History} input
+ */
+function world(input) {
+  const dayKeys = Array.from({ length: input.span }, (_, i) =>
+    addDays(input.first, i),
+  );
+  const todayKey = addDays(input.first, input.today);
+  const { periodStart, periodEnd } = input;
+  const requirement = {
+    required: input.required,
+    requiredPerDay: input.requiredPerDay,
+    ...(periodStart === null
+      ? {}
+      : { periodStart: addDays(input.first, periodStart) }),
+    ...(periodEnd === null
+      ? {}
+      : { periodEnd: addDays(input.first, periodEnd) }),
   };
-  const later = new Date(midnight + afterMs).toISOString();
-  return { report, checks, check, later };
-};
+  const checks = input.checks.map((spec, i) => header(input, spec, `c${i}`));
+  const summarize = (/** @type {any[]} */ list) => {
+    const summary = summarizeCheckDays({
+      checks: list,
+      dayKeys,
+      today: todayKey,
+      requirement,
+    });
+    sound(summary, dayKeys, todayKey, input.requiredPerDay);
+    return summary;
+  };
+  return { checks, summarize, todayKey };
+}
 
-it("records every completed check but only fills the start day's remaining quota", () => {
+/**
+ * Checks that began in the same millisecond may be listed in either order.
+ * @param {Summary} summary
+ */
+function settled({ days, totals }) {
+  return {
+    totals,
+    days: days.map((day) => ({ ...day, checkIds: [...day.checkIds].sort() })),
+  };
+}
+
+it("puts each finished check on the Pacific day it began, and on no other", () => {
   many(history, (input) => {
-    const { count, quota, issues } = input;
-    const { report, checks, check, later } = scenario(input);
-    const before = summarizeCheckDays({ ...report, checks });
-    const after = summarizeCheckDays({ ...report, checks: [...checks, check] });
-    const credit = count < quota ? 1 : 0;
-    assert.deepEqual(before.totals, {
-      possible: 2 * quota,
-      recorded: count,
-      completed: Math.min(count, quota),
-      missed: quota + Math.max(0, quota - count),
-      issueCount: 0,
+    const { checks, summarize } = world(input);
+    const { days } = summarize(checks);
+    days.forEach((day, i) => {
+      const mine = input.checks
+        .map((spec, n) => ({ ...spec, checkId: `c${n}` }))
+        .filter((spec) => spec.status === "completed" && spec.day === i);
+      const reports = mine.filter((spec) => spec.flowType === "single-problem");
+      assert.deepEqual(
+        {
+          completed: day.completed,
+          reports: day.reports,
+          issueCount: day.issueCount,
+          checkIds: [...day.checkIds].sort(),
+        },
+        {
+          completed: mine.length - reports.length,
+          reports: reports.length,
+          issueCount: mine.reduce((total, spec) => total + spec.issues, 0),
+          checkIds: mine.map((spec) => spec.checkId).sort(),
+        },
+        day.date,
+      );
     });
-    assert.deepEqual(after.totals, {
-      ...before.totals,
-      recorded: count + 1,
-      completed: before.totals.completed + credit,
-      missed: before.totals.missed - credit,
-      issueCount: issues,
-    });
-    assert.equal(after.days[0].completed, count + 1);
-    assert.deepEqual(after.days[1], before.days[1]);
+  });
+});
 
-    const overnight = { ...check, completedAt: later, receivedAt: later };
+it("counts the same in any order, with or without stray records", () => {
+  many(history, (input) => {
+    const { checks, summarize } = world(input);
+    const shuffled = checks
+      .map((check, i) => ({ check, key: input.order[i] }))
+      .sort((a, b) => a.key - b.key)
+      .map(({ check }) => check);
+    const expected = settled(summarize(checks));
+    assert.deepEqual(settled(summarize(shuffled)), expected);
     assert.deepEqual(
-      summarizeCheckDays({ ...report, checks: [...checks, overnight] }),
-      after,
+      settled(summarize([...input.stray, ...shuffled, ...input.stray])),
+      expected,
     );
   });
 });
 
-it("counts issues from single reports without crediting reports or unfinished work", () => {
+it("gives one more check to its own day only, and never takes credit away", () => {
   many(history, (input) => {
-    const { report, checks, check } = scenario(input);
-    const before = summarizeCheckDays({ ...report, checks });
-    const single = { ...check, flowType: "single-problem" };
-    const after = summarizeCheckDays({
-      ...report,
-      checks: [...checks, single],
-    });
-    assert.deepEqual(after.totals, {
-      ...before.totals,
-      issueCount: input.issues,
-    });
-    assert.deepEqual(after.days[0], {
-      ...before.days[0],
-      reports: 1,
-      issueCount: input.issues,
-      checkIds: [...before.days[0].checkIds, single.checkId],
-    });
-    assert.deepEqual(after.days[1], before.days[1]);
+    const { checks, summarize, todayKey } = world(input);
+    const before = summarize(checks);
+    const { day: at, issues } = input.extra;
+    const counted = at >= 0 && at < input.span;
+    for (const flowType of ["perimeter", "single-problem"]) {
+      const perimeter = flowType === "perimeter";
+      const extra = { ...header(input, input.extra, "extra"), flowType };
+      const after = summarize([...checks, extra]);
+      if (!counted) {
+        assert.deepEqual(after, before, "A check outside the period counted");
+        continue;
+      }
+      after.days.forEach((day, i) => {
+        if (i !== at) assert.deepEqual(day, before.days[i], day.date);
+      });
+      const was = before.days[at];
+      assert.deepEqual(
+        { ...after.days[at], checkIds: [...after.days[at].checkIds].sort() },
+        {
+          ...was,
+          // Only the status may follow from the new count.
+          status: after.days[at].status,
+          completed: was.completed + (perimeter ? 1 : 0),
+          reports: was.reports + (perimeter ? 0 : 1),
+          issueCount: was.issueCount + issues,
+          checkIds: [...was.checkIds, "extra"].sort(),
+        },
+      );
 
-    const pending = {
-      checkId: "pending",
-      status: "in_progress",
-      startedAt: check.startedAt,
-      issueCount: input.issues,
-    };
-    const mixed = [...checks, single, pending];
-    assert.deepEqual(summarizeCheckDays({ ...report, checks: mixed }), after);
-    const reversed = summarizeCheckDays({ ...report, checks: mixed.reverse() });
-    assert.deepEqual(reversed.totals, after.totals);
-    // Tied timestamps can change display order, never membership or counts.
-    for (const day of [...after.days, ...reversed.days]) day.checkIds.sort();
-    assert.deepEqual(reversed.days, after.days);
+      const elapsed = was.date <= todayKey;
+      assert.deepEqual(after.totals, {
+        ...before.totals,
+        // A single report finds issues but earns no credit.
+        completed: perimeter ? after.totals.completed : before.totals.completed,
+        missed: perimeter ? after.totals.missed : before.totals.missed,
+        recorded: before.totals.recorded + (perimeter && elapsed ? 1 : 0),
+        issueCount: before.totals.issueCount + (elapsed ? issues : 0),
+      });
+      // Never less: a new check earns at most one credit and never a miss.
+      // On a past day the credit is a miss taken back. Today has no misses
+      // yet, and a day still to come has neither.
+      const gained = after.totals.completed - before.totals.completed;
+      const forgiven = before.totals.missed - after.totals.missed;
+      assert(gained === 0 || gained === 1, `Credit moved by ${gained}`);
+      assert.equal(forgiven, was.date < todayKey ? gained : 0);
+      if (!elapsed) assert.equal(gained, 0, "Credit for a day not yet begun");
+    }
   });
 });
+
+const today = "2027-01-04";
 
 it("keeps historical quotas through gaps, cancellations and a change tomorrow", () => {
   const dayKeys = Array.from({ length: 8 }, (_, i) => addDays(today, i - 5));

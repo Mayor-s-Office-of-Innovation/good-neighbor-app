@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { many, one, whole } from "../../test-support/fuzz.js";
+import { junk, many, one, whole } from "../../test-support/fuzz.js";
 import { actionsEscalationsV4Catalog } from "./actions-escalations-v4.js";
 import { activeCatalog } from "./catalog-registry.js";
 import { evaluateCondition } from "./evaluator.js";
@@ -110,6 +110,81 @@ for (const catalog of [activeCatalog(), actionsEscalationsV4Catalog]) {
         );
       },
     );
+
+    it("reads a category name whatever its case and spacing", () => {
+      many(scenario, ({ condition, answers, reportedAt }) => {
+        const loose = `\t${condition.category.toUpperCase().replaceAll(" ", "  \n")} `;
+        for (const supplied of [{}, answers]) {
+          const input = { catalog, reportedAt, answers: supplied };
+          assert.deepEqual(
+            evaluateCondition({
+              ...input,
+              condition: { ...condition, category: loose },
+            }),
+            evaluateCondition({ ...input, condition }),
+          );
+        }
+      });
+    });
+
+    it("answers a junk condition with a decision or a hand-off, never an exception", () => {
+      many(
+        (random) => {
+          const good = scenario(random);
+          // Each part is sound seven times in ten, so most cases get past
+          // the first check and some are wrong in two places at once.
+          const some = (/** @type {unknown} */ value) =>
+            random() < 0.7 ? value : junk(random);
+          return {
+            policyVersion,
+            condition: {
+              category: some(good.condition.category),
+              severity: some(good.condition.severity),
+            },
+            reportedAt: some(good.reportedAt),
+            answers: Object.fromEntries(
+              keys
+                .filter(() => random() < 0.8)
+                .map((key) => [key, some(good.answers[key])]),
+            ),
+          };
+        },
+        ({ condition, reportedAt, answers }) => {
+          /** @type {any} */
+          const input = { catalog, condition, reportedAt, answers };
+          const result = evaluateCondition(input);
+          assert.deepEqual(evaluateCondition(input), result, "same twice");
+          const { category, severity } = condition;
+          switch (result.kind) {
+            case "no_guidance":
+              assert(!(Number(severity) > 0), "guidance withheld");
+              break;
+            case "manual_review":
+              break;
+            case "needs_answer":
+              assert(!Object.hasOwn(answers, result.question.key));
+              assert.equal(typeof category, "string");
+              break;
+            case "outcome": {
+              // Guidance is only ever given for a rule the condition meets.
+              assert.equal(typeof category, "string");
+              assert.equal(result.rule.category, result.category);
+              const { min, max } = result.rule.severity;
+              assert(Number(severity) >= min && Number(severity) <= max);
+              break;
+            }
+            default:
+              assert.fail(`Unknown kind: ${JSON.stringify(result)}`);
+          }
+          if (typeof category !== "string" && result.kind !== "no_guidance")
+            assert.deepEqual(result, {
+              kind: "manual_review",
+              reason: "unresolved_category",
+              category,
+            });
+        },
+      );
+    });
 
     it("returns no guidance at zero severity before resolving the category", () => {
       const labels = [
