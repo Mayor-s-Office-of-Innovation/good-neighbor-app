@@ -1063,7 +1063,7 @@ describe("invitation directory lookup", () => {
     expect(ddbSend).not.toHaveBeenCalled();
   });
 
-  it("accepts equivalent phone formatting while preserving profile identity conflicts", async () => {
+  it("accepts edits to an uninvited directory contact and protects an invited contact", async () => {
     const profile = {
       pk: "ADMIN_DIRECTORY#PROGRAM_MANAGERS",
       sk: "MANAGER#alex@example.org",
@@ -1085,11 +1085,33 @@ describe("invitation directory lookup", () => {
       phone: "+1 (415) 555-0100",
       role: "compliance-supervisor",
     };
-    expect((await call(inviteAdminUser, event(body))).statusCode).toBe(201);
-    ddbSend.mockResolvedValueOnce({ Item: profile });
+    const edits = {
+      ...body,
+      editDirectoryProfile: true,
+      firstName: "Avery",
+      phone: "415-555-0199",
+      departmentId: "department-2",
+      departmentName: "Test department",
+    };
+    expect((await call(inviteAdminUser, event(edits))).statusCode).toBe(201);
+    const update = ddbSend.mock.calls.find(
+      ([command]) => command instanceof UpdateCommand,
+    )?.[0];
+    if (!(update instanceof UpdateCommand))
+      throw new Error("Directory update missing");
+    expect(update.input.Key).toEqual({ pk: profile.pk, sk: profile.sk });
+    expect(update.input.ExpressionAttributeValues).toMatchObject({
+      ":firstName": edits.firstName,
+      ":phone": edits.phone,
+      ":department": edits.departmentId,
+      ":departmentName": edits.departmentName,
+    });
+    ddbSend.mockResolvedValueOnce({
+      Item: { ...profile, cognitoSubject: "alex-sub" },
+    });
     const conflict = await call(
       inviteAdminUser,
-      event({ ...body, firstName: "Different" }),
+      event({ ...body, editDirectoryProfile: true, firstName: "Different" }),
     );
     expect(conflict.statusCode).toBe(409);
     expect(JSON.parse(String(conflict.body))).toEqual({

@@ -25,6 +25,7 @@ const managers = /^providers\/v1\/manager-memberships$/;
 
 /** The Provider page's reads and its manager writes; any other request fails a page test. */
 const providerCalls = [
+  /^GET training\?attendance=[^&]+$/,
   /^GET providers\/[^/]+$/,
   /^GET providers\/[^/]+\/(manager-memberships|grants)$/,
   /^GET people$/,
@@ -363,7 +364,12 @@ test("the manager record saves edits and reinstates a former manager", async () 
     pageText().includes(t("admin.providerManagers.noAssignedProvider")),
   );
   assert.ok(missing("[data-transfer-provider-manager]"));
+  const draft =
+    '#provider-manager-record-form [name="provider-manager-first-name"]';
+  await fill(draft, "Draft Manager Name");
   await click("[data-provider-manager-status='m2']");
+  assert.equal($(draft).value, "Draft Manager Name");
+  assert.equal(save().disabled, false);
   assert.ok(!missing("[data-transfer-provider-manager]"));
   assert.equal(api.calls("POST", /m2\/reinstate$/).length, 1);
 });
@@ -424,7 +430,16 @@ test("transferring a manager needs their email, then opens the new record", asyn
     t("admin.relationships.confirmationMismatch"),
   );
   await fillIn(form, "confirmation", "ALEX@example.org ");
+  const draft =
+    '#provider-manager-record-form [name="provider-manager-first-name"]';
+  await fill(draft, "Unsaved first name");
   await click(`${form} button[type='submit']`);
+  assert.equal($("#site-unsaved-dialog").open, true);
+  await click('#site-unsaved-dialog button[value="keep"]');
+  assert.equal($(draft).value, "Unsaved first name");
+  assert.deepEqual(api.calls("POST", /transfer$/), []);
+  await click(`${form} button[type='submit']`);
+  await click('#site-unsaved-dialog button[value="discard"]');
   assert.equal(url(), "/provider-managers/v2/m5");
   assert.equal(heading(), "Alex Example");
   assert.deepEqual(

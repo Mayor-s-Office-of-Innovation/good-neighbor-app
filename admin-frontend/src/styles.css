@@ -610,6 +610,18 @@ insights-raw-list
   width: auto;
 }
 
+[data-assigned-site-search] {
+  margin-block: var(--wa-space-m);
+}
+
+[data-show-all-assigned-sites] {
+  margin-block-start: var(--wa-space-m);
+}
+
+[data-show-all-assigned-sites][hidden] {
+  display: none;
+}
+
 .manager-site-options {
   border-top: 1px solid var(--line);
 }
@@ -806,7 +818,13 @@ h3 {
   padding-top: 24px;
 }
 
+.site-record:has(.site-access) {
+  max-width: none;
+}
+
 .site-page .site-access {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   border-top: 0;
   padding-top: 0;
 }
@@ -2385,6 +2403,10 @@ app-toasts {
   .provider-manager-summary {
     flex-direction: column;
   }
+}
+
+.places-modal[data-311-list] {
+  width: min(38rem, calc(100vw - 32px));
 }
 
 .site-311-help {

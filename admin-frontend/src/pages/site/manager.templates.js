@@ -1,3 +1,5 @@
+import { trainingAttendancePanel } from "../training/training-progress.js";
+import { managerAssignmentSearch } from "./manager-assignment-search.templates.js";
 // HTML for the Site manager record and a Site's manager list. The Site record
 // and Site access tab reuse siteManagersEditorView and managerMembershipList.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -66,36 +68,17 @@ export function siteManagersEditorView(state) {
     ${
       canEditSite(state)
         ? `<form id="manager-membership-form" class="inline-form manager-membership-form">
-      <div class="manager-assignment-search">
-        <wa-input data-manager-search type="search" label="${escapeHtml(managerPrompt)}" placeholder="${escapeHtml(t("admin.siteManagers.searchPlaceholder"))}" autocomplete="off" with-clear></wa-input>
-        <input type="hidden" name="manager-user-id" value="">
-        <p class="muted" role="status" data-manager-search-status></p>
-        <ul class="manager-search-results" data-manager-search-results hidden>
-          ${availableManagers
-            .map((user) => {
-              const name =
-                [user.firstName, user.lastName].filter(Boolean).join(" ") ||
-                user.name ||
-                user.email;
-              return `<li hidden><button class="btn-outline" type="button" data-manager-option="${escapeHtml(user.userId)}" data-manager-search-text="${escapeHtml(`${name} ${user.email || ""}`.toLocaleLowerCase())}">${escapeHtml(name)} — ${escapeHtml(user.email || "")}</button></li>`;
-            })
-            .join("")}
-        </ul>
-      </div>
-      <div class="manager-membership-actions" data-manager-membership-actions hidden>
-        <button class="btn-primary" type="submit">${escapeHtml(t("admin.siteManagers.assignToSite"))}</button>
-        <button class="btn-outline" type="button" data-cancel-manager-assignment>${escapeHtml(t("common.cancel"))}</button>
-      </div>
+      ${managerAssignmentSearch(availableManagers, state.providerManagerAssignments, managerPrompt, t("admin.siteManagers.assignToSite"))}
     </form>`
         : ""
     }
-    ${canEditSite(state) ? newSiteManagerDialog(state.capabilities.createEntities === true) : ""}
+    ${canEditSite(state) ? newSiteManagerDialog() : ""}
 
     ${removeManagerMembershipDialog(state.managerMembershipRemovalTarget, state.site.name)}
   </section>`;
 }
 
-function newSiteManagerDialog(supervisor) {
+function newSiteManagerDialog() {
   return `<dialog id="new-site-manager-dialog" class="places-modal" aria-labelledby="new-site-manager-title">
     <form id="new-site-manager-form" class="places-modal__card site-details-form">
       <h2 id="new-site-manager-title">${escapeHtml(t("admin.siteManagers.newTitle"))}</h2>
@@ -103,7 +86,6 @@ function newSiteManagerDialog(supervisor) {
       ${formInput("new-manager-last-name", t("admin.programs.lastName"), "", { required: true, autocomplete: "family-name" })}
       ${phoneInput("new-manager-phone", t("admin.programs.phone"), "", { required: true, type: "tel", autocomplete: "tel" })}
       ${formInput("new-manager-email", t("admin.programs.email"), "", { required: true, type: "email", autocomplete: "email" })}
-      ${supervisor ? sharedPersonEmailOption() : ""}
       <wa-checkbox name="email-enrollment-link">${escapeHtml(t("admin.enrollment.emailOnCreation"))}</wa-checkbox>
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit">${escapeHtml(t("common.save"))}</button>
@@ -111,10 +93,6 @@ function newSiteManagerDialog(supervisor) {
       </div>
     </form>
   </dialog>`;
-}
-
-function sharedPersonEmailOption() {
-  return `<wa-checkbox name="allow-shared-person-email">${escapeHtml(t("admin.managers.allowSharedEmail"))}</wa-checkbox>`;
 }
 
 /** @param {any[]} memberships @param {string} siteId @param {boolean} [editing] @param {boolean} [canManage] */
@@ -161,11 +139,13 @@ function removeManagerMembershipDialog(membership, siteName) {
 
 function archivePersonDialog() {
   return `<dialog id="archive-person-dialog" class="places-modal" aria-labelledby="archive-person-title" aria-describedby="archive-person-copy">
-    <form method="dialog" class="places-modal__body">
-      <h2 class="places-modal__title" id="archive-person-title">${escapeHtml(t("admin.managers.archivePerson"))}</h2>
-      <p class="places-modal__text" id="archive-person-copy">${escapeHtml(t("admin.managers.archiveHelp"))}</p>
-      <div class="row">
-        <button class="btn-secondary" value="cancel" autofocus>${escapeHtml(t("common.cancel"))}</button>
+    <form class="places-modal__card" method="dialog">
+      <div class="places-modal__copy">
+        <h2 class="places-modal__title" id="archive-person-title">${escapeHtml(t("admin.managers.archivePerson"))}</h2>
+        <p class="places-modal__text" id="archive-person-copy">${escapeHtml(t("admin.managers.archiveHelp"))}</p>
+      </div>
+      <div class="places-modal__actions">
+        <button class="btn-outline" value="cancel" autofocus>${escapeHtml(t("common.cancel"))}</button>
         <button class="btn-danger" value="confirm">${escapeHtml(t("admin.managers.archivePerson"))}</button>
       </div>
     </form>
@@ -201,7 +181,8 @@ export function siteManagerEditorView(state, manager) {
       ${canArchive ? `<button class="btn-danger" type="button" data-archive-person>${escapeHtml(t("admin.managers.archivePerson"))}</button>` : ""}
       ${isNew || manager?.personId ? "" : `<button class="btn-danger" type="button" data-remove-site-manager>${escapeHtml(t("admin.managers.deleteRecord"))}</button>`}
     </div>
-    <form id="site-manager-record-form" class="site-details-form" data-read-only="${!canEditSiteManager(state)}" data-dirty-form data-return-site="${escapeHtml(returnSite)}">
+    ${isNew ? "" : trainingAttendancePanel(manager?.personId)}
+    <form id="site-manager-record-form" data-new-manager="${isNew}" class="site-details-form" data-read-only="${!canEditSiteManager(state)}" data-dirty-form data-return-site="${escapeHtml(returnSite)}">
       <fieldset>
         <legend>Manager details</legend>
         <wa-select name="manager-program-id" label="${escapeHtml(t("admin.relationships.primaryProgram"))}" placeholder="${escapeHtml(t("admin.relationships.none"))}" ${assignmentDisabled}><wa-option value="" ${programId ? "" : "selected"}>${escapeHtml(t("admin.relationships.none"))}</wa-option>${programs.map((program) => `<wa-option value="${escapeHtml(program.programId)}" ${program.programId === programId ? "selected" : ""}>${escapeHtml(program.name)}</wa-option>`).join("")}</wa-select>
@@ -218,25 +199,35 @@ export function siteManagerEditorView(state, manager) {
           ${formInput("manager-last-name", "Last name", manager?.lastName || "", { required: true, autocomplete: "family-name" })}
           ${phoneInput("manager-phone", "Contact phone", manager?.phone || "", { extension: manager?.phoneExtension, extensionName: "manager-phone-extension", required: !manager || Boolean(manager.phone), type: "tel", autocomplete: "tel" })}
           ${formInput("manager-email", "Contact email", manager?.email || "", { required: true, type: "email", autocomplete: "email", disabled: !canManageAssignments })}
-          ${isNew && canManageAssignments ? sharedPersonEmailOption() : ""}
         </div>
       </fieldset>
       <fieldset>
         <legend>Assigned sites</legend>
         <p class="muted">${escapeHtml(t("admin.relationships.assignmentHelp"))}</p>
+        <wa-input data-assigned-site-search type="search" label="${escapeHtml(t("admin.managers.searchSites"))}" autocomplete="off" with-clear></wa-input>
         <div class="manager-site-options">
           ${sites
             .map((site) => {
-              const matches = true;
-              return `<label class="manager-site-option" data-manager-site-program="${escapeHtml(site.leadProgramId || "")}" ${matches ? "" : "hidden"}><wa-checkbox name="manager-site-id" value="${escapeHtml(site.siteId)}" ${assigned.has(site.siteId) ? "checked" : ""} ${matches && canManageAssignments ? "" : "disabled"}>${escapeHtml(siteLabel(site))}</wa-checkbox></label>`;
+              const providerId =
+                site.providerId ||
+                state.programs.find(
+                  (program) => program.programId === site.leadProgramId,
+                )?.providerId ||
+                "";
+              const matches =
+                !manager?.primaryProviderId ||
+                providerId === manager.primaryProviderId ||
+                assigned.has(site.siteId);
+              return `<label class="manager-site-option" data-site-provider="${escapeHtml(providerId)}" data-site-search-text="${escapeHtml(siteLabel(site).toLocaleLowerCase())}" data-originally-assigned="${assigned.has(site.siteId)}" ${matches ? "" : "hidden"}><wa-checkbox name="manager-site-id" value="${escapeHtml(site.siteId)}" ${assigned.has(site.siteId) ? "checked" : ""} ${canManageAssignments ? "" : "disabled"}>${escapeHtml(siteLabel(site))}</wa-checkbox></label>`;
             })
             .join("")}
           <p class="empty-state" data-manager-sites-empty ${sites.length ? "hidden" : ""}>${escapeHtml(t("admin.relationships.noSites"))}</p>
         </div>
+        <button class="btn-secondary" type="button" data-show-all-assigned-sites hidden>${escapeHtml(t("admin.insights.showAll"))}</button>
       </fieldset>
       ${state.siteSaveMessage ? `<p class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}
       <div class="row">
-        <button class="btn-primary" type="submit" data-save-button disabled>${isNew ? "Add manager" : "Save changes"}</button>
+        <button class="btn-primary" type="submit" data-save-button disabled>${escapeHtml(t(isNew ? "admin.managers.addManager" : "admin.managers.saveChanges"))}</button>
         ${returnSite ? `<a class="btn-secondary" href="/sites/${encodeURIComponent(returnSite)}?section=details" data-route>${escapeHtml(t("common.cancel"))}</a>` : ""}
       </div>
     </form>

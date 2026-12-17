@@ -367,7 +367,7 @@ export const inviteAdminUser = (event) =>
       }),
     );
     const directory = directoryResult.Item;
-    if (
+    const changedProfile =
       directory &&
       (clean(directory.firstName).toLocaleLowerCase("en-US") !==
         firstName.toLocaleLowerCase("en-US") ||
@@ -378,11 +378,15 @@ export const inviteAdminUser = (event) =>
           toCognitoPhoneNumber(directory.phone) !== cognitoPhoneNumber) ||
         (departmentId &&
           clean(directory.departmentId) &&
-          clean(directory.departmentId) !== departmentId))
-    ) {
+          clean(directory.departmentId) !== departmentId));
+    const canEditDirectory =
+      body.editDirectoryProfile === true &&
+      directory &&
+      !directory.cognitoSubject;
+    if (changedProfile && !canEditDirectory)
       return jsonResponse(409, { error: "compliance_profile_conflict" });
-    }
     let created = false;
+    let applyDirectoryEdits = false;
     let shouldAssignRole = true;
     let effectiveRole = role;
     let invitationStatus = "invited";
@@ -403,10 +407,25 @@ export const inviteAdminUser = (event) =>
         }),
       );
       created = true;
+      applyDirectoryEdits = Boolean(canEditDirectory);
     } catch (error) {
       if (!(error instanceof Error) || error.name !== "UsernameExistsException")
         throw error;
       existingUser = await getUser(pool, email);
+      if (
+        canEditDirectory &&
+        existingUser.UserStatus === "FORCE_CHANGE_PASSWORD"
+      ) {
+        // Recover an interrupted directory sync when the pending Cognito
+        // account already has the submitted identity. Never edit Cognito here.
+        const identity = attributes(existingUser);
+        applyDirectoryEdits =
+          identity.given_name === firstName &&
+          identity.family_name === lastName &&
+          identity.phone_number === cognitoPhoneNumber;
+      }
+      if (changedProfile && !applyDirectoryEdits)
+        return jsonResponse(409, { error: "compliance_profile_conflict" });
       const existingGroups = await groupsForUser(pool, email);
       if (existingUser.Enabled === false)
         return jsonResponse(409, { error: "admin_user_exists" });
@@ -422,7 +441,9 @@ export const inviteAdminUser = (event) =>
           existingUser.UserStatus === "FORCE_CHANGE_PASSWORD"
             ? "resent"
             : "active";
-        if (invitationStatus === "resent") {
+        if (invitationStatus === "resent" && applyDirectoryEdits) {
+          invitationStatus = "invited";
+        } else if (invitationStatus === "resent") {
           await cognito.send(
             new AdminCreateUserCommand({
               UserPoolId: pool,
@@ -490,17 +511,38 @@ export const inviteAdminUser = (event) =>
           TableName: getDynamoTableName(),
           Key: { pk: directory.pk, sk: directory.sk },
           UpdateExpression:
-            "SET cognitoSubject = :subject, cognitoRole = :role, phone = :phone, phoneExtension = :extension, departmentId = :department, departmentName = :departmentName, updatedAt = :now",
+            "SET cognitoSubject = :subject, cognitoRole = :role, phone = :phone, phoneExtension = :extension, departmentId = :department, departmentName = :departmentName, updatedAt = :now" +
+            (applyDirectoryEdits
+              ? ", firstName = :firstName, lastName = :lastName, #name = :name"
+              : ""),
+          ...(applyDirectoryEdits
+            ? { ExpressionAttributeNames: { "#name": "name" } }
+            : {}),
           ConditionExpression:
             "attribute_exists(pk) AND (attribute_not_exists(cognitoSubject) OR cognitoSubject = :subject)",
           ExpressionAttributeValues: {
+            ...(applyDirectoryEdits
+              ? {
+                  ":firstName": firstName,
+                  ":lastName": lastName,
+                  ":name": `${firstName} ${lastName}`,
+                }
+              : {}),
             ":subject": cognitoSubject,
             ":role": effectiveRole,
             ":phone": phone || clean(directory.phone),
-            ":extension": phoneExtension || clean(directory.phoneExtension),
-            ":department": departmentId || clean(directory.departmentId),
-            ":departmentName":
-              departmentName || clean(directory.departmentName),
+            ":extension": applyDirectoryEdits
+              ? phoneExtension
+              : phoneExtension || clean(directory.phoneExtension),
+            ":department": applyDirectoryEdits
+              ? departmentId
+              : departmentId || clean(directory.departmentId),
+            ":departmentName": applyDirectoryEdits
+              ? departmentName ||
+                (departmentId === clean(directory.departmentId)
+                  ? clean(directory.departmentName)
+                  : "")
+              : departmentName || clean(directory.departmentName),
             ":now": now,
           },
         }),

@@ -38,14 +38,18 @@ export async function loadProgramStaff(program, api, concurrency) {
         (site) =>
           site.status !== "inactive" &&
           site.leadProgramId === program.programId &&
-          site.assignments.some(
-            (assignment) =>
+          site.assignments.some((assignment) => {
+            if (assignment.personId && user.personId)
+              return assignment.personId === user.personId;
+            return (
               assignment.userId === user.userId ||
-              (!assignment.userId &&
+              (!assignment.personId &&
+                !assignment.userId &&
                 user.email &&
                 String(assignment.email || "").toLowerCase() ===
-                  String(user.email).toLowerCase()),
-          ),
+                  String(user.email).toLowerCase())
+            );
+          }),
       ),
     }))
     .sort((a, b) =>

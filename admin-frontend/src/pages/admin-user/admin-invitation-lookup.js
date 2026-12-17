@@ -48,6 +48,12 @@ export function bindAdminInvitationLookup(form, lookup, t) {
       clearFilled();
       updateExtension();
       announce("admin.users.lookupLoading");
+      const startingValues = new Map(
+        fields.map((name) => [
+          name,
+          form.querySelector(`[name="${name}"]`).value,
+        ]),
+      );
       const current = { email: target, promise: null };
       request = current;
       current.promise = Promise.resolve()
@@ -73,6 +79,7 @@ export function bindAdminInvitationLookup(form, lookup, t) {
             }
             for (const name of fields) {
               const input = form.querySelector(`[name="${name}"]`);
+              if (input.value !== startingValues.get(name)) continue;
               input.value = profile[name] || "";
               filled[name] = input.value;
             }

@@ -1101,7 +1101,13 @@ resource "aws_dynamodb_table" "app" {
 }
 
 resource "aws_cognito_user_pool" "users" {
-  name = "${local.name_prefix}-users"
+  name           = "${local.name_prefix}-users"
+  user_pool_tier = "PLUS"
+
+  # Record authentication events without enforcing risk-based sign-in decisions.
+  user_pool_add_ons {
+    advanced_security_mode = "AUDIT"
+  }
 
   deletion_protection = var.environment == "prod" ? "ACTIVE" : "INACTIVE"
   # "ON" = MFA required for every sign-in; users must enroll TOTP on first login.

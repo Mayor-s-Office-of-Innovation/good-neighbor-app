@@ -1,3 +1,5 @@
+import { trainingAttendancePanel } from "../training/training-progress.js";
+import { managerRoles } from "../person-roles.js";
 import { providerManagerPath } from "../../provider-manager-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml, formatTimestamp } from "../../dom.js";
@@ -61,6 +63,7 @@ export function providerView(state) {
     <nav class="entity-tabs" aria-label="${escapeHtml(t("admin.providerManagers.providerTabs"))}">
       <a href="/providers/${encodeURIComponent(provider.providerId)}?section=details" data-route ${access ? "" : 'aria-current="page"'}>${escapeHtml(t("admin.providerManagers.providerDetails"))}</a>
       ${state.capabilities.manageProviderManagers ? `<a href="/providers/${encodeURIComponent(provider.providerId)}?section=access" data-route ${access ? 'aria-current="page"' : ""}>${escapeHtml(t("admin.providerManagers.appAccess"))}</a>` : ""}
+      <a href="/training?view=progress&amp;provider=${encodeURIComponent(provider.providerId)}" data-route>${escapeHtml(t("training.progress"))}</a>
     </nav>
     ${
       access
@@ -77,7 +80,7 @@ export function providerView(state) {
     <section class="subsection" aria-labelledby="provider-programs-title">
       <div class="panel__head">
         <h2 id="provider-programs-title">Programs</h2>
-        <a class="btn-link" href="/programs/new?providerId=${encodeURIComponent(provider.providerId)}&returnTo=provider" data-route>Create a new program</a>
+        <a class="btn-primary" href="/programs/new?providerId=${encodeURIComponent(provider.providerId)}&returnTo=provider" data-route>${escapeHtml(t("admin.programs.createNew"))}</a>
       </div>
       ${linkedPrograms.length ? `<ul class="site-directory-list">${linkedPrograms.map((program) => `<li><a class="site-directory-row" href="/programs/${encodeURIComponent(program.programId)}" data-route><span class="site-directory-row__text"><strong>${escapeHtml(program.name)}</strong><span>Program</span></span><span class="site-directory-row__caret" aria-hidden="true">›</span></a></li>`).join("")}</ul>` : '<p class="empty-state">No programs are linked to this provider.</p>'}
       <form id="provider-program-form" data-provider-program-form class="inline-form">
@@ -116,7 +119,7 @@ function providerManagerPanel(state) {
       )
       .map(
         (person) =>
-          `<wa-option value="${escapeHtml(person.personId)}">${escapeHtml(person.name)} · ${escapeHtml(person.email)}</wa-option>`,
+          `<wa-option value="${escapeHtml(person.personId)}">${escapeHtml([person.name, ...managerRoles(person, state.providerManagerAssignments), person.email].filter(Boolean).join(" · "))}</wa-option>`,
       )
       .join(
         "",
@@ -156,6 +159,7 @@ export function providerManagerDetailView(state, membershipId) {
     return `<p role="alert">${escapeHtml(t("admin.providerManagers.notFound"))}</p>`;
   return `<section class="site-page site-record"><nav class="entity-breadcrumb" aria-label="${escapeHtml(t("admin.breadcrumb.label"))}"><a href="/provider-managers" data-route>${escapeHtml(t("admin.providerManagers.title"))}</a><span aria-hidden="true"> › </span><a href="/providers/${encodeURIComponent(state.provider.providerId)}?section=details" data-route>${escapeHtml(state.provider.name)}</a></nav>
     <h1 tabindex="-1">${escapeHtml(manager.name)}</h1>
+    ${trainingAttendancePanel(manager.personId)}
     ${(state.people || []).some((person) => person.personId === manager.personId) ? `<a class="btn-link" href="/managers/${encodeURIComponent(manager.personId)}" data-route>${escapeHtml(t("admin.managers.personProfile"))}</a>` : ""}
     <form id="provider-manager-record-form" class="site-details-form" data-provider-manager-form data-dirty-form>
       <h2>${escapeHtml(t("admin.providerManagers.details"))}</h2>

@@ -3,6 +3,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import {
   create311Batch,
+  match311Sites,
   stage311,
   save311Batch,
   review311Draft,
@@ -138,4 +139,19 @@ test("a second save and checkbox edits are blocked while saving", async () => {
   gate.resolve();
   await pending;
   assert.equal(batch.saving, false);
+});
+
+test("site list resolves unique names or addresses, deduplicates, and reports unresolved entries", () => {
+  const a = { ...site("a"), name: "Harbor", address: "100 Test St." };
+  const b = { ...site("b"), name: "Harbor", address: "200 Test St." };
+  const inactive = { ...site("c"), name: "Closed", status: "inactive" };
+  const result = match311Sites(
+    [a, b, inactive],
+    "Harbor\n 100 TEST St \n100 Test St.\n200 Test St.\nClosed",
+  );
+  assert.deepEqual(result, {
+    sites: [a, b],
+    unmatched: ["Closed"],
+    ambiguous: ["Harbor"],
+  });
 });

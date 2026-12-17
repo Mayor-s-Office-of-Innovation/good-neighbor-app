@@ -53,7 +53,7 @@ it("prefers active Provider assignments and combines historical memberships", as
   expect(JSON.parse(result.body)).toMatchObject({
     people: [person],
     providerManagerAssignments: [
-      { providerId: "one", status: "active" },
+      { personId: person.personId, providerId: "one", status: "active" },
       { providerId: "two", status: "inactive" },
     ],
   });

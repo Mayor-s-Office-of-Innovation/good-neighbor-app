@@ -136,6 +136,12 @@ test("walk-in searches use existing records and keep the address inside Site cre
     provider.name,
   );
   expect($("[data-walk-in-record=program] wa-input").value).toBe(program.name);
+  await click('[data-training-toggle] [role="switch"]');
+  $("[data-training-close-dialog]").close("closed");
+  await waitFor(() => document.querySelector("#site-unsaved-dialog[open]"));
+  await click('#site-unsaved-dialog button[value="keep"]');
+  expect(api.calls("POST", /^training$/)).toHaveLength(0);
+  expect($("[data-walk-in-record=program] wa-input").value).toBe(program.name);
   expect($("[data-walk-in-record=siteName] wa-input").required).toBe(true);
   await click("[data-walk-in-record=siteName] [data-record-browse]");
   expect(
@@ -596,6 +602,7 @@ test("shows roster attendance beside the total and asks before closing check-in"
   );
   const toggle = '[data-training-toggle] [role="switch"]';
   expect($(toggle).getAttribute("aria-checked")).toBe("true");
+  await fill('wa-textarea[name="text"]', "Draft training note");
   await click(toggle);
   expect($("[data-training-close-dialog] h2").textContent).toBe(
     t("training.confirmCloseTitle"),
@@ -611,8 +618,10 @@ test("shows roster attendance beside the total and asks before closing check-in"
       document.querySelector(toggle)?.getAttribute("aria-checked") === "false",
   );
   expect(api.calls("POST", /^training$/)[0].body.status).toBe("closed");
+  expect($('wa-textarea[name="text"]').value).toBe("Draft training note");
   await click(toggle);
   expect($(toggle).getAttribute("aria-checked")).toBe("true");
+  expect($('wa-textarea[name="text"]').value).toBe("Draft training note");
 });
 
 test.each([
@@ -1336,4 +1345,249 @@ test("reads implicit spreadsheet coordinates and keeps explicit gaps", async () 
   );
   const { rows } = await readWorkbook(zip([...files]));
   expect(rows).toEqual([["A", "B"], [], [undefined, "C"], ["D", "E"]]);
+});
+
+test("progress links from the provider comparison to individual check-in dates", async () => {
+  const provider = {
+    providerId: "sample",
+    name: "Sample Provider",
+    count: 1,
+    latest: "2026-11-02T20:00:00.000Z",
+  };
+  await mountAdmin("/training?view=progress", {
+    setup: (mock) => {
+      mock.on("GET", /^training\?progress=1/, ({ search }) => ({
+        json: {
+          providers: [
+            {
+              ...provider,
+              people: new URLSearchParams(search).has("provider")
+                ? [
+                    {
+                      personId: "sample-person",
+                      name: "Sample Person",
+                      latest: provider.latest,
+                    },
+                  ]
+                : [],
+            },
+          ],
+        },
+      }));
+    },
+  });
+  await click(
+    'training-page a[href="/training?view=progress&provider=sample"]',
+  );
+  await waitFor(() =>
+    document.querySelector('training-page a[href="/managers/sample-person"]'),
+  );
+  expect($('training-page a[href="/managers/sample-person"]').textContent).toBe(
+    "Sample Person",
+  );
+});
+
+test("Progress finds a site and sorts site counts in both directions", async () => {
+  await mountAdmin("/training?view=progress", {
+    setup: (mock) => {
+      mock.on("GET", /^training\?progress=1$/, {
+        json: {
+          providers: [],
+          sites: [
+            { siteId: "a", name: "Alpha", count: 1 },
+            { siteId: "b", name: "Bravo", count: 3 },
+            { siteId: "c", name: "Charlie", count: 0 },
+          ],
+        },
+      });
+    },
+  });
+  const visibleSites = () =>
+    [...document.querySelectorAll("tbody tr:not([hidden]) a")].map(
+      (link) => link.textContent,
+    );
+  await waitFor(() => document.querySelector("[data-sort-count]"));
+  await click("[data-sort-count]");
+  expect(visibleSites()).toEqual(["Bravo", "Alpha", "Charlie"]);
+  await click("[data-sort-count]");
+  expect(visibleSites()).toEqual(["Charlie", "Alpha", "Bravo"]);
+  await fill("[data-progress-search]", "BRAV");
+  expect(visibleSites()).toEqual(["Bravo"]);
+});
+
+test.each([false, true])(
+  "a roster check-in prompts only for an ambiguous directory match (%s)",
+  async (ambiguous) => {
+    const details = {
+      firstName: "Sample",
+      lastName: "Manager",
+      email: "shared@example.invalid",
+      phone: "+1 (415) 555-0100",
+      role: "Site manager",
+      provider: "Example Provider",
+      program: "Example Program",
+      siteName: "Example Site",
+      siteId: "s1",
+      providerId: "v1",
+      programId: "p1",
+    };
+    const roster = [{ id: "rostered", details: [details] }];
+    const candidates = [
+      {
+        personId: "person-1",
+        firstName: "Sample",
+        lastName: "One",
+        email: details.email,
+        primaryProviderId: "v1",
+      },
+      {
+        personId: "person-2",
+        firstName: "Sample",
+        lastName: "Two",
+        email: details.email,
+        primaryProviderId: "v2",
+      },
+    ];
+    const { api } = await mountAdmin(`/training/${session.id}`, {
+      setup: (mock) => {
+        mock.on("GET", /^training\/.*\?roster=1$/, { json: { roster } });
+        mock.on("GET", /^training\/.*\?managers=1$/, {
+          json: { managers: [] },
+        });
+        mock.on("GET", /^training\/.*\?targets=1$/, {
+          json: {
+            providers: [
+              { providerId: "v1", name: details.provider },
+              { providerId: "v2", name: "Other Provider" },
+            ],
+            sites: [
+              {
+                siteId: "s1",
+                name: details.siteName,
+                providerId: "v1",
+                leadProgramId: "p1",
+              },
+            ],
+          },
+        });
+        mock.on("GET", /^sites\/s1\?view=settings$/, {
+          json: {
+            items: [{ sk: "#META", providerId: "v1", leadProgramId: "p1" }],
+          },
+        });
+        mock.on("GET", /^programs$/, {
+          json: {
+            programs: [
+              { programId: "p1", name: details.program, providerId: "v1" },
+            ],
+          },
+        });
+        mock.on("GET", /^training\/[^?]+$/, {
+          json: { session, attendees: [], notes: [] },
+        });
+        mock.on("POST", /^training$/, ({ body }) =>
+          ambiguous && !body.personId
+            ? {
+                status: 409,
+                json: { error: "training_roster_person_ambiguous", candidates },
+              }
+            : {
+                json: {
+                  attendee: {
+                    id: "rostered",
+                    personId: body.personId ?? "person-1",
+                  },
+                },
+              },
+        );
+      },
+    });
+    await waitFor(() => document.querySelector('wa-input[name="search"]'));
+    await fill('wa-input[name="search"]', "Sample");
+    await click('[data-action="review"]');
+    await waitFor(() => document.querySelector('[data-form="checkIn"]'));
+    await waitFor(
+      () => !$('[data-form="checkIn"] button[type="submit"]').disabled,
+    );
+    await submit('[data-form="checkIn"]');
+    if (ambiguous) {
+      await waitFor(() =>
+        document.querySelector("[data-training-match-dialog]"),
+      );
+      expect(api.calls("POST", /^training$/)).toHaveLength(1);
+      const dialog = $("[data-training-match-dialog]");
+      expect(dialog.textContent).toContain("Other Provider");
+      await click('[data-training-match-dialog] input[value="person-2"]');
+      dialog.close("existing");
+      await waitFor(() => api.calls("POST", /^training$/).length === 2);
+      expect(api.calls("POST", /^training$/)[1].body.personId).toBe("person-2");
+    }
+    await waitFor(
+      () => new URLSearchParams(location.search).get("view") === "attendance",
+    );
+    expect(api.calls("POST", /^training$/)).toHaveLength(ambiguous ? 2 : 1);
+    expect(document.querySelector("[data-training-match-dialog]")).toBeNull();
+  },
+);
+
+test("an open invitation review refreshes when mail completes without a session revision change", async () => {
+  let status = "sending";
+  const attendee = {
+    id: "10000000-0000-4000-8000-000000000011",
+    needsInvite: true,
+    invitation: true,
+    details: [
+      {
+        firstName: "Sample",
+        lastName: "Person",
+        email: "sample@example.invalid",
+        role: "Site manager",
+      },
+    ],
+  };
+  const { api } = await mountAdmin(
+    `/training/${session.id}?view=invitations&invite=${attendee.id}`,
+    {
+      setup: (mock) => {
+        mock.on("GET", /^training\/.*\?roster=1$/, { json: { roster: [] } });
+        mock.on("GET", /^training\/.*\?targets=1$/, {
+          json: { sites: [], providers: [] },
+        });
+        mock.on(
+          "GET",
+          /^training\/[^?]+(?:\?revision=\d+.*)?$/,
+          ({ search }) => ({
+            json: search
+              ? {
+                  unchanged: true,
+                  ...(new URLSearchParams(search).has("watchInvitations")
+                    ? {
+                        deliveryUpdates: [
+                          { id: attendee.id, invitationStatus: status },
+                        ],
+                      }
+                    : {}),
+                }
+              : {
+                  session,
+                  attendees: [{ ...attendee, invitationStatus: status }],
+                  notes: [],
+                },
+          }),
+        );
+      },
+    },
+  );
+  await waitFor(() =>
+    document.querySelector('[data-invitation-status="sending"]'),
+  );
+  expect(document.querySelector('[data-form="invite"]')).toBeTruthy();
+  status = "accepted";
+  await $("training-page").refresh();
+  expect(
+    document.querySelector('[data-invitation-status="accepted"]'),
+  ).toBeTruthy();
+  expect(document.querySelector('[data-form="invite"]')).toBeNull();
+  await $("training-page").refresh();
+  expect(api.calls("GET", /\?revision=1$/)).toHaveLength(1);
 });

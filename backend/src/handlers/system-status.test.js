@@ -50,6 +50,16 @@ describe("supervisor system status", () => {
       const input = command.input;
       if (input.Key?.pk === "SYSTEM#STATUS")
         return { Item: { ready: true, trackingSince: "2026-10-20T00:00:00Z" } };
+      if (input.RequestItems?.table.Keys[0].sk === "#META") {
+        expect(input.RequestItems.table.Keys).toEqual([
+          { pk: "SITE#inactive", sk: "#META" },
+        ]);
+        return {
+          Responses: {
+            table: [{ pk: "SITE#inactive", providerName: "Legacy Provider" }],
+          },
+        };
+      }
       if (input.RequestItems)
         return {
           Responses: {
@@ -65,7 +75,13 @@ describe("supervisor system status", () => {
               ],
             }
           : {
-              Items: [{ siteId: "one", name: "One" }],
+              Items: [
+                {
+                  siteId: "one",
+                  name: "One",
+                  providerName: "Example Provider",
+                },
+              ],
               LastEvaluatedKey: { pk, sk: "one" },
             };
       if (pk === "STATUS#one")
@@ -80,7 +96,10 @@ describe("supervisor system status", () => {
       return { Items: [] };
     });
     const result = JSON.parse((await invoke(getSystemStatus, event())).body);
-    expect(result.sites).toHaveLength(2);
+    expect(result.sites).toMatchObject([
+      { siteId: "one", providerName: "Example Provider" },
+      { siteId: "inactive", providerName: "Legacy Provider" },
+    ]);
     expect(result.network).toEqual({ state: "orange", percent: 50 });
     expect(result.analysis).toEqual({ state: "green", percent: 100 });
     expect(result.pending).toBe(1);

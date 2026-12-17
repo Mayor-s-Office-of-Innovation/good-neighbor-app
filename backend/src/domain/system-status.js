@@ -52,6 +52,7 @@ export function statusRecords(item) {
         sk: siteId,
         siteId,
         name: item.name || siteId,
+        providerName: item.providerName || "",
         status: item.status || "",
         version: item.updatedAt || item.createdAt || "",
       },

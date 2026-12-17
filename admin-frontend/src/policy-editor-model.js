@@ -30,6 +30,10 @@ export function newCategory() {
   };
 }
 
+// Site and phone actions can file a silent ticket under Good Neighbor's 311 agency.
+export const agencyCodeForAction = (actionType) =>
+  actionType === "ticket" ? "" : "76";
+
 export function newRule(categoryId) {
   return {
     id: `r_${crypto.randomUUID()}`,
@@ -51,7 +55,7 @@ export function newRule(categoryId) {
     guidance: "",
     phone: "",
     routing: "",
-    agencyCode: "",
+    agencyCode: agencyCodeForAction("site"),
     agency: "",
     inProgress: false,
     responseHours: null,
@@ -60,6 +64,50 @@ export function newRule(categoryId) {
 }
 
 const RULE_TRANSLATION_FIELDS = ["label", "button", "guidance", "agency"];
+
+export function overlappingPolicyRules(rule, rules) {
+  return rules.filter((other) => {
+    if (other.id === rule.id || other.categoryId !== rule.categoryId)
+      return false;
+    if (
+      ![
+        rule.severityMin,
+        rule.severityMax,
+        other.severityMin,
+        other.severityMax,
+      ].every(Number.isInteger) ||
+      Math.max(1, rule.severityMin, other.severityMin) >
+        Math.min(5, rule.severityMax, other.severityMax)
+    )
+      return false;
+    if (
+      rule.questionId &&
+      rule.questionId === other.questionId &&
+      rule.answer !== other.answer
+    )
+      return false;
+    const a = scheduleIntervals(rule.schedule);
+    const b = scheduleIntervals(other.schedule);
+    return a.some(([start, end, days]) =>
+      b.some(
+        ([otherStart, otherEnd, otherDays]) =>
+          start <= otherEnd &&
+          otherStart <= end &&
+          days.some((day) => otherDays.includes(day)),
+      ),
+    );
+  });
+}
+
+function scheduleIntervals({ always, start, end, days }) {
+  // Overnight windows use the observation day on both sides of midnight.
+  if (always) return [[0, 1439, [0, 1, 2, 3, 4, 5, 6]]];
+  if (start <= end) return [[start, end, days]];
+  return [
+    [start, 1439, days],
+    [0, end, days],
+  ];
+}
 
 export function policyTranslationFields(document, categoryId, ruleId) {
   const fields = [];

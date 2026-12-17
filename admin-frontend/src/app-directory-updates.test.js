@@ -248,6 +248,7 @@ test("a renamed Program shows its new name on its Sites' directory rows", async 
   await mountPage("admin-program-page", "/programs/p1", {
     ...shared,
     calls: [
+      /^GET people$/,
       /^GET programs\/[^/]+$/,
       /^GET sites\/[^/?]+\?roster=1$/,
       /^PATCH programs\/[^/]+$/,

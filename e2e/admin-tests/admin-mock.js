@@ -276,6 +276,12 @@ export function adminData() {
  */
 function defaultReply(data, role, request) {
   const { method, path: p, search } = request;
+  if (
+    method === "GET" &&
+    p === "training" &&
+    new URLSearchParams(search).has("attendance")
+  )
+    return { json: { attendance: [] } };
   const exec = pathMatcher(p);
   if (!exec) return badPath;
   const supervisor = role === "compliance-supervisor";
@@ -929,6 +935,8 @@ function writeReply(data, request, exec) {
     }
     return { json: { user: { ...user } } };
   }
+  if (exec(/^POST sites\/[^/]+\/manager-grants$/, route))
+    return { status: 201, json: { grant: { deliveryStatus: "accepted" } } };
   // admin-people.js createPerson: 201 { person }.
   if (route === "POST people") {
     const person = {

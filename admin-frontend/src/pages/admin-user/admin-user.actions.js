@@ -29,7 +29,20 @@ export const adminUserActions = {
           "role",
         ].map((name) => [name, String(data.get(name) || "").trim()]),
       );
-      const result = await adminApi.inviteAdminUser(values);
+      if (values.departmentId) {
+        const option = [
+          ...form.querySelectorAll('[name="departmentId"] wa-option'),
+        ].find(
+          (item) =>
+            item.value === values.departmentId ||
+            item.getAttribute("value") === values.departmentId,
+        );
+        if (option) values.departmentName = option.textContent.trim();
+      }
+      const result = await adminApi.inviteAdminUser({
+        ...values,
+        editDirectoryProfile: true,
+      });
       this.catalog.invalidate("programManagers");
       this.state.adminUsers = upsertRecord(
         this.state.adminUsers,
