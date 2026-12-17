@@ -50,6 +50,18 @@ export function ownsCareSubmission(record, site, binding) {
 }
 
 /**
+ * A run stops when the session that began it is replaced. The work is then
+ * offered to the present session, which takes it only if it owns it.
+ * @param {{ localSessionId?: string }} binding The session that began the run.
+ * @param {CareSession | null} site
+ */
+export function careSessionReplaced(binding, site) {
+  return Boolean(
+    site?.siteId && site.localSessionId !== binding.localSessionId,
+  );
+}
+
+/**
  * @param {CareReceipt | undefined} record
  * @param {CareSession | null} site
  * @param {CareSession} [binding]
@@ -84,6 +96,16 @@ export function canWriteCareSubmission(current, record, mode) {
 }
 
 /**
+ * The photos of a stored record. A record that lost its list has none left
+ * to send, which is not a reason to stop the queue.
+ * @param {{ files?: unknown }} record
+ * @returns {CarePhoto[]}
+ */
+function photosOf(record) {
+  return Array.isArray(record.files) ? record.files : [];
+}
+
+/**
  * A saved payload may already have been accepted. Replay it verbatim, even
  * when local upload flags are stale or a legacy payload omits createdAt.
  * @param {CareWork & {files: CarePhoto[], payload?: CarePayload | null}} record
@@ -91,7 +113,8 @@ export function canWriteCareSubmission(current, record, mode) {
  */
 export function nextCareStep(record) {
   if (record.payload) return { action: "send", payload: record.payload };
-  const index = record.files.findIndex((entry) => !entry.uploaded);
+  const files = photosOf(record);
+  const index = files.findIndex((entry) => !entry?.uploaded);
   if (index !== -1) return { action: "upload", index };
   return {
     action: "checkpoint",
@@ -100,7 +123,7 @@ export function nextCareStep(record) {
       ...(record.createdAt ? { createdAt: record.createdAt } : {}),
       kind: record.kind,
       note: record.note,
-      photoIds: record.files.map((entry) => entry.photoId),
+      photoIds: files.map((entry) => entry.photoId),
     },
   };
 }
@@ -118,7 +141,7 @@ export function expiredCarePhoto(record, error, renewals) {
     !["upload_expired", "photo_expired"].includes(code)
   )
     return -1;
-  return record.files.findIndex((entry) => entry.photoId === photoId);
+  return photosOf(record).findIndex((entry) => entry?.photoId === photoId);
 }
 
 /**
@@ -128,7 +151,7 @@ export function expiredCarePhoto(record, error, renewals) {
  * @param {string} photoId
  */
 export function renewCarePhoto(record, index, photoId) {
-  const files = record.files.slice();
+  const files = photosOf(record).slice();
   files[index] = { ...files[index], photoId, uploaded: false };
   return { ...record, files, payload: null };
 }

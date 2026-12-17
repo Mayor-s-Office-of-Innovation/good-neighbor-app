@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
-import { many, one, whole } from "../test-support/fuzz.js";
+import { junk, many, one, whole } from "../test-support/fuzz.js";
 import {
   canRetryCareSubmission,
   canWriteCareSubmission,
+  careSessionReplaced,
   expiredCarePhoto,
   failedCareSubmission,
   nextCareStep,
@@ -170,6 +171,17 @@ it("keeps work in its session and rejects stale edits after correction", () => {
       assert(canRetryCareSubmission(failed, site, site));
       const other = { ...site, [change]: "other" };
       assert.equal(canRetryCareSubmission(failed, other, site), false);
+      // Only a new session is told to take the work, and it must still own it.
+      assert.equal(careSessionReplaced(site, site), false);
+      assert.equal(careSessionReplaced(site, null), false);
+      assert.equal(
+        careSessionReplaced(site, other),
+        change === "localSessionId",
+      );
+      assert.equal(
+        canRetryCareSubmission(failed, other),
+        change === "localSessionId",
+      );
       const edit = {
         ...failed,
         editing: true,
@@ -189,6 +201,157 @@ it("keeps work in its session and rejects stale edits after correction", () => {
       assert.equal(canWriteCareSubmission(undefined, corrected, "edit"), false);
       const saved = checkpoint(corrected);
       assert.deepEqual(saved.payload, { ...sent.payload, note: edit.note });
+    },
+  );
+});
+
+/**
+ * A record as storage might hand it back: written by this build, by an older
+ * one, or damaged. Each part is sound seven times in ten.
+ * @param {import("../test-support/fuzz.js").Random} random
+ */
+function stored(random) {
+  const { site, draft, now } = scenario(random);
+  /** @param {unknown} value */
+  const some = (value) => (random() < 0.7 ? value : junk(random));
+  const record = pendingCareSubmission(draft, site.deviceId, now);
+  const files = record.files.map((entry) =>
+    some({
+      file: some(entry.file),
+      photoId: some(entry.photoId),
+      uploaded: some(random() < 0.5),
+    }),
+  );
+  const payload = {
+    workId: some(record.workId),
+    kind: record.kind,
+    note: record.note,
+    photoIds: some(record.files.map((entry) => entry.photoId)),
+  };
+  return {
+    site: some({ ...site, localSessionId: some(site.localSessionId) }),
+    record: {
+      ...record,
+      siteId: some(record.siteId),
+      deviceId: some(record.deviceId),
+      status: some(one(random, ["pending", "failed", "saved"])),
+      revision: some(whole(random, 3)),
+      editable: some(random() < 0.5),
+      payload: one(random, [null, null, payload, junk(random)]),
+      files: some(files),
+    },
+  };
+}
+
+it("finds one next step for any stored record, and never invents a request", () => {
+  many(stored, ({ record: saved }) => {
+    /** @type {any} */
+    const record = saved;
+    const step = nextCareStep(record);
+    assert.deepEqual(nextCareStep(structuredClone(record)), step, "same twice");
+    const files = Array.isArray(record.files) ? record.files : [];
+    switch (step.action) {
+      case "send":
+        // A saved request is replayed as it was saved, whatever else is so.
+        assert(record.payload);
+        assert.equal(step.payload, record.payload);
+        break;
+      case "upload":
+        assert(!record.payload);
+        assert(step.index >= 0 && step.index < files.length);
+        assert(!files[step.index]?.uploaded);
+        // Photos are sent in order: every earlier one has arrived.
+        for (const earlier of files.slice(0, step.index))
+          assert(earlier?.uploaded);
+        break;
+      case "checkpoint":
+        assert(!record.payload);
+        for (const entry of files) assert(entry.uploaded);
+        assert.equal(step.payload.photoIds.length, files.length);
+        assert.equal(step.payload.workId, record.workId);
+        break;
+      default:
+        assert.fail(`Unknown step: ${JSON.stringify(step)}`);
+    }
+  });
+});
+
+it("reads any stored record and any error without an exception", () => {
+  many(
+    (random) => {
+      /** @param {unknown} value */
+      const some = (value) => (random() < 0.7 ? value : junk(random));
+      const { site, record } = stored(random);
+      const ids = Array.isArray(record.files)
+        ? record.files.map((entry) => /** @type {any} */ (entry)?.photoId)
+        : [];
+      return {
+        site,
+        record,
+        other: stored(random).record,
+        mode: one(random, ["insert", "update", "edit", junk(random)]),
+        // Our own loop counter, so always a whole number.
+        renewals: one(random, [0, 4, 5, whole(random, 8)]),
+        error: some({
+          status: some(one(random, [400, 422, 410, 503])),
+          body: some({
+            error: some(
+              one(random, ["photo_expired", "upload_expired", "invalid_photo"]),
+            ),
+            photoId: some(one(random, [...ids, "unknown"])),
+          }),
+        }),
+      };
+    },
+    (input) => {
+      /** @type {any} */
+      const { site, record, other, mode, renewals, error } = input;
+
+      for (const answer of [
+        canRetryCareSubmission(record, site),
+        canRetryCareSubmission(record, site, site),
+        canRetryCareSubmission(undefined, site),
+        canWriteCareSubmission(other, record, mode),
+        canWriteCareSubmission(undefined, record, mode),
+        careSessionReplaced(record, site),
+      ])
+        assert.equal(typeof answer, "boolean");
+      // Work with no owner on record is nobody's to send.
+      if (!site?.siteId)
+        assert.equal(canRetryCareSubmission(record, site), false);
+      if (record.status === "saved")
+        assert.equal(canRetryCareSubmission(record, site), false);
+      // Only a new record may be written where nothing is stored.
+      assert.equal(
+        canWriteCareSubmission(undefined, record, mode),
+        mode === "insert",
+      );
+
+      const index = expiredCarePhoto(record, error, renewals);
+      if (index !== -1) {
+        assert(Number.isInteger(index) && index >= 0);
+        assert(renewals < 5, "Renewed past the limit");
+        assert.equal(record.files[index].photoId, error.body.photoId);
+        assert(["photo_expired", "upload_expired"].includes(error.body.error));
+        const renewed = renewCarePhoto(record, index, "renewed");
+        assert.equal(renewed.payload, null);
+        assert.equal(renewed.files[index].photoId, "renewed");
+        // The renewed photo is owed again, after any earlier one still owed.
+        const step = nextCareStep(renewed);
+        assert.equal(step.action, "upload");
+        assert(step.action === "upload" && step.index <= index);
+      }
+
+      const failed = failedCareSubmission(record, error);
+      assert.equal(failed.status, "failed");
+      assert.equal(typeof failed.editable, "boolean");
+      // A request the server refused is dropped so it can be corrected; one
+      // that may have arrived is kept to be replayed.
+      assert.equal(failed.payload, failed.editable ? null : record.payload);
+      assert.equal(
+        canRetryCareSubmission(failed, site, site),
+        canRetryCareSubmission({ ...record, status: "pending" }, site),
+      );
     },
   );
 });
