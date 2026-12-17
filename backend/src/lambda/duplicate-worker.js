@@ -25,6 +25,7 @@ import {
   projectionKey,
 } from "../analysis/duplicates/jobs.js";
 import { imageSourceFor } from "../lib/media-display.js";
+import { DownscaleError } from "../media/downscale.js";
 import { reusableImage } from "../analysis/duplicates/prepared-cache.js";
 import { latencyTracker } from "../analysis/duplicates/latency.js";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -191,6 +192,8 @@ export const handler = async (event, context) => {
     if (Number.isFinite(sent)) timing.add("queueMs", Date.now() - sent);
     /** @type {Record<string, any>} */
     let job = {};
+    /** @type {string | undefined} */
+    let rejectionReason;
     const processJob = async (refreshing = false) => {
       if (job.reconcileOnly) {
         await reconcileObservation(
@@ -231,7 +234,15 @@ export const handler = async (event, context) => {
           pk: `SITE#${job.siteId}`,
           sk: `CHECK#${job.checkId}#ART#${job.artifactId}`,
         });
-        if (artifact?.s3Key) await loadImage(artifact);
+        // Cache warming is optional. Foreground analysis owns the rejection
+        // record, and redelivery cannot change immutable upload bytes.
+        try {
+          if (artifact?.s3Key) await loadImage(artifact);
+        } catch (error) {
+          if (!(error instanceof DownscaleError)) throw error;
+          rejectionReason = error.code;
+          return;
+        }
         timing.mark("preparationCompletedMs");
         return;
       }
@@ -416,7 +427,15 @@ export const handler = async (event, context) => {
         }
         return { ...observation, conditions: kept };
       };
-      const source = await loadImage(await removeResolved(projection));
+      const active = await removeResolved(projection);
+      let sourceRejection;
+      const source = await loadImage(active).catch((error) => {
+        if (!(error instanceof DownscaleError)) throw error;
+        sourceRejection = error.code;
+        // Keep the original projection and use the normal guarded result write.
+        // An invalid image must never fall back to a text-only comparison.
+        return active;
+      });
       if (source.fingerprint)
         Object.assign(projection, {
           fingerprint: source.fingerprint,
@@ -565,27 +584,6 @@ export const handler = async (event, context) => {
       const cachedCompare = async (
         /** @type {import("../analysis/duplicates/image-matcher.js").ComparisonRequest} */ request,
       ) => {
-        await Promise.all(
-          request.candidates.map(async (item) => {
-            const candidate =
-              item.id === source.id
-                ? source
-                : loaded.find((c) => c.id === item.id);
-            if (!candidate) throw new Error("Unknown preparation target");
-            if (candidate.s3Key && !candidate.image?.base64) {
-              const preparationStarted = Date.now();
-              try {
-                Object.assign(candidate, await loadImage(candidate));
-              } finally {
-                timing.add(
-                  "candidatePreparationMs",
-                  Date.now() - preparationStarted,
-                );
-              }
-            }
-            item.image = candidate.image;
-          }),
-        );
         const { createHash } = await import("node:crypto");
         const digest = createHash("sha256")
           .update(
@@ -634,6 +632,8 @@ export const handler = async (event, context) => {
         const response = await comparisonClient(request);
         modelId = response.model.model_id;
         comparisonVersion = response.comparison_version;
+        // A later recovery must get another chance to assess rejected rows.
+        if (response.status || response.failed_candidates) return response;
         await ddb.send(
           new PutCommand({
             TableName: table,
@@ -658,6 +658,33 @@ export const handler = async (event, context) => {
             loaded
           ),
         unavailableCandidates,
+        sourceUnavailable: sourceRejection !== undefined,
+        prepareCandidate: async (item) => {
+          const candidate = loaded.find((c) => c.id === item.id);
+          if (!candidate) throw new Error("Unknown preparation target");
+          if (!candidate.s3Key) return true;
+          const preparationStarted = Date.now();
+          try {
+            Object.assign(candidate, await loadImage(candidate));
+            item.image = candidate.image;
+            return true;
+          } catch (error) {
+            if (!(error instanceof DownscaleError)) throw error;
+            duplicateEvent("comparison", {
+              siteId: job.siteId,
+              observationId: id,
+              candidateId: item.id,
+              outcome: "rejected",
+              reason: error.code,
+            });
+            return false;
+          } finally {
+            timing.add(
+              "candidatePreparationMs",
+              Date.now() - preparationStarted,
+            );
+          }
+        },
         compare: cachedCompare,
         onProgress: async (progress) => {
           for (const row of progress.comparisons) {
@@ -962,6 +989,7 @@ export const handler = async (event, context) => {
                   ...resultKey,
                   ...result,
                   processingState: processingState(result),
+                  ...(sourceRejection ? { reason: sourceRejection } : {}),
                   latency: timing.snapshot(),
                   candidateRevisions: loaded.map(
                     (
@@ -1031,6 +1059,7 @@ export const handler = async (event, context) => {
           matcherVersion: IMAGE_MATCHER_VERSION,
           modelId,
           outcome: processingState(result),
+          reason: sourceRejection,
           totalMs: snapshot.totalMs,
           failedCandidates: result.failedCandidateIds.length,
           candidateCount: result.candidateCount,
@@ -1198,9 +1227,14 @@ export const handler = async (event, context) => {
       duplicateEvent(
         "worker_complete",
         {
-          outcome: failures.some((f) => f.itemIdentifier === record.messageId)
-            ? "retrying"
-            : "complete",
+          reason: rejectionReason,
+          jobKind: rejectionReason ? "prepare" : undefined,
+          messageId: rejectionReason ? record.messageId : undefined,
+          outcome: rejectionReason
+            ? "rejected"
+            : failures.some((f) => f.itemIdentifier === record.messageId)
+              ? "retrying"
+              : "complete",
           queueMs: snapshot.queueMs,
           totalMs: snapshot.totalMs,
         },

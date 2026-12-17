@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
+import { readFile } from "node:fs/promises";
 import {
   analysisRevision,
   projectionKey,
@@ -105,11 +106,11 @@ vi.mock("../analysis/api-key.js", () => ({
   getAnalyzerApiKey: async () => "private-test-key",
 }));
 vi.mock("../analysis/duplicates/image-features.js", () => ({
-  prepareImage: async () => ({
+  prepareImage: vi.fn(async () => ({
     image: { content_type: "image/jpeg", base64: "image" },
     fingerprint: "fingerprint",
     perceptualHash: "0".repeat(64),
-  }),
+  })),
 }));
 vi.mock("../analysis/duplicates/image-matcher.js", async (importOriginal) => ({
   ...(await importOriginal()),
@@ -592,6 +593,84 @@ it("prepares newly registered uploads independently before any analysis exists",
   expect(state.writes).toHaveLength(0);
 });
 
+it("acknowledges permanent preparation rejections and retries only storage failures in the same batch", async () => {
+  const { prepareImage } = await import(
+    "../analysis/duplicates/image-features.js"
+  );
+  /** @type {typeof import("../analysis/duplicates/image-features.js")} */
+  const real = await vi.importActual(
+    "../analysis/duplicates/image-features.js",
+  );
+  vi.mocked(prepareImage)
+    .mockImplementationOnce(real.prepareImage)
+    .mockImplementationOnce(real.prepareImage);
+  const heic = await readFile(
+    new URL("../media/fixtures/synthetic.heic", import.meta.url),
+  );
+  const images = new Map([
+    ["mislabeled", heic],
+    ["corrupt", Buffer.from("not an image")],
+    ["oversized", Buffer.alloc(10 * 1024 * 1024 + 1)],
+  ]);
+  state.readImage.mockImplementation(async ({ key }) => {
+    if (key.startsWith("duplicate-prepared/"))
+      throw Object.assign(new Error("missing"), { name: "NoSuchKey" });
+    if (key === "storage")
+      throw Object.assign(new Error("private storage detail"), {
+        name: "AccessDenied",
+      });
+    return { bytes: images.get(key) };
+  });
+  const Records = [...images.keys(), "storage"].map((artifactId) => {
+    state.records.set(`CHECK#source#ART#${artifactId}`, {
+      s3Key: artifactId,
+      contentType: "image/jpeg",
+    });
+    return {
+      messageId: artifactId,
+      body: JSON.stringify({
+        siteId: "site",
+        checkId: "source",
+        artifactId,
+        prepareOnly: true,
+      }),
+    };
+  });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const result = await handler(
+      /** @type {import("aws-lambda").SQSEvent} */ ({ Records }),
+      /** @type {import("aws-lambda").Context} */ ({}),
+      () => {},
+    );
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: "storage" }],
+    });
+    const logs = log.mock.calls.map(([line]) => JSON.parse(line));
+    for (const [messageId, reason] of [
+      ["mislabeled", "image_type_mismatch"],
+      ["corrupt", "undecodable_input"],
+      ["oversized", "input_too_large"],
+    ]) {
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          event: "duplicate_worker_complete",
+          jobKind: "prepare",
+          messageId,
+          reason,
+          outcome: "rejected",
+          DuplicateWorkerFailures: 0,
+        }),
+      );
+    }
+    expect(JSON.stringify(logs)).not.toContain("private storage detail");
+    expect(state.compare).not.toHaveBeenCalled();
+    expect(state.writes).toHaveLength(0);
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("acknowledges a terminal incomplete search without publishing a negative or retrying the queue", async () => {
   const { event, current } = setup();
   state.compare.mockRejectedValue(new Error("temporary outage"));
@@ -1009,4 +1088,180 @@ it("delivers every peer when sequential SQS sends take longer than the original 
   expect(checkpoint.lastPeerKey).toContain("peer-8:photo");
   expect(await runJob(event)).toEqual({ batchItemFailures: [] });
   expect(state.sends).toHaveLength(8);
+});
+
+it("persists partial coverage without caching the partial analyzer response", async () => {
+  const { event, current } = setup();
+  addPeer("other", "2026-10-14T08:00:00.000Z");
+  const success = state.compare.getMockImplementation();
+  if (!success) throw new Error("missing comparison fixture");
+  state.compare.mockImplementationOnce(async (request) => {
+    const response = await success(request);
+    const valid = response.comparisons.find(
+      (row) => row.candidate_id === "target:photo",
+    );
+    if (!valid) throw new Error("missing target");
+    return {
+      ...response,
+      comparison_version: "issue-structured-v14",
+      status: "partial",
+      comparisons: [
+        { ...valid, verdict: "different_issue", condition_matches: [] },
+      ],
+      failed_candidates: [
+        {
+          candidate_id: "other:photo",
+          reason: "identity_details",
+          attempts: 2,
+        },
+      ],
+    };
+  });
+  const result = await runJob(event);
+  expect(result).toEqual({ batchItemFailures: [] });
+  const saved = state.records.get(
+    `DUP_RESULT#source:photo#${analysisRevision(current)}`,
+  );
+  expect(saved.failedCandidateIds).toEqual(["other:photo"]);
+  expect(saved.processingState).toBe("incomplete");
+  expect(saved.comparisons).toHaveLength(1);
+  expect(
+    [...state.records.keys()].filter((key) =>
+      key.startsWith("DUP_COMPARISON#"),
+    ),
+  ).toEqual([]);
+});
+
+it.each([true, false])(
+  "records an incomplete source after permanent rejection (history: %s)",
+  async (history) => {
+    const { event, current, projection } = setup();
+    if (!history) state.records.delete(projection.sk);
+    const { prepareImage } = await import(
+      "../analysis/duplicates/image-features.js"
+    );
+    if (history) {
+      // High-frequency pixels survive the foreground downscale but exceed
+      // the comparison JPEG limit. Keep the fixture synthetic and in memory.
+      const { default: sharp } = await import("sharp");
+      const pixels = Buffer.alloc(1200 * 1200 * 3);
+      let seed = 11;
+      for (let i = 0; i < pixels.length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        pixels[i] = seed >>> 24;
+      }
+      const bytes = await sharp(pixels, {
+        raw: { width: 1200, height: 1200, channels: 3 },
+      })
+        .png()
+        .toBuffer();
+      state.records.get("CHECK#source#ART#photo").contentType = "image/png";
+      state.readImage.mockImplementation(async ({ key }) => {
+        if (key.startsWith("duplicate-prepared/"))
+          throw Object.assign(new Error("missing"), { name: "NoSuchKey" });
+        return { bytes };
+      });
+      /** @type {typeof import("../analysis/duplicates/image-features.js")} */
+      const real = await vi.importActual(
+        "../analysis/duplicates/image-features.js",
+      );
+      vi.mocked(prepareImage).mockImplementationOnce(real.prepareImage);
+    } else {
+      const { DownscaleError } = await import("../media/downscale.js");
+      vi.mocked(prepareImage).mockRejectedValueOnce(
+        new DownscaleError("private detail", "normalized_too_large"),
+      );
+    }
+    expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+    const saved = state.records.get(
+      `DUP_RESULT#source:photo#${analysisRevision(current)}`,
+    );
+    expect(saved).toMatchObject({
+      status: "incomplete",
+      processingState: "incomplete",
+      possibleDuplicate: null,
+      reason: "normalized_too_large",
+      comparisons: [],
+      conditionResults: [
+        { assessmentOutcome: "incomplete", possibleDuplicate: null },
+      ],
+    });
+    expect(saved.unassessedCandidateIds).toEqual(
+      history ? ["target:photo"] : [],
+    );
+    expect(JSON.stringify(saved)).not.toContain("private detail");
+    expect(state.compare).not.toHaveBeenCalled();
+  },
+);
+
+it("excludes only the permanently rejected candidate and verifies the valid neighbor", async () => {
+  const { event, current } = setup();
+  const peer = addPeer("valid", "2026-10-14T08:00:00.000Z");
+  Object.assign(peer, { s3Key: "site/valid", contentType: "image/jpeg" });
+  const { prepareImage } = await import(
+    "../analysis/duplicates/image-features.js"
+  );
+  const { DownscaleError } = await import("../media/downscale.js");
+  const mock = vi.mocked(prepareImage);
+  const success = mock.getMockImplementation();
+  if (!success) throw new Error("missing fixture");
+  mock
+    .mockImplementationOnce(success)
+    .mockRejectedValueOnce(
+      new DownscaleError("private detail", "image_type_mismatch"),
+    );
+  expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+  const saved = state.records.get(
+    `DUP_RESULT#source:photo#${analysisRevision(current)}`,
+  );
+  expect(saved.failedCandidateIds).toEqual(["target:photo"]);
+  expect(saved.unassessedCandidateIds).toEqual(["target:photo"]);
+  expect(saved.conditionResults[0].duplicateOf?.observationId).toBe(
+    "valid:photo",
+  );
+  expect(
+    state.compare.mock.calls.map(([request]) =>
+      request.candidates.map((c) => c.id),
+    ),
+  ).toEqual([["valid:photo"], ["source:photo"]]);
+  expect(state.compare.mock.calls[1][0].source.image?.base64).toBe("image");
+});
+
+it("does not send an empty batch or publish a negative when every candidate is rejected", async () => {
+  const { event, current } = setup();
+  const { prepareImage } = await import(
+    "../analysis/duplicates/image-features.js"
+  );
+  const { DownscaleError } = await import("../media/downscale.js");
+  const mock = vi.mocked(prepareImage);
+  const success = mock.getMockImplementation();
+  if (!success) throw new Error("missing fixture");
+  mock
+    .mockImplementationOnce(success)
+    .mockRejectedValueOnce(new DownscaleError("invalid"));
+  expect(await runJob(event)).toEqual({ batchItemFailures: [] });
+  expect(state.compare).not.toHaveBeenCalled();
+  expect(
+    state.records.get(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
+  ).toMatchObject({
+    processingState: "incomplete",
+    possibleDuplicate: null,
+    failedCandidateIds: ["target:photo"],
+  });
+});
+
+it("retries a candidate storage error instead of recording a permanent rejection", async () => {
+  const { event, current } = setup();
+  state.readImage.mockImplementation(async ({ key }) => {
+    if (key === "site/target")
+      throw Object.assign(new Error("private"), { name: "AccessDenied" });
+    return { bytes: Buffer.from("image") };
+  });
+  expect(await runJob(event)).toEqual({
+    batchItemFailures: [{ itemIdentifier: "message" }],
+  });
+  expect(state.compare).not.toHaveBeenCalled();
+  expect(
+    state.records.has(`DUP_RESULT#source:photo#${analysisRevision(current)}`),
+  ).toBe(false);
 });

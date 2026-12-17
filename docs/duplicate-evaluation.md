@@ -352,9 +352,11 @@ prompts and token budgets are unchanged.
 For selected-folder evaluations, `--source-concurrency 2` runs at most two source
 jobs concurrently, matching the dedicated production worker cap. Successful
 comparison/preparation caches are reused; result and progress file writes are
-serialized. `--resume` preserves already completed sources, including their failures,
-rather than silently reclassifying failed pairs. Assessment metadata and normalized
-images stay outside Git.
+serialized. `--resume` skips completed sources with no failed candidates and
+retries incomplete searches, replacing each prior result in place. A run with
+a different matcher version, missing version or incompatible search settings
+requires a fresh output directory. Assessment metadata and normalized images
+stay outside Git.
 
 ### Recent-first matching and original issue references
 
