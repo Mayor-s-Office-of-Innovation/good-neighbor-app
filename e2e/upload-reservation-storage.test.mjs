@@ -6,20 +6,20 @@ import { chromium } from "@playwright/test";
 
 // A browser-native IndexedDB test without AWS, the API, or app startup effects.
 test("upload identities survive reload, serialize across tabs, rotate and isolate bindings", async () => {
-  const source = await readFile(
-    new URL("../frontend/src/db.js", import.meta.url),
-    "utf8",
-  );
+  // db.js and the modules it imports, served at the paths it asks for.
+  const sources = new Map();
+  for (const path of ["/db.js", "/domain/care-submission.js"])
+    sources.set(
+      path,
+      await readFile(
+        new URL(`../frontend/src${path}`, import.meta.url),
+        "utf8",
+      ),
+    );
   const server = createServer((req, res) => {
-    res.setHeader(
-      "Content-Type",
-      req.url === "/db.js" ? "text/javascript" : "text/html",
-    );
-    res.end(
-      req.url === "/db.js"
-        ? source
-        : "<!doctype html><title>Storage test</title>",
-    );
+    const source = sources.get(req.url);
+    res.setHeader("Content-Type", source ? "text/javascript" : "text/html");
+    res.end(source ?? "<!doctype html><title>Storage test</title>");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let browser;
