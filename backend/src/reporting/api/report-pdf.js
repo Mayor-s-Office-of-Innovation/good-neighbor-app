@@ -293,6 +293,8 @@ export async function reportPdf(report, { jobId, generatedAt }) {
   y -= 14;
   const summaryTitle = copy("report.pdf.summary");
   text(summaryTitle, 15, true);
+  text(copy("checkAttribution"), 9);
+  text(copy("checkClosure"), 9);
   text(copy("report.pdf.overdueNote"), 9);
   y -= 4;
   const summaryHeader = tableRow(

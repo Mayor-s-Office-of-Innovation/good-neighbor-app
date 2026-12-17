@@ -2234,11 +2234,6 @@ app-toasts {
   text-underline-offset: 0.15em;
 }
 
-.compliance-terms-table th,
-.compliance-terms-table td {
-  vertical-align: middle;
-}
-
 .compliance-reasons-dialog__close-row {
   display: flex;
   justify-content: flex-end;
@@ -2250,24 +2245,57 @@ app-toasts {
   margin: 0;
 }
 
-.compliance-terms-table {
-  table-layout: fixed;
-  min-width: 52rem;
+[data-site-terms],
+[data-site-letters],
+.compliance-records {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
-.compliance-terms-date {
-  width: 15%;
+
+.compliance-records {
+  container-type: inline-size;
 }
-.compliance-terms-reasons {
-  width: 15%;
+
+.compliance-records :is(th, td) {
+  white-space: normal;
+  vertical-align: middle;
 }
-.compliance-terms-monitoring {
-  width: 20%;
+
+.compliance-record-label {
+  display: none;
 }
-.compliance-terms-cadence {
-  width: 12%;
-}
-.compliance-terms-created {
-  width: 23%;
+
+/* The site panel can be narrow even on a wide screen. */
+@container (max-width: 44rem) {
+  .compliance-records :is(table, tbody, tr) {
+    display: block;
+  }
+
+  .compliance-records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+
+  .compliance-records tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .compliance-records td {
+    display: grid;
+    grid-template-columns: 42% minmax(0, 1fr);
+    gap: 0.75rem;
+    max-width: none;
+    border: 0;
+    padding-block: 0.375rem;
+  }
+
+  .compliance-record-label {
+    display: block;
+    font-weight: 600;
+  }
 }
 
 .site-details-form.compliance-status {

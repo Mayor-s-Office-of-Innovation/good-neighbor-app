@@ -628,6 +628,11 @@ async function siteFactsMany(q, snap, sites, interval) {
         severity,
         maxSeverity,
         checksPerDay,
+        checkAverageBasis: owed?.days
+          ? { completed: owed.completed, days: owed.days }
+          : days
+            ? { completed: checks, days }
+            : null,
         checksOwedPerDay,
         checksPerOwedDay,
         issuesPer30Days,
@@ -849,6 +854,7 @@ function siteSummary(snap, site, facts, comparison, { interval, now }) {
     // Only the Site page has Severe Issues tiles, so Overview rows skip these counts.
     totals: { ...facts.totals, severity: facts.severity },
     checksPerDay: facts.checksPerDay,
+    checkAverageBasis: facts.checkAverageBasis,
     checksOwedPerDay: facts.checksOwedPerDay,
     checksPerOwedDay: facts.checksPerOwedDay,
     issuesPer30Days: facts.issuesPer30Days,

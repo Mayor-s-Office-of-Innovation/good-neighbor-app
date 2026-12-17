@@ -303,3 +303,29 @@ test("a Site tile count and its Issue list stay on one snapshot when data refres
     t("admin.insights.snapshotUpdated"),
   );
 });
+
+test("concern criteria expand independently of the status filter", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.goto("/insights?period=2026-10");
+  await expect(siteRows(page)).toHaveCount(2);
+  const button = page.locator("#insights-explain-concerns");
+  const criteria = page.locator("#insights-concern-criteria");
+  await expect(button).toHaveAccessibleName(t("admin.insights.show.explain"));
+  await expect(criteria).toBeHidden();
+  await button.press("Enter");
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect(criteria.locator("li")).toHaveCount(4);
+  await expect(criteria).toContainText(t("admin.insights.show.helpTop.checks"));
+  await button.press("Space");
+  await expect(criteria).toBeHidden();
+  await expect(page.locator('[data-show="top"]')).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("[data-check-closure]")).toHaveText(
+    t("admin.insights.checkClosure"),
+  );
+  await expect(siteRows(page)).toHaveCount(2);
+});

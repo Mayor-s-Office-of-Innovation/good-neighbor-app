@@ -251,6 +251,25 @@ const activityHelp = (key, owedPerDay) =>
     ? t("admin.insights.activityHelp.completedPerimeterChecksNoneOwed")
     : t(`admin.insights.activityHelp.${key}`, { min: owedPerDay ?? "" });
 
+/** @param {Reply} reply */
+function averageNote(reply) {
+  if (reply.checksPerDay == null || noDataFor(reply.meta)) return "";
+  const basis = reply.checkAverageBasis;
+  const calculation = basis?.days
+    ? countWords(
+        reply.checksOwedPerDay == null
+          ? "admin.insights.checkBasis.all"
+          : "admin.insights.checkBasis.required",
+        basis.days,
+        {
+          checks: countWords("admin.insights.raw.checksCount", basis.completed),
+          target: reply.checksOwedPerDay,
+        },
+      )
+    : "";
+  return `<p class="muted" data-check-average>${calculation ? `<strong>${escapeHtml(calculation)}</strong> ` : ""}${escapeHtml(t("admin.insights.checkClosure"))}</p>`;
+}
+
 import { loggedSiteActivity } from "./logged-activity.templates.js";
 
 /** @param {Reply} reply @param {string} checksHref @param {string} issuesHref */
@@ -299,6 +318,7 @@ function activityView(reply, checksHref, issuesHref) {
         : "";
       return tile(key, rate, label, help, total);
     }).join("")}</div>
+    ${averageNote(reply)}
     ${loggedSiteActivity(reply.loggedActivity, checksHref)}
     <div class="insights__charts" data-charts>
       <div data-chart-panel="checks"><h3>${escapeHtml(t(`admin.insights.chart.checks.${unit}`))}</h3>${activityChart(interval, points("completedPerimeterChecks"), "checks")}<p><a href="${escapeHtml(checksHref)}" data-route id="insights-site-checks">${escapeHtml(t("admin.insights.viewChecks"))}</a></p></div>

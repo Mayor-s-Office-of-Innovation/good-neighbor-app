@@ -104,6 +104,24 @@
   gap: 8px 10px;
 }
 
+#insights-explain-concerns {
+  background: transparent;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  font-size: 0.875rem;
+  padding-inline: 0.25rem;
+}
+
+#insights-concern-criteria {
+  flex-basis: 100%;
+  line-height: 1.5;
+}
+
+#insights-concern-criteria :is(ul, p) {
+  margin-block: 0.25rem;
+}
+
 .insights__cbody #insights-search {
   flex: 1;
   min-width: 220px;

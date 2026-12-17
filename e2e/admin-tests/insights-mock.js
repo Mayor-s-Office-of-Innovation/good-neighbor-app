@@ -288,9 +288,10 @@ const oneDecimal = (n) => Math.round(n * 10) / 10;
  * 30 days counting today.
  * @param {Record<string, any>} site October's counts, all on BUSY_DAY
  * @param {Interval} period
+ * @param {boolean} [detail]
  * @returns {Record<string, any>}
  */
-const counted = (site, period) => {
+const counted = (site, period, detail = false) => {
   const busy = period.startDay <= BUSY_DAY && BUSY_DAY < period.endDay;
   const row = busy
     ? site
@@ -325,6 +326,16 @@ const counted = (site, period) => {
   return {
     ...row,
     checksPerDay,
+    ...(detail
+      ? {
+          checkAverageBasis: wholeDays
+            ? {
+                completed: row.activity.completedPerimeterChecks,
+                days: wholeDays,
+              }
+            : null,
+        }
+      : {}),
     checksPerOwedDay: row.checksOwedPerDay === null ? null : checksPerDay,
     issuesPer30Days,
     concerns: concernsOf(
@@ -409,7 +420,7 @@ function siteReply(siteId, query) {
   const period = requestedPeriod(query);
   const site = SITES.find((s) => s.siteId === siteId);
   if (!site) return { status: 404, json: { error: "site_not_found" } };
-  const row = counted(site, period);
+  const row = counted(site, period, true);
   const today = addDays(EVALUATED_DAY, 1);
   const last = period.endDay < today ? period.endDay : today;
   const first =
@@ -444,6 +455,7 @@ function siteReply(siteId, query) {
             : zeros(SEVERITY.s1),
       },
       checksPerDay: row.checksPerDay,
+      checkAverageBasis: row.checkAverageBasis ?? null,
       checksOwedPerDay: row.checksOwedPerDay,
       checksPerOwedDay: row.checksPerOwedDay,
       issuesPer30Days: row.issuesPer30Days,

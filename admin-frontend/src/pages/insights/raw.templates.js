@@ -440,9 +440,9 @@ export function issuesView(view) {
 /** @param {ListView} view */
 export function checksView(view) {
   const { rows, reply, state, href } = view;
-  if (!rows.length)
-    return `${bannersView(view)}${emptyView("checks", reply, state)}`;
-  return `${bannersView(view)}
+  const intro = `${bannersView(view)}<p class="muted" data-check-attribution>${escapeHtml(t("admin.insights.checkAttribution"))}</p>`;
+  if (!rows.length) return `${intro}${emptyView("checks", reply, state)}`;
+  return `${intro}
   <div class="table-wrap insights__table insights__table--paged" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.raw.checksCaption"))}</caption>

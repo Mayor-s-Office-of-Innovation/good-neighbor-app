@@ -92,30 +92,25 @@ export function filtersView(state, options, me = "") {
       `<div class="insights__seg" role="group" aria-labelledby="insights-label-status">${SHOW.map(
         (value) =>
           `<button type="button" class="btn-plain" data-show="${value}" aria-pressed="${state.show === value}">${escapeHtml(t(`admin.insights.show.${value}`))}</button>`,
-      ).join("")}</div>`,
-      helpTip(
-        "insights-tip-status",
-        t("admin.insights.label.status"),
-        [
-          {
-            title: t("admin.insights.show.top"),
-            body: [
-              t("admin.insights.show.helpTop.checks"),
-              t("admin.insights.show.helpTop.severe", {
-                severe: CONCERN_RULES.severeIssues,
-              }),
-              t("admin.insights.show.helpTop.issues", {
-                issues: CONCERN_RULES.issuesPer30Days,
-              }),
-              t("admin.insights.show.helpTop.response", {
-                days: CONCERN_RULES.unresolvedDays,
-              }),
-            ],
-            note: t("admin.insights.show.helpTop.contact"),
-          },
-        ],
-        true,
-      ),
+      ).join("")}</div>
+      <button class="btn-link" id="insights-explain-concerns" type="button" aria-expanded="false" aria-controls="insights-concern-criteria">${escapeHtml(t("admin.insights.show.explain"))}</button>
+      <div id="insights-concern-criteria" hidden>
+        <ul>${[
+          t("admin.insights.show.helpTop.checks"),
+          t("admin.insights.show.helpTop.severe", {
+            severe: CONCERN_RULES.severeIssues,
+          }),
+          t("admin.insights.show.helpTop.issues", {
+            issues: CONCERN_RULES.issuesPer30Days,
+          }),
+          t("admin.insights.show.helpTop.response", {
+            days: CONCERN_RULES.unresolvedDays,
+          }),
+        ]
+          .map((rule) => `<li>${escapeHtml(rule)}</li>`)
+          .join("")}</ul>
+        <p class="muted">${escapeHtml(t("admin.insights.show.helpTop.contact"))}</p>
+      </div>`,
     )}
     ${controlRow(
       "filter",
@@ -335,7 +330,8 @@ export function resultsView({
   const selected = new Set(state.selected);
   const noData = noDataFor(reply.meta);
   if (!rows.length) return emptyView(reply, state);
-  return `<div class="table-wrap insights__table insights__table--overview" data-insights-table>
+  return `<p class="muted" data-check-closure>${escapeHtml(t("admin.insights.checkClosure"))}</p>
+  <div class="table-wrap insights__table insights__table--overview" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.tableCaption", { period: periodLabel(interval) }))}</caption>
       <thead role="rowgroup"><tr role="row">

@@ -261,7 +261,8 @@ export function checkBodyView({ reply, issueHref, level }) {
   const check = reply.check;
   const issues = /** @type {Row[]} */ (reply.issues);
   const h = `h${level}`;
-  return `${facts([
+  return `<p class="muted" data-check-attribution>${escapeHtml(t("admin.insights.checkAttribution"))}</p>
+  ${facts([
     [
       "recordedState",
       check.state === "completed"

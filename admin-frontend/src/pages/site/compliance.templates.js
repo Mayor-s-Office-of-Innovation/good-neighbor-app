@@ -36,7 +36,29 @@ export function siteLettersView(state) {
     ${past.length ? `<ul>${past.map((letter) => `<li>${letter.url ? `<a href="${escapeHtml(letter.url)}" target="_blank" rel="noopener">${escapeHtml(letter.fileName || letter.createdAt || "Previous letter")}</a>` : escapeHtml(letter.fileName || letter.createdAt || "Previous letter")}</li>`).join("")}</ul>` : '<p class="empty-state">No past letters.</p>'}
     <h3>${escapeHtml(t("admin.letters.emailHistory"))}</h3>
     ${state.letterEmailUncertain ? `<p class="error" role="alert">${escapeHtml(t("admin.letters.deliveryUncertain"))}</p>` : ""}
-    ${emails.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">#</th><th scope="col">${escapeHtml(t("admin.letters.letterLink"))}</th><th scope="col">${escapeHtml(t("admin.letters.sentTo"))}</th><th scope="col">${escapeHtml(t("admin.letters.dateSent"))}</th></tr></thead><tbody>${emails.map((email) => `<tr><td>${email.number}</td><td><a href="${escapeHtml(email.letter.url)}" target="_blank" rel="noopener">${escapeHtml(email.letter.fileName)}</a></td><td>${(email.recipients || []).map((address) => escapeHtml(address)).join("<br>") || "—"}</td><td>${escapeHtml(formatTimestamp(email.sentAt))}${email.provider === "local-preview" ? ` (${escapeHtml(t("admin.letters.localPreview"))})` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty-state">${escapeHtml(t("admin.letters.noEmails"))}</p>`}
+    ${
+      emails.length
+        ? complianceTable(
+            [
+              "#",
+              t("admin.letters.letterLink"),
+              t("admin.letters.sentTo"),
+              t("admin.letters.dateSent"),
+            ],
+            emails.map((email) => [
+              escapeHtml(email.number),
+              `<a href="${escapeHtml(email.letter.url)}" target="_blank" rel="noopener">${escapeHtml(email.letter.fileName)}</a>`,
+              (email.recipients || [])
+                .map((address) => escapeHtml(address))
+                .join("<br>") || "—",
+              escapeHtml(formatTimestamp(email.sentAt)) +
+                (email.provider === "local-preview"
+                  ? ` (${escapeHtml(t("admin.letters.localPreview"))})`
+                  : ""),
+            ]),
+          )
+        : `<p class="empty-state">${escapeHtml(t("admin.letters.noEmails"))}</p>`
+    }
     ${state.letterHistoryCursor ? `<button class="btn-secondary" id="more-letter-history" type="button">${escapeHtml(t("admin.status.loadMore"))}</button>` : ""}
   </details></section>`;
 }
@@ -49,12 +71,62 @@ function termsHistory(
 ) {
   if (!terms.length)
     return `<p class="empty-state">${escapeHtml(emptyMessage)}</p>`;
-  return `<div class="table-wrap"><table class="compliance-terms-table"><colgroup><col class="compliance-terms-date"><col class="compliance-terms-date"><col class="compliance-terms-reasons"><col class="compliance-terms-monitoring"><col class="compliance-terms-cadence"><col class="compliance-terms-created"></colgroup><thead><tr><th>${escapeHtml(t("admin.compliance.started"))}</th><th>${escapeHtml(t(past ? "admin.compliance.ended" : "admin.compliance.ends"))}</th><th>${escapeHtml(t("admin.compliance.reasonsGiven"))}</th><th>${escapeHtml(t("siteAdmin.compliance.enhancedMonitoring"))}</th><th>Checks/day</th><th>Created</th></tr></thead><tbody>${terms
-    .map(
-      (term) =>
-        `<tr><td>${escapeHtml(term.effectiveStart)}</td><td>${escapeHtml(term.endedOn || term.periodEnd || (past ? "Until further notice" : t("admin.compliance.noEndDate")))}</td><td>${(term.reasons || []).length ? term.reasons.map((reason) => `<button type="button" class="btn-link compliance-reason-link" data-compliance-reason="${escapeHtml(reason)}" aria-haspopup="dialog" aria-controls="compliance-reasons-dialog" aria-label="${escapeHtml(t("admin.compliance.viewReason", { number: reason }))}">${escapeHtml(reason)}</button>`).join(", ") : "Legacy period"}</td><td>${escapeHtml(t(term.underEnhancedMonitoring ? "admin.compliance.yes" : "admin.compliance.no"))}</td><td>${escapeHtml(term.requiredChecksPerDay)}</td><td>${escapeHtml(formatTimestamp(term.createdAt))}</td></tr>`,
-    )
-    .join("")}</tbody></table></div>`;
+  return complianceTable(
+    [
+      t("admin.compliance.started"),
+      t(past ? "admin.compliance.ended" : "admin.compliance.ends"),
+      t("admin.compliance.reasonsGiven"),
+      t("siteAdmin.compliance.enhancedMonitoring"),
+      t("admin.compliance.checksDaily"),
+      t("admin.compliance.created"),
+    ],
+    terms.map((term) => [
+      escapeHtml(term.effectiveStart),
+      escapeHtml(
+        term.endedOn ||
+          term.periodEnd ||
+          t(
+            past ? "admin.compliance.indefinite" : "admin.compliance.noEndDate",
+          ),
+      ),
+      (term.reasons || []).length
+        ? term.reasons
+            .map(
+              (reason) =>
+                `<button type="button" class="btn-link compliance-reason-link" data-compliance-reason="${escapeHtml(reason)}" aria-haspopup="dialog" aria-controls="compliance-reasons-dialog" aria-label="${escapeHtml(t("admin.compliance.viewReason", { number: reason }))}">${escapeHtml(reason)}</button>`,
+            )
+            .join(", ")
+        : escapeHtml(t("admin.compliance.legacy")),
+      escapeHtml(
+        t(
+          term.underEnhancedMonitoring
+            ? "admin.compliance.yes"
+            : "admin.compliance.no",
+        ),
+      ),
+      escapeHtml(term.requiredChecksPerDay),
+      escapeHtml(formatTimestamp(term.createdAt)),
+    ]),
+  );
+}
+
+/** @param {string[]} labels @param {string[][]} rows Escaped cell HTML. */
+function complianceTable(labels, rows) {
+  const headers = labels.map((label) => escapeHtml(label));
+  return `<div class="table-wrap compliance-records"><table role="table">
+    <thead role="rowgroup"><tr role="row">${headers.map((label) => `<th scope="col" role="columnheader">${label}</th>`).join("")}</tr></thead>
+    <tbody role="rowgroup">${rows
+      .map(
+        (row) =>
+          `<tr role="row">${row
+            .map(
+              (html, i) =>
+                `<td role="cell"><span aria-hidden="true" class="compliance-record-label">${headers[i]}</span><span>${html}</span></td>`,
+            )
+            .join("")}</tr>`,
+      )
+      .join("")}</tbody>
+  </table></div>`;
 }
 
 export function siteComplianceSummaryView(state) {

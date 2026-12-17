@@ -106,10 +106,16 @@ test("on a phone, a Check's panel shows each Issue card's open marker and every 
   await mockAdmin(page, { insights: true });
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/insights/raw/checks?period=2026-10");
+  await expect(page.locator("[data-check-attribution]")).toHaveText(
+    t("admin.insights.checkAttribution"),
+  );
   await page.locator('[data-record-link="s1|c1"]').click();
   const panel = page.getByRole("dialog", {
     name: t("admin.insights.panel.check"),
   });
+  await expect(panel.locator("[data-check-attribution]")).toHaveText(
+    t("admin.insights.checkAttribution"),
+  );
   const cards = panel.locator("[data-issue-row]");
   await expect(cards.first()).toBeVisible();
   for (const card of await cards.all()) {
