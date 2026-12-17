@@ -1,5 +1,6 @@
 import {
   canRetryCareSubmission,
+  careSessionReplaced,
   expiredCarePhoto,
   failedCareSubmission,
   nextCareStep,
@@ -77,7 +78,14 @@ export async function retryCareSubmission(workId) {
     .catch(() => {
       /* Durable record remains available for recovery. */
     })
-    .finally(() => active.delete(key));
+    .finally(() => active.delete(key))
+    .then(async () => {
+      // A rebind's recovery is turned away above while this run is still
+      // listed, and this run stops once its session is gone. Without a second
+      // offer the work would wait for the next page load or visit to the list.
+      if (careSessionReplaced(site, await getSite().catch(() => null)))
+        return retryCareSubmission(workId);
+    });
   active.set(key, promise);
   return promise;
 }

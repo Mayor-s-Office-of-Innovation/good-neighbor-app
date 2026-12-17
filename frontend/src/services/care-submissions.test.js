@@ -186,11 +186,36 @@ it("stops before uploading if the device changes during reservation", async () =
   expect(createCareWork).not.toHaveBeenCalled();
 });
 
-it("does not create a log under a replacement session after uploading", async () => {
+it("stops a run whose session is replaced and hands the work to the new session", async () => {
+  const original = { deviceId: "device", localSessionId: "original" };
+  const replacement = { deviceId: "device", localSessionId: "replacement" };
+  vi.mocked(getSite).mockResolvedValue({ siteId: "site", ...original });
+  vi.mocked(putMediaWithProgress).mockImplementationOnce(async () => {
+    vi.mocked(getSite).mockResolvedValue({ siteId: "site", ...replacement });
+  });
+  await service.enqueueCareSubmission(draft());
+  await service.retryCareSubmission("work");
+  // The photo that reached storage is not sent again, and the log is created
+  // once, under the session that is current.
+  expect(putMediaWithProgress).toHaveBeenCalledOnce();
+  expect(createCareWork).toHaveBeenCalledOnce();
+  expect(createCareWork).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ originSession: replacement }),
+  );
+  expect(records.get("work").status).toBe("saved");
+});
+
+it("leaves work pending when the replacement session is another device's", async () => {
+  vi.mocked(getSite).mockResolvedValue({
+    siteId: "site",
+    deviceId: "device",
+    localSessionId: "original",
+  });
   vi.mocked(putMediaWithProgress).mockImplementationOnce(async () => {
     vi.mocked(getSite).mockResolvedValue({
       siteId: "site",
-      deviceId: "device",
+      deviceId: "other",
       localSessionId: "replacement",
     });
   });
@@ -198,6 +223,7 @@ it("does not create a log under a replacement session after uploading", async ()
   await service.retryCareSubmission("work");
   expect(putMediaWithProgress).toHaveBeenCalledOnce();
   expect(createCareWork).not.toHaveBeenCalled();
+  expect(records.get("work").status).toBe("pending");
 });
 
 it("persists only the expired photo's replacement before reserving it", async () => {
