@@ -2447,7 +2447,8 @@ describe("311 ticket closure", () => {
     SF311_CREATESR_URL: "https://hub.example.test/createsr",
     SF311_UPDATESR_URL: "https://hub.example.test/updatesr",
     SF311_AGENCY_LOOKUP_URL: "https://hub.example.test/lookup",
-    SF311_LATEST_UPDATES_URL: "https://hub.example.test/latest/{agencyID}",
+    SF311_GET_REQUEST_URL:
+      "https://hub.example.test/get_request_by_srnum/{mysr}",
     SF311_BASIC_AUTH_USER: "user",
     SF311_BASIC_AUTH_PASS: "pass",
   };

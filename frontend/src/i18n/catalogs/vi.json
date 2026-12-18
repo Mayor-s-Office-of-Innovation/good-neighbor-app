@@ -2645,6 +2645,7 @@
   "ticket.overdue.message": "Thời gian phản hồi dự kiến của Thành phố đã qua {elapsed} trước.",
   "ticket.photo.fallbackSubject": "yêu cầu 311",
   "ticket.photo.none": "Không có ảnh",
+  "ticket.stale": "Trạng thái 311 có thể đã cũ",
   "ticket.summary.aria": "Tóm tắt yêu cầu",
   "ticket.updates.empty": "Chưa có cập nhật nào.",
   "ticket.updates.title": "Cập nhật của yêu cầu",

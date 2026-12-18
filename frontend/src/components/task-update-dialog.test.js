@@ -1,3 +1,4 @@
+import { t } from "../i18n/i18n.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -522,6 +523,7 @@ describe("City status in issue timeline", () => {
           request: {
             status: "Closed",
             closedReason: "8",
+            stale: true,
             events: [{ kind: "submitted" }, event, event],
           },
         },
@@ -533,6 +535,11 @@ describe("City status in issue timeline", () => {
     expect(dialog._cityUpdates).toHaveLength(1);
     expect(dialog._content()).toContain('data-status-ticker="cityClosed"');
     expect(dialog._content()).toContain("Field Work Completed");
+    expect(dialog._content()).toContain(t("ticket.stale"));
+    api.get311RequestDetails.mockResolvedValueOnce({
+      requests: [],
+      unavailable: [{ taskId: "129", srNum: "LOCAL-147" }],
+    });
     await dialog._load("older");
     expect(dialog._cityUpdates).toHaveLength(1);
   });
@@ -560,6 +567,9 @@ describe("City status in issue timeline", () => {
     expect(dialog._state).toBe("ready");
     expect(dialog._task.ticketStatus).toBe("On hold");
     expect(dialog._detail.updates[0].text).toBe("Local activity");
+    await vi.waitFor(() =>
+      expect(dialog._content()).toContain(t("ticket.stale")),
+    );
   });
 });
 

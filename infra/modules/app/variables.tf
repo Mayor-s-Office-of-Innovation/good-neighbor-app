@@ -65,10 +65,10 @@ variable "sf311_agency_lookup_url" {
   default     = "https://oicdev-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/HUBWEB/1.0/lookup_agency_table"
 }
 
-variable "sf311_latest_updates_url" {
-  description = "SF311 HUB latest status updates endpoint URL; {agencyID} is replaced at runtime."
+variable "sf311_get_request_url" {
+  description = "SF311 HUB single request endpoint URL; {mysr} is replaced at runtime."
   type        = string
-  default     = "https://oicdev-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/GETSTATUSUPDATESBYSOURCEAGENCY/1.0/new_updates_by_source_agency/{agencyID}"
+  default     = "https://oicdev-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/HUBWEB/1.0/get_request_by_srnum/{mysr}"
 }
 
 variable "sf311_default_responsible_agency" {

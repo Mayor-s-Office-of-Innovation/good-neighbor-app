@@ -298,12 +298,24 @@ function latestStatusCode(record) {
       const numeric = first(update, "NumericSubType", "numeric_sub_type");
       const code = type === "11" ? "4" : type === "3" ? numeric : "";
       const occurredAt = updateDate(update);
-      return code && STATUS_NAMES[code] && occurredAt
+      return code && Object.hasOwn(STATUS_NAMES, code) && occurredAt
         ? [{ code, occurredAt }]
         : [];
     })
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   return candidates[0]?.code || "";
+}
+
+/**
+ * A matching SR number alone says nothing about its current status.
+ * @param {Record<string,unknown>} record
+ */
+export function hasDisplayStatus(record) {
+  return (
+    Object.hasOwn(STATUS_NAMES, first(record, "Current_Status")) ||
+    Object.hasOwn(STATUS_NAMES, first(record, "Status")) ||
+    Boolean(latestStatusCode(record) || first(record, "ClosedReason"))
+  );
 }
 
 /**
@@ -388,10 +400,12 @@ export function normalizeSf311Detail({
       : "");
   const recordStatusCode = first(record, "Status", "StatusCode", "status");
   const eventStatusCode = latestStatusCode(record);
+  const current = first(record, "Current_Status");
   const statusCode =
+    (Object.hasOwn(STATUS_NAMES, current) && current) ||
     eventStatusCode ||
     (closedReasonCode ? "4" : "") ||
-    (STATUS_NAMES[recordStatusCode] ? recordStatusCode : "9");
+    (Object.hasOwn(STATUS_NAMES, recordStatusCode) ? recordStatusCode : "9");
   const status = STATUS_NAMES[statusCode] || "Open";
   const submittedAt =
     parseSentHubDate(record.SourceAgencyReceiveDate, [
@@ -469,8 +483,10 @@ export function normalizeSf311Detail({
     status,
     responseOverdue: Boolean(overdue),
     ...(statusDetail ? { statusDetail } : {}),
-    ...(closedReasonCode ? { closedReason: closedReasonCode } : {}),
-    ...(closureReason ? { closureReason } : {}),
+    ...(status === "Closed" && closedReasonCode
+      ? { closedReason: closedReasonCode }
+      : {}),
+    ...(status === "Closed" && closureReason ? { closureReason } : {}),
     ...(location ? { location } : {}),
     problemType:
       task.userFriendlyLabel || task.category || task.analyzerCategory || "",

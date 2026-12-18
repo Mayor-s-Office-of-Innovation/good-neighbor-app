@@ -2645,6 +2645,7 @@
   "ticket.overdue.message": "El tiempo de respuesta esperado de la Ciudad venció hace {elapsed}.",
   "ticket.photo.fallbackSubject": "la solicitud 311",
   "ticket.photo.none": "No hay foto disponible",
+  "ticket.stale": "El estado del 311 podría estar desactualizado",
   "ticket.summary.aria": "Resumen de la solicitud",
   "ticket.updates.empty": "Aún no hay actualizaciones disponibles.",
   "ticket.updates.title": "Actualizaciones de la solicitud",

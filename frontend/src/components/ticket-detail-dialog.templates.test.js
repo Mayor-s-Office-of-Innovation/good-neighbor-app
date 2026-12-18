@@ -21,12 +21,14 @@ describe("ticketDetailDialog", () => {
       state: "ready",
       detail: {
         status: "Open",
+        stale: true,
         title: "Litter",
         mediaUrl: "https://cdn.example/photo.thumb.webp",
         fullMediaUrl: "https://cdn.example/photo.jpg",
         events: [],
       },
     });
+    expect(markup).toContain(t("ticket.stale"));
     expect(markup).toContain('src="https://cdn.example/photo.thumb.webp"');
     expect(markup).toContain('data-full-src="https://cdn.example/photo.jpg"');
   });

@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.LOCAL_SF311_PORT ?? 3999);
-const SERVICE_CAPABILITIES = ["latest-updates-v1"];
+const SERVICE_CAPABILITIES = ["latest-updates-v1", "request-by-number-v1"];
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const LOG_PATH = resolve(
   process.env.LOCAL_SF311_LOG_PATH ??
@@ -128,7 +128,8 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (method === "GET" && url.pathname.startsWith("/latest/")) {
+    const lookup = url.pathname.match(/^\/get_request_by_srnum\/([^/]+)$/);
+    if (method === "GET" && (lookup || url.pathname.startsWith("/latest/"))) {
       const requests = await readRequests();
       const records = requests
         .filter((entry) => entry?.kind === "createsr")
@@ -145,8 +146,29 @@ const server = createServer(async (req, res) => {
                 (update.payload?.SRnum ?? update.payload?.SRNum) ===
                   entry.response?.SRNum,
             )
-            .map((update) => update.payload),
+            .map((update) => ({
+              ...update.payload,
+              UpdateID: update.response?.UpdateID,
+            })),
         }));
+      if (lookup) {
+        const ticket = records.find((row) => row.SRNum === lookup[1]);
+        const { Updates = [], ...summary } = ticket || {};
+        sendJson(res, 200, {
+          data: {
+            return_code: "0",
+            CreateSR_Request: ticket
+              ? [{ ...summary, SourceAgency: "76" }]
+              : [],
+            UpdateSR_Request: Updates.map((update) => ({
+              ...update,
+              SRNum: lookup[1],
+              ReturnCode: "0",
+            })),
+          },
+        });
+        return;
+      }
       sendJson(res, 200, {
         data: { return_code: "0", service_requests: records },
       });
@@ -281,7 +303,9 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`[sf311] CreateSR URL: http://127.0.0.1:${PORT}/createsr`);
   console.log(`[sf311] UpdateSR URL: http://127.0.0.1:${PORT}/updatesr`);
   console.log(`[sf311] lookup URL:   http://127.0.0.1:${PORT}/lookup`);
-  console.log(`[sf311] latest URL:   http://127.0.0.1:${PORT}/latest/76`);
+  console.log(
+    `[sf311] ticket URL:   http://127.0.0.1:${PORT}/get_request_by_srnum/{mysr}`,
+  );
   console.log(`[sf311] requests:     http://127.0.0.1:${PORT}/requests`);
   console.log(`[sf311] log file:     ${LOG_PATH}`);
 });

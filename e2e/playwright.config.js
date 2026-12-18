@@ -62,7 +62,7 @@ Object.assign(process.env, {
   SF311_CREATESR_URL: `${E2E_URLS.sf311}/createsr`,
   SF311_UPDATESR_URL: `${E2E_URLS.sf311}/updatesr`,
   SF311_AGENCY_LOOKUP_URL: `${E2E_URLS.sf311}/lookup`,
-  SF311_LATEST_UPDATES_URL: `${E2E_URLS.sf311}/latest/{agencyID}`,
+  SF311_GET_REQUEST_URL: `${E2E_URLS.sf311}/get_request_by_srnum/{mysr}`,
   API_PROXY_TARGET: E2E_URLS.api,
 });
 

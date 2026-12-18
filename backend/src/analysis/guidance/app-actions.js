@@ -30,6 +30,7 @@ import {
   parseServiceCodeOrAction,
   serviceCodesForClassifierLabels,
 } from "../../integrations/sf311-service-codes.js";
+import { freshServiceRequest } from "../../integrations/sf311-cache.js";
 import { hasServiceRequestAttachment } from "../../integrations/sf311-status.js";
 import {
   checkArtifactPrefix,
@@ -576,6 +577,7 @@ async function sourceArtifactsForTask({ tableName, siteId, task }) {
  * @param {import("../../config.js").AppConfig} opts.config
  * @param {string | null} opts.srNum
  * @param {Array<{ artifactId: string, s3Key: string }>} opts.artifacts
+ * @param {{siteId:string,taskId:string,tableName:string}} [opts.cacheScope]
  * @param {unknown} [opts.priorAttachments]
  * @param {Date} opts.nowDate
  * @param {(attachments: Array<Record<string, unknown>>) => Promise<void>} [opts.onCheckpoint]
@@ -587,6 +589,7 @@ export async function attachImagesToServiceRequest({
   srNum,
   artifacts,
   priorAttachments,
+  cacheScope,
   nowDate,
   onCheckpoint,
 }) {
@@ -601,6 +604,7 @@ export async function attachImagesToServiceRequest({
 
   const prior = Array.isArray(priorAttachments) ? priorAttachments : [];
   const attachments = [...prior];
+  let lookup;
   /** @param {Record<string, unknown>} entry */
   const save = async (entry) => {
     const index = attachments.findIndex(
@@ -623,8 +627,9 @@ export async function attachImagesToServiceRequest({
     if (pending) {
       let accepted = false;
       try {
+        lookup ??= freshServiceRequest(sf311, srNum, cacheScope);
         accepted = hasServiceRequestAttachment(
-          await sf311.getLatestUpdatesBySourceAgency(),
+          (await lookup).record,
           srNum,
           String(pending.urlHash),
         );
@@ -634,7 +639,7 @@ export async function attachImagesToServiceRequest({
       await save({
         ...pending,
         ...(accepted
-          ? { status: "submitted", reconciled: true }
+          ? { status: "submitted", reconciled: true, reason: undefined }
           : { reason: "sf311_attachment_uncertain_requires_reconciliation" }),
       });
       continue;
@@ -979,6 +984,7 @@ async function execute311Action({
         srNum: String(priorTicket.srNum),
         artifacts: imageArtifacts,
         priorAttachments: priorTicket.attachments,
+        cacheScope: { tableName, siteId, taskId: String(task.taskId) },
         nowDate,
         onCheckpoint: onCheckpoint
           ? (attachments) =>

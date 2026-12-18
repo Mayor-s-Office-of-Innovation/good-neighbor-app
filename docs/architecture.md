@@ -313,7 +313,7 @@ Key properties, all built (`backend/src/analysis/guidance/` + `handlers/guidance
   needed" note (UpdateSR Add Notes) is always queued: the task update and an `SF311_OUTBOX` job with
   phase `note-<updateId>` and `trigger: "city_note"` commit together, and the worker
   sends the note under the task's lease. It never resends an uncertain note: it checks
-  the City feed instead. HUB rejections fail at once; other outcomes retry, and the
+  fresh HUB ticket history instead. HUB rejections fail at once; other outcomes retry, and the
   fifth delivery fails the job and alerts. Users don't retry notes.
   Action-selection overrides atomically compare the task and worker-result snapshots.
   They preserve all silent filing history, including failed attachments, uncertain
@@ -363,9 +363,14 @@ Key properties, all built (`backend/src/analysis/guidance/` + `handlers/guidance
   `POST /v1/311-requests:batch`, and
   `GET /v1/tasks/{taskId}/311-requests/{srNum}`. The 311 routes verify that each site-scoped task
   owns its service-request number and return only the normalized summary and timeline fields used
-  by the client. Card hydration batches visible requests so one handler invocation loads the
-  agency-76 feed once; concurrent detail loads in the same Lambda environment also share an
-  in-flight feed request. The raw HUB response and customer fields are never returned. A dev-only
+  by the client. Both routes use a site-scoped DynamoDB display cache. On a miss,
+  they fetch the specific ticket from HUBWEB and join the creation and update arrays by SR number.
+  Concurrent reads of the same site, task and ticket share an in-flight lookup in one runtime.
+  Batches allow eight concurrent reads and stop starting remote calls after 15 seconds to leave
+  room for ongoing calls. A slow or unavailable ticket can return stale data or be omitted from
+  a batch without losing other results. Simulated tickets stay local. Reconciliation always
+  reads HUB directly and never uses cached evidence. No runtime reads the incremental agency
+  feed. The raw HUB response and customer fields are never returned. A dev-only
   harness page (`frontend/dev/guidance-harness.html` — a standalone entry point outside the app
   build, served only by the dev server) exercises the flow with fixtures against the real local
   API; see [dev-commands.md](./dev-commands.md#guidance-harness-dev-only-page).

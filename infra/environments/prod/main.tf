@@ -111,7 +111,7 @@ module "app" {
   sf311_createsr_url           = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/CREATESR/2.0/servicerequest"
   sf311_updatesr_url           = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/UPDATESRREST/1.0/"
   sf311_agency_lookup_url      = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/HUBWEB/1.0/lookup_agency_table"
-  sf311_latest_updates_url     = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/GETSTATUSUPDATESBYSOURCEAGENCY/1.0/new_updates_by_source_agency/{agencyID}"
+  sf311_get_request_url        = "https://oicprod-axallnoytkrb-px.integration.us-phoenix-1.ocp.oraclecloud.com/ic/api/integration/v1/flows/rest/HUBWEB/1.0/get_request_by_srnum/{mysr}"
   alarm_emails                 = var.alarm_emails
   daily_cost_warning_usd       = 50
   enable_alarm_delivery_drills = true

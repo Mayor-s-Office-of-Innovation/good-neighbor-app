@@ -7,7 +7,7 @@
 import { submitted311Ticket } from "./home-tasks.js";
 
 /**
- * @typedef {{ status: string, statusDetail: string, responseOverdue: boolean, updatedAt: string, closedReason?: string }} Ticket311State
+ * @typedef {{ status: string, statusDetail: string, responseOverdue: boolean, updatedAt: string, closedReason?: string, requestNumber?: string, stale?: boolean, refreshedAt?:string }} Ticket311State
  */
 
 /**
@@ -37,6 +37,13 @@ export function map311StatusResponse(response) {
               taskId,
               {
                 status: request.status,
+                ...(request.requestNumber
+                  ? { requestNumber: request.requestNumber }
+                  : {}),
+                ...(request.stale ? { stale: true } : {}),
+                ...(request.refreshedAt
+                  ? { refreshedAt: request.refreshedAt }
+                  : {}),
                 ...(request.closedReason
                   ? { closedReason: String(request.closedReason) }
                   : {}),
@@ -58,14 +65,36 @@ export function map311StatusResponse(response) {
  * @param {Map<string, Ticket311State>} statusByTaskId
  */
 export function taskWith311Status(task, statusByTaskId) {
-  if (!submitted311Ticket(task)) return task;
-  const state = statusByTaskId.get(task.taskId);
+  const ticket = submitted311Ticket(task);
+  if (!ticket) return task;
+  const candidate = statusByTaskId.get(task.taskId);
+  const state =
+    candidate?.requestNumber && candidate.requestNumber !== ticket.srNum
+      ? undefined
+      : candidate;
   return {
     ...task,
+    ticketStatusStale: Boolean(state?.stale),
     ticketStatus: state?.status || "",
     ticketClosedReason: state?.closedReason || "",
     ticketStatusDetail: state?.statusDetail || "",
     ticketResponseOverdue: Boolean(state?.responseOverdue),
     ticketUpdatedAt: state?.updatedAt || task.createdAt || "",
   };
+}
+
+/**
+ * Preserve only the same ticket on failed refresh. A successful empty
+ * lookup and a different ticket must both clear the old state.
+ * @param {Map<string, Ticket311State>} previous
+ * @param {Awaited<ReturnType<typeof import("../services/api.js").get311RequestDetails>>} response
+ */
+export function merge311Statuses(previous, response) {
+  const next = map311StatusResponse(response);
+  for (const { taskId, srNum } of response.unavailable || []) {
+    const old = previous.get(taskId);
+    if (!next.has(taskId) && old?.requestNumber === srNum)
+      next.set(taskId, { ...old, stale: true });
+  }
+  return next;
 }

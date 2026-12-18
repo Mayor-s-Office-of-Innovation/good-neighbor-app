@@ -230,7 +230,8 @@ describe("get311RequestDetail", () => {
     process.env.DYNAMO_TABLE = "gnp-test-app";
     process.env.SF311_CREATESR_URL = "https://hub.test/create";
     process.env.SF311_AGENCY_LOOKUP_URL = "https://hub.test/lookup";
-    process.env.SF311_LATEST_UPDATES_URL = "https://hub.test/latest/{agencyID}";
+    process.env.SF311_GET_REQUEST_URL =
+      "https://hub.test/get_request_by_srnum/{mysr}";
     process.env.SF311_BASIC_AUTH_USER = "user";
     process.env.SF311_BASIC_AUTH_PASS = "pass";
   });
@@ -257,7 +258,7 @@ describe("get311RequestDetail", () => {
     fetchSpy.mockRestore();
   });
 
-  it("coalesces the agency feed while batching site-owned requests", async () => {
+  it("shares concurrent lookups per site-owned ticket", async () => {
     const ownedTasks = ["task-1", "task-2", "task-1", "task-2"].map(
       (taskId, index) => ({
         Item: {
@@ -271,20 +272,22 @@ describe("get311RequestDetail", () => {
         },
       }),
     );
+    send.mockResolvedValue({});
     for (const result of ownedTasks) send.mockResolvedValueOnce(result);
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            return_code: 0,
-            requests: [
-              { SRNum: "SR-1", Status: "9" },
-              { SRNum: "SR-2", Status: "5" },
-            ],
-          },
-        }),
-        { status: 200 },
-      ),
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              return_code: 0,
+              CreateSR_Request: [
+                { SRNum: "SR-1", Status: "9" },
+                { SRNum: "SR-2", Status: "5" },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
     );
     const event = /** @type {any} */ ({
       ...readEvent({ siteClaim: "site-1" }),
@@ -307,7 +310,7 @@ describe("get311RequestDetail", () => {
 
     expect(response.statusCode).toBe(200);
     expect(concurrentResponse.statusCode).toBe(200);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(JSON.parse(response.body).requests).toMatchObject([
       { taskId: "task-1", request: { status: "Open" } },
       { taskId: "task-2", request: { status: "In progress" } },
@@ -322,8 +325,8 @@ it("reads fresh simulator statuses on consecutive requests while leaving the pro
   vi.stubEnv("S3_UPLOAD_BUCKET", "bucket");
   vi.stubEnv("SQS_QUEUE_URL", "queue");
   vi.stubEnv(
-    "SF311_LATEST_UPDATES_URL",
-    "http://127.0.0.1:3999/latest/{agencyID}",
+    "SF311_GET_REQUEST_URL",
+    "http://127.0.0.1:3999/get_request_by_srnum/{mysr}",
   );
   vi.stubEnv("SF311_BASIC_AUTH_USER", "local");
   vi.stubEnv("SF311_BASIC_AUTH_PASS", "local");
@@ -345,7 +348,7 @@ it("reads fresh simulator statuses on consecutive requests while leaving the pro
         JSON.stringify({
           data: {
             return_code: 0,
-            requests: [
+            CreateSR_Request: [
               {
                 SRNum: "SR-1",
                 Status: status,
@@ -409,8 +412,8 @@ describe("simulated 311 status endpoints", () => {
     vi.stubEnv("S3_UPLOAD_BUCKET", "bucket");
     vi.stubEnv("SQS_QUEUE_URL", "queue");
     vi.stubEnv(
-      "SF311_LATEST_UPDATES_URL",
-      "http://127.0.0.1:3999/latest/{agencyID}",
+      "SF311_GET_REQUEST_URL",
+      "http://127.0.0.1:3999/get_request_by_srnum/{mysr}",
     );
     vi.stubEnv("SF311_BASIC_AUTH_USER", "local");
     vi.stubEnv("SF311_BASIC_AUTH_PASS", "local");
@@ -440,6 +443,44 @@ describe("simulated 311 status endpoints", () => {
       fetch.mockRestore();
       vi.useRealTimers();
       vi.unstubAllEnvs();
+    }
+  });
+  it("distinguishes a complete upstream outage from a successful empty result", async () => {
+    const pair = { taskId: "real", srNum: "REAL-1" };
+    send.mockResolvedValue({
+      Item: {
+        taskId: pair.taskId,
+        appActionResults: [
+          { code: "create_311_ticket", payload: { tickets: [pair] } },
+        ],
+      },
+    });
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(
+        Response.json({ data: { return_code: 0, CreateSR_Request: [] } }),
+      );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const load = async () =>
+      /** @type {any} */ (
+        await get311RequestDetails(
+          /** @type {any} */ ({
+            ...readEvent({ siteClaim: "site-1" }),
+            body: JSON.stringify({ requests: [pair] }),
+          }),
+          /** @type {any} */ ({}),
+          () => {},
+        )
+      );
+    try {
+      expect((await load()).statusCode).toBe(503);
+      const empty = await load();
+      expect(empty.statusCode).toBe(200);
+      expect(JSON.parse(empty.body)).toEqual({ requests: [] });
+    } finally {
+      fetch.mockRestore();
+      logged.mockRestore();
     }
   });
   it.each([
@@ -518,6 +559,9 @@ describe("simulated 311 status endpoints", () => {
         expect(fetch).toHaveBeenCalledTimes(mixed ? 1 : 0);
         expect(logged).toHaveBeenCalledTimes(mixed ? 1 : 0);
         if (mixed) {
+          expect(JSON.parse(response.body).unavailable).toEqual([
+            { taskId: "real", srNum: "REAL-1" },
+          ]);
           const entry = JSON.parse(logged.mock.calls[0][0]);
           expect(entry).toMatchObject({
             name: "Sf311Error",
@@ -705,3 +749,93 @@ it("puts viewer media paths on photo evidence when media cookies are on", async 
     vi.unstubAllEnvs();
   }
 });
+
+it.each([2000, 3000])(
+  "bounds 50 lookups at %i ms, defers only outstanding tickets and serves warm history",
+  async (latency) => {
+    vi.useFakeTimers();
+    vi.stubEnv("DYNAMO_TABLE", "table");
+    vi.stubEnv("S3_UPLOAD_BUCKET", "uploads");
+    vi.stubEnv("SQS_QUEUE_URL", "queue");
+    vi.stubEnv(
+      "SF311_GET_REQUEST_URL",
+      "https://hub.example.test/get_request_by_srnum/{mysr}",
+    );
+    vi.stubEnv("SF311_BASIC_AUTH_USER", "test");
+    vi.stubEnv("SF311_BASIC_AUTH_PASS", "test");
+    const requests = Array.from({ length: 50 }, (_, i) => ({
+      taskId: "t" + i,
+      srNum: String(i + 100),
+    }));
+    const rows = new Map(
+      requests.map(({ taskId, srNum }) => [
+        "TASK#" + taskId,
+        {
+          taskId,
+          appActionResults: [
+            { code: "create_311_ticket", payload: { tickets: [{ srNum }] } },
+          ],
+        },
+      ]),
+    );
+    send.mockReset().mockImplementation(async ({ input }) => {
+      if (input.Item) rows.set(input.Item.sk, input.Item);
+      return { Item: rows.get(input.Key?.sk) };
+    });
+    let active = 0,
+      peak = 0;
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) => {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, latency));
+        active--;
+        return Response.json({
+          data: {
+            return_code: "0",
+            CreateSR_Request: [
+              { SRNum: String(url).split("/").pop(), Status: "9" },
+            ],
+          },
+        });
+      });
+    const load = async (pairs = requests) => {
+      const response = await get311RequestDetails(
+        /** @type {any} */ ({
+          ...readEvent({ siteClaim: "site-1" }),
+          body: JSON.stringify({ requests: pairs }),
+        }),
+        /** @type {any} */ ({}),
+        () => {},
+      );
+      return JSON.parse(/** @type {any} */ (response).body);
+    };
+    try {
+      const cold = load();
+      await vi.advanceTimersByTimeAsync(0);
+      // The last cache read must not wait for the first eight HUB calls.
+      expect(
+        send.mock.calls.some(
+          ([command]) => command.input.Key?.sk === "SF311#149",
+        ),
+      ).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(8);
+      await vi.advanceTimersByTimeAsync(15000);
+      const page = await cold;
+      if (latency === 3000) {
+        expect(page.requests).toHaveLength(40);
+        expect(page.deferred).toEqual(requests.slice(40));
+        const retry = load(page.deferred);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect((await retry).requests).toHaveLength(10);
+      } else expect(page.requests).toHaveLength(50);
+      expect(peak).toBe(8);
+      expect((await load()).requests).toHaveLength(50);
+      expect(fetch).toHaveBeenCalledTimes(50);
+    } finally {
+      fetch.mockRestore();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  },
+);

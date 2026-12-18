@@ -2645,6 +2645,7 @@
   "ticket.overdue.message": "The City's expected response time passed {elapsed} ago.",
   "ticket.photo.fallbackSubject": "the 311 request",
   "ticket.photo.none": "No photo available",
+  "ticket.stale": "311 status may be out of date",
   "ticket.summary.aria": "Request summary",
   "ticket.updates.empty": "No updates are available yet.",
   "ticket.updates.title": "Request updates",

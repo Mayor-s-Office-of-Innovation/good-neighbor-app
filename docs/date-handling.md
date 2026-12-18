@@ -27,10 +27,11 @@ identify a unique occurrence and is left undated. Normalization tries the next
 available HUB timestamp. Internal task timestamps used as a final fallback
 must remain explicit ISO instants.
 
-Confirm the live status-feed's field conventions when validating a release:
-the original incident example contained timezone-free XML fields, while the
-integration receives a JSON status feed. Unit fixtures exercise both Pacific
-wall times and explicit offsets.
+The HUBWEB single-request lookup has a display-specific exception. It appends
+`+00:00` to Pacific clock readings, including our own echoed filing times.
+`lookupWallTime` removes that suffix before the normal HUB parser runs.
+Other offsets and `Z` retain their instant. Reconciliation compares the original
+evidence before this display conversion.
 
 Tickets filed by the old UTC formatter echo a `SourceAgencyReceiveDate` in UTC
 wall time. The ticket detail reads that value as UTC only when it lands within
