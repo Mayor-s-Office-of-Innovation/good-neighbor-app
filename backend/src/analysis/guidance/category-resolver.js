@@ -17,6 +17,10 @@ export const analyzerCategoryId = (id) => id.toLowerCase().replaceAll("-", "_");
  * @returns {{ kind: "resolved", category: string, resolution: "exact" | "alias" } | { kind: "unresolved", analyzerCategory: string }}
  */
 export function resolveCategory(analyzerCategory, catalog) {
+  // The analyzer's output is not ours to trust: a missing or mistyped
+  // category goes to manual review like any other name we do not know.
+  if (typeof analyzerCategory !== "string")
+    return { kind: "unresolved", analyzerCategory };
   const normalized = normalize(analyzerCategory);
 
   for (const rule of catalog.rules) {
