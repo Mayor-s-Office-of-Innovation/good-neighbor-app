@@ -238,6 +238,7 @@ export class RecordPanel {
       )?.focus();
     void showRecordPhotos(body.querySelector("[data-record-photos]"), photos, {
       level: 3,
+      snapshot: reply,
       signal,
     });
   }

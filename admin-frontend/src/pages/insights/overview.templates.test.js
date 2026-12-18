@@ -146,7 +146,7 @@ test("each filter is named by its field, so a picked value still says what it fi
   });
   for (const name of ["managerId", "providerId", "department"])
     assert.equal(
-      box.querySelector(`[data-filter="${name}"]`)?.getAttribute("aria-label"),
+      box.querySelector(`[data-filter="${name}"]`)?.getAttribute("label"),
       t(`admin.insights.field.${name}`),
     );
 });

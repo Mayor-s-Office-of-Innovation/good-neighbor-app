@@ -303,3 +303,173 @@ test("a Site tile count and its Issue list stay on one snapshot when data refres
     t("admin.insights.snapshotUpdated"),
   );
 });
+
+test("concern criteria open without moving results or changing the status filter", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.goto("/insights?period=2026-10");
+  await expect(siteRows(page)).toHaveCount(2);
+  const button = page.locator("#insights-explain-concerns");
+  const criteria = page.locator("#insights-concern-criteria");
+  await expect(button).toHaveAccessibleName(t("admin.insights.show.explain"));
+  await expect(criteria).toBeHidden();
+  await button.focus();
+  const before = await siteRows(page).first().boundingBox();
+  await button.press("Enter");
+  await expect(criteria).toBeInViewport({ ratio: 1 });
+  expect(await siteRows(page).first().boundingBox()).toEqual(before);
+  await expect(criteria.locator("li")).toHaveCount(4);
+  await expect(criteria).toContainText(t("admin.insights.show.helpTop.checks"));
+  await page.keyboard.press("Escape");
+  await expect(criteria).toBeHidden();
+  await button.press("Space");
+  await expect(criteria).toBeVisible();
+  await button.click();
+  await expect(criteria).toBeHidden();
+  await button.click();
+  await expect(criteria).toBeVisible();
+  await page.locator("#insights-label-status").click();
+  await expect(criteria).toBeHidden();
+  await expect(page.locator('[data-show="top"]')).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("[data-check-closure]")).toContainText(
+    t("admin.insights.checkClosure"),
+  );
+  await expect(siteRows(page)).toHaveCount(2);
+});
+
+test("Overview keeps notes, filter buttons and column help usable at intermediate widths", async ({
+  page,
+}) => {
+  await mockAdmin(page, { insights: true });
+  await page.goto("/insights?period=2026-10&show=all&managerId=pm1");
+  await expect(siteRows(page).first()).toBeVisible();
+  for (const width of [1030, 1110, 1129, 1440, 960, 761, 390, 320]) {
+    await page.setViewportSize({ width, height: 853 });
+    const heights = await page
+      .locator(".insights__filter-toolbar button, [data-period-reset] button")
+      .evaluateAll((bs) => bs.map((b) => b.clientHeight));
+    const periodButton = page
+      .locator(".insights__period .insights__ptabs button")
+      .first();
+    const filterSize = await page
+      .locator("#insights-filters-toggle")
+      .evaluate((el) => window.getComputedStyle(el).fontSize);
+    await expect(periodButton).toHaveCSS("font-size", filterSize);
+    expect(
+      await periodButton.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeGreaterThanOrEqual(42);
+    if (width === 1110) {
+      await expect(page.locator("#insights-report")).toHaveCSS(
+        "font-size",
+        filterSize,
+      );
+      expect(
+        await page
+          .locator("#insights-report")
+          .evaluate((el) => el.clientHeight),
+      ).toBe(heights[0]);
+    }
+    expect(heights).toHaveLength(3);
+    expect(new Set(heights).size).toBe(1);
+    const toggle = page.locator("#insights-notes-toggle");
+    await toggle.scrollIntoViewIfNeeded();
+    const top = () =>
+      siteRows(page)
+        .first()
+        .evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+    const before = await top();
+    await toggle.click();
+    const notes = page.locator("#insights-data-notes");
+    await expect(notes).toBeInViewport({ ratio: 0.99 });
+    await expect(notes.locator("li")).toHaveCount(3);
+    await expect(notes.locator("[data-check-closure]")).toBeVisible();
+    expect(await top()).toBeCloseTo(before, 0);
+    await page.keyboard.press("Escape");
+    await expect(notes).toBeHidden();
+    if (width > 760) {
+      const tips = page.locator("thead .insights__tip");
+      await expect(tips).toHaveCount(3);
+      for (const tip of await tips.all()) {
+        await tip.scrollIntoViewIfNeeded();
+        expect(
+          await tip.evaluate((el) => {
+            const r = el.getBoundingClientRect(),
+              th = el.closest("th"),
+              cell = th?.getBoundingClientRect(),
+              heading = th
+                ?.querySelector("[data-sort-key]")
+                ?.getBoundingClientRect(),
+              last = th
+                ?.querySelector("[data-sort-last]")
+                ?.getBoundingClientRect(),
+              icon = el.querySelector("wa-icon")?.getBoundingClientRect();
+            return (
+              cell &&
+              heading &&
+              last &&
+              icon &&
+              last.bottom <= cell.bottom - 6 &&
+              Math.abs(
+                icon.top + icon.height / 2 - heading.top - heading.height / 2,
+              ) < 1 &&
+              r.left >= cell.left &&
+              r.right <= cell.right &&
+              el.contains(
+                document.elementFromPoint(r.right - 2, r.top + r.height / 2),
+              )
+            );
+          }),
+        ).toBe(true);
+      }
+    }
+  }
+});
+
+test("Past reports separates controls and fills stacked records with one surface", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page, { insights: true });
+  api.on("GET", /^reports\/insights$/, {
+    json: {
+      reports: [
+        {
+          jobId: "abcdef1234567890",
+          period: { startDay: "2026-10-01", endDay: "2026-11-01" },
+          generatedAt: "2026-11-04T20:00:00Z",
+          sites: [{ siteId: "s1", name: "Example Site" }],
+        },
+      ],
+    },
+  });
+  await page.goto("/insights/reports?period=2026-Q4&reportType=report");
+  await expect(page.locator('[data-drop-filter="period"]')).toHaveCount(0);
+  await expect(page.locator('[data-drop-filter="reportType"]')).toBeVisible();
+  const row = page.locator(".insights__table--history tbody tr").first();
+  await expect(row).toBeVisible();
+  for (const width of [1110, 390, 1440]) {
+    await page.setViewportSize({ width, height: 853 });
+    const gaps = await page.locator("insights-past-reports").evaluate((el) => {
+      const blocks = [...el.children]
+        .filter((child) => child.clientHeight > 0)
+        .map((child) => child.getBoundingClientRect());
+      return blocks.slice(1).map((block, i) => block.top - blocks[i].bottom);
+    });
+    expect(gaps.length).toBeGreaterThanOrEqual(3);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(12);
+    if (width <= 1110)
+      expect(
+        await row.evaluate(
+          (el) =>
+            window.getComputedStyle(el).backgroundColor ===
+            window.getComputedStyle(el.children[0]).backgroundColor,
+        ),
+      ).toBe(true);
+    await expect(row.locator("[data-past-download]")).toBeInViewport({
+      ratio: 0.99,
+    });
+  }
+});

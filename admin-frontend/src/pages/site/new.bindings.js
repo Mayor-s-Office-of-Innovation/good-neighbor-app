@@ -1,3 +1,4 @@
+import { wrapPrerequisite } from "../../action-required.js";
 // New Site flow actions, keyed by event type and control selector.
 // <admin-new-site-page> listens once per event type, so a redraw can't drop or double a handler.
 import { asForm } from "../../dom.js";
@@ -31,13 +32,16 @@ export const newSiteEvents = {
       event.preventDefault();
       const providerId = formValue(new FormData(asForm(form)), "provider-id");
       if (providerId)
-        navigate(`/sites/new?providerId=${encodeURIComponent(providerId)}`);
+        navigate(`/sites/new?providerId=${encodeURIComponent(providerId)}`, {
+          state: history.state,
+        });
     },
     "#new-site-program-form": (page, form, event) => {
       event.preventDefault();
       const data = new FormData(asForm(form));
       navigate(
         `/sites/new?providerId=${encodeURIComponent(formValue(data, "provider-id"))}&programId=${encodeURIComponent(formValue(data, "program-id"))}`,
+        { state: history.state },
       );
     },
     "#new-site-record-form": (page, control, event) => {
@@ -46,8 +50,25 @@ export const newSiteEvents = {
       void withSaveFeedback(form, () => page.createSiteFromFlow(form), {
         savingLabel: t("siteAdmin.edit.saving"),
         onError: (error) => {
-          if (form.isConnected)
-            showFormSaveError(form, siteSaveErrorMessage(error));
+          if (form.isConnected) {
+            const message = showFormSaveError(
+              form,
+              siteSaveErrorMessage(error),
+            );
+            if (form.dataset.createdSite) {
+              const link = document.createElement("a");
+              link.dataset.partialSite = "";
+              link.href =
+                "/sites/" +
+                encodeURIComponent(form.dataset.createdSite) +
+                "?section=details&fix=" +
+                form.dataset.incompleteField;
+              link.dataset.route = "";
+              link.textContent = t("admin.fix.partial");
+              wrapPrerequisite(message, [link]);
+              form.querySelector("button[type=submit]")?.before(message);
+            }
+          }
         },
       });
     },

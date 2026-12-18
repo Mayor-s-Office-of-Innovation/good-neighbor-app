@@ -135,7 +135,11 @@ test("Issues lists the period's Issues in the server's order, asking for latest 
   );
   assert.deepEqual(recordLinks(), ["s1|t2", "s1|t1", "s4|t9"]);
   assert.deepEqual(
-    $$("[data-insights-table] thead th").map((th) => th.textContent.trim()),
+    $$("[data-insights-table] thead th").map((th) => {
+      const heading = th.cloneNode(true);
+      heading.querySelector("[popover]")?.remove();
+      return heading.textContent.trim();
+    }),
     [
       ...["category", "site", "severity", "status", "response"].map((k) =>
         t(`admin.insights.raw.issue.${k}`),
@@ -156,7 +160,7 @@ test("Issues lists the period's Issues in the server's order, asking for latest 
   );
 });
 
-test("Raw data grouping precedes the count, date range, and export row", async () => {
+test("Raw data grouping sits between the count and export in the results toolbar", async () => {
   await mountAdmin("/insights/raw/issues?period=2026-10", { insights: true });
   assert.equal(text("#insights-title"), t("admin.insights.raw"));
   const after = window.Node.DOCUMENT_POSITION_FOLLOWING;
@@ -167,7 +171,8 @@ test("Raw data grouping precedes the count, date range, and export row", async (
   const results = count.closest(".insights__resultbar");
   assert.ok(results.contains($("[data-insights-interval]")));
   assert.ok(results.contains($("#insights-export")));
-  assert.ok($("#insights-group").compareDocumentPosition(results) & after);
+  assert.ok(results.contains($("#insights-group")));
+  assert.ok(count.compareDocumentPosition($("#insights-group")) & after);
   assert.ok(
     $("#insights-export").compareDocumentPosition($("[data-insights-table]")) &
       after,
@@ -232,7 +237,9 @@ test("the Site select lists every Site by name and narrows to the one picked", a
       .map((o) => o.textContent)
       .includes("Example Site"),
   );
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="siteIds"]', "s4");
+  await click("#insights-filter-apply");
   assert.equal(url(), "/insights/raw/issues?period=2026-10&siteIds=s4");
   assert.equal(lastQuery(api, /^reporting\/issues\?/).get("siteIds"), "s4");
   assert.deepEqual(recordLinks(), ["s4|t9"]);
@@ -254,7 +261,9 @@ test("a filter goes in the URL and to the server, and grouping by Site sorts by 
   const { api } = await mountAdmin("/insights/raw/issues?period=2026-10", {
     insights: true,
   });
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "severe");
+  await click("#insights-filter-apply");
   assert.equal(
     url(),
     "/insights/raw/issues?period=2026-10&severityBand=severe",
@@ -446,7 +455,9 @@ test("a filter change starts the list again from its first rows", async () => {
     setup: onePerPage,
   });
   await click("#insights-load-more");
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="issueStatus"]', "open");
+  await click("#insights-filter-apply");
   assert.equal(lastQuery(api, /^reporting\/issues\?/).get("cursor"), null);
   assert.deepEqual(recordLinks(), ["s1|t2"]);
 });
@@ -474,7 +485,9 @@ test("a failed reload keeps the last rows under the out-of-date banner, and Try 
     insights: true,
   });
   api.fail("GET", /^reporting\/issues\?.*severityBand=minor/, 503);
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "minor");
+  await click("#insights-filter-apply");
   assert.equal(text("[data-insights-stale] p"), t("admin.insights.raw.stale"));
   // A loading region is dimmed and inert; the banner must stay readable.
   assert.equal($("[data-insights-stale]").closest("[inert]") === null, true);
@@ -508,9 +521,13 @@ test("a reply that lands after a newer filter is dropped", async () => {
   await mountAdmin("/insights/raw/issues?period=2026-10", { insights: true });
   const held = gate();
   lateReplies((params) => params.severityBand === "minor", held.promise);
-  const slow = fill('wa-select[data-filter="severityBand"]', "minor");
+  await click("#insights-filters-toggle");
+  await fill('wa-select[data-filter="severityBand"]', "minor");
+  const slow = click("#insights-filter-apply");
   await settle();
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "severe");
+  await click("#insights-filter-apply");
   held.release();
   await slow;
   await settle();
@@ -683,8 +700,11 @@ test("an Issue record shows its facts, response facts with a ? and a timeline in
     t("admin.insights.record.responseState"),
   );
   assert.equal(
-    text("#insights-record-tip-response"),
-    t("admin.insights.record.responseHelp"),
+    $("#insights-record-tip-response").textContent,
+    [
+      t("admin.insights.record.responseHelp"),
+      t("admin.insights.origin.system"),
+    ].join("\n"),
   );
   assert.deepEqual(
     $$("[data-timeline] li").map((li) => li.dataset.event),
@@ -908,8 +928,15 @@ test("Checks list perimeter Checks, filter by recorded state and mute unfinished
   // Only the unfinished Check's time and state are muted.
   assert.equal($$('[data-check-row="c2"] [data-muted]').length, 2);
   assert.ok(missing('[data-check-row="c1"] [data-muted]'));
-  assert.equal(text("#insights-tip-checks"), t("admin.insights.raw.checksTip"));
+  assert.equal(
+    text("#insights-tip-checks"),
+    [t("admin.insights.raw.checksTip"), t("admin.insights.origin.staff")].join(
+      " ",
+    ),
+  );
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="state"]', "unfinished");
+  await click("#insights-filter-apply");
   assert.equal(
     lastQuery(api, /^reporting\/checks\?/).get("state"),
     "unfinished",
@@ -1071,7 +1098,9 @@ test("a filter change during Load more, then a failed load, leaves no stuck Load
   lateReplies((params) => !!params.cursor, held.promise);
   $("#insights-load-more").click();
   await tick(0);
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "severe");
+  await click("#insights-filter-apply");
   held.release();
   await settle();
   assert.ok(!missing("[data-insights-stale]"));
@@ -1107,7 +1136,9 @@ test("the Response filter offers No response time, which rows can show", async (
       .map((o) => o.getAttribute("value"))
       .includes("notTimed"),
   );
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="responseState"]', "notTimed");
+  await click("#insights-filter-apply");
   assert.equal(
     lastQuery(api, /^reporting\/issues\?/).get("responseState"),
     "notTimed",
@@ -1123,11 +1154,11 @@ test("on phones the filters fold behind a button that says how many are on", asy
     toggle.textContent.trim(),
     t("admin.insights.raw.filtersOn", { count: 1 }),
   );
-  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-haspopup"), "dialog");
   await click("#insights-filters-toggle");
-  assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.ok($("#insights-controls").hasAttribute("data-open"));
+  assert.ok($("#insights-filter-drawer").open);
   await fill('wa-select[data-filter="severityBand"]', "");
+  await click("#insights-filter-apply");
   assert.equal(toggle.textContent.trim(), t("admin.insights.raw.filters"));
 });
 
@@ -1159,7 +1190,9 @@ test("a new filter drops the old interval while the list loads", async () => {
       }),
   });
   assert.ok(text("[data-insights-interval]"));
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "severe");
+  await click("#insights-filter-apply");
   assert.equal(text("[data-insights-interval]"), "");
   held.release();
   await settle();
@@ -1187,7 +1220,9 @@ test("a failed load with no rows to keep drops the old count", async () => {
   });
   assert.ok(text("#insights-count"));
   api.fail("GET", /^reporting\/issues\?.*severityBand=minor/, 503);
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="severityBand"]', "minor");
+  await click("#insights-filter-apply");
   assert.equal(text("#insights-count"), "");
 });
 

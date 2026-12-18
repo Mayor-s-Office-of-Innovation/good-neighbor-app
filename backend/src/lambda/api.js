@@ -1,3 +1,4 @@
+import { notifications } from "../handlers/admin-notifications.js";
 import { trainingSession, trainingSessions } from "../handlers/training.js";
 import {
   getPolicyDraft,
@@ -159,6 +160,7 @@ import {
   updateCityProgramManager,
   updateSite,
 } from "../handlers/admin.js";
+import { saveAdminFilters } from "../handlers/admin-filters.js";
 import {
   getAdminSession,
   getMyProfile,
@@ -205,6 +207,7 @@ import {
 import {
   assignSiteUser,
   createSiteTerms,
+  cancelPendingSiteChange,
   endSiteTerms,
   resendSiteLetter,
   getSitePerimeter,
@@ -366,6 +369,9 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/training": trainingSessions,
   "GET /admin/v1/training/{sessionId}": trainingSession,
   "GET /admin/v1/session": getAdminSession,
+  "PUT /admin/v1/filters": saveAdminFilters,
+  "GET /admin/v1/notifications": notifications,
+  "PUT /admin/v1/notifications": notifications,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
   "GET /admin/v1/policy/draft": getPolicyDraft,
@@ -429,6 +435,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
     replaceSiteComplianceManagers,
   "GET /admin/v1/sites/{siteId}/terms": listSiteTerms,
   "POST /admin/v1/sites/{siteId}/terms": createSiteTerms,
+  "POST /admin/v1/sites/{siteId}/terms:cancel-change": cancelPendingSiteChange,
   "POST /admin/v1/sites/{siteId}/terms:close": endSiteTerms,
   "POST /admin/v1/sites/{siteId}/letter:resend": resendSiteLetter,
   "GET /admin/v1/sites/{siteId}/perimeter": getSitePerimeter,

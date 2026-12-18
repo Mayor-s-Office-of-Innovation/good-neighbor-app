@@ -155,8 +155,13 @@ function archivePersonDialog() {
 /** @param {AdminState} state @param {any | null} manager */
 export function siteManagerEditorView(state, manager) {
   const isNew = !manager;
-  const returnSite =
-    new URLSearchParams(window.location.search).get("returnSite") || "";
+  const requested = new URLSearchParams(window.location.search).get(
+    "returnSite",
+  );
+  const sourceSite = state.sites.find(
+    (site) => site.siteId === requested && site.status !== "inactive",
+  );
+  const returnSite = sourceSite?.siteId || "";
   const canManageAssignments = state.capabilities.createEntities === true;
   const canArchive = canManageAssignments && Boolean(manager?.personId);
   const assignmentDisabled = canManageAssignments ? "" : "disabled";
@@ -175,7 +180,7 @@ export function siteManagerEditorView(state, manager) {
     : `${manager.firstName} ${manager.lastName}`.trim();
   return `<section class="site-page manager-record" aria-labelledby="manager-record-title">
     ${isNew ? `<a class="site-back-link" href="${returnSite ? `/sites/${encodeURIComponent(returnSite)}?section=details` : "/managers"}" data-route><wa-icon name="chevron-left" aria-hidden="true"></wa-icon> ${escapeHtml(t("common.back"))}</a>` : ""}
-    ${entityBreadcrumb("manager", manager || {}, state.programs, state.providers)}
+    ${entityBreadcrumb("manager", manager || {}, state.programs, state.providers, sourceSite)}
     <div class="panel__head">
       <h1 id="manager-record-title" tabindex="-1">${escapeHtml(title)}</h1>
       ${canArchive ? `<button class="btn-danger" type="button" data-archive-person>${escapeHtml(t("admin.managers.archivePerson"))}</button>` : ""}

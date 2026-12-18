@@ -112,6 +112,11 @@ test("Issues group under the day they were created, the day of their latest acti
     stale: "",
     state: readRaw("issues", "?group=created"),
   });
+  const header = html.slice(html.indexOf("<thead"), html.indexOf("</thead>"));
+  assert.ok(header.includes('popovertarget="insights-tip-issue-response"'));
+  assert.ok(
+    header.includes(escapeHtml(t("admin.insights.raw.issue.responseHelp"))),
+  );
   assert.ok(
     html.includes(`data-group-head>${escapeHtml(dayHeading("2026-10-02"))}<`),
   );
@@ -233,12 +238,12 @@ test("each filter is named for what it filters, whatever value it shows", () => 
     assert.match(
       html,
       new RegExp(
-        `data-filter="${name}"[^>]*aria-label="${t(`admin.insights.field.${name}`)}"`,
+        `data-filter="${name}"[^>]*label="${t(`admin.insights.field.${name}`)}"`,
       ),
     );
   assert.ok(
     select("managerId", "All", [], "", { label: "Manager" }).includes(
-      'aria-label="Manager" placeholder="All"',
+      'label="Manager" placeholder="All"',
     ),
   );
 });
@@ -332,7 +337,7 @@ test("an Issue's Response heading has its ? and names each response fact", () =>
   assert.match(
     html,
     new RegExp(
-      `id="x-tip-response"[^>]*>${t("admin.insights.record.responseHelp")}<`,
+      `id="x-tip-response"[^>]*>${t("admin.insights.record.responseHelp")}\n<`,
     ),
   );
   for (const key of [

@@ -156,33 +156,39 @@ export function createJobs({
    * @param {string} ownerKey
    * @param {JobRecord} record
    */
-  const view = async (ownerKey, record) => ({
-    jobId: record.jobId,
-    kind: record.kind,
-    state: record.state,
-    request: record.params,
-    snapshotId: record.snapshotId,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    expiresAt: record.expiresAt,
-    error: record.error,
-    result: record.result,
-    dataQuality: record.dataQuality,
-    downloadUrl:
-      record.state === "succeeded" && record.result
-        ? await store.resultUrl(
-            ownerKey,
-            record.jobId,
-            record.result.filename,
-            JOB_LIMITS.downloadSeconds,
-          )
-        : null,
-    // The page renews the link before it lapses, so it needs the lifetime.
-    downloadSeconds:
-      record.state === "succeeded" && record.result
-        ? JOB_LIMITS.downloadSeconds
-        : null,
-  });
+  const view = async (ownerKey, record) => {
+    // A fresh download link must not extend a report beyond its retention window.
+    const downloadSeconds = Math.min(
+      JOB_LIMITS.downloadSeconds,
+      Math.floor((Date.parse(record.expiresAt) - now()) / 1000),
+    );
+    if (downloadSeconds < 1) throw requestError("job_expired", 410);
+    return {
+      jobId: record.jobId,
+      kind: record.kind,
+      state: record.state,
+      request: record.params,
+      snapshotId: record.snapshotId,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      expiresAt: record.expiresAt,
+      error: record.error,
+      result: record.result,
+      dataQuality: record.dataQuality,
+      downloadUrl:
+        record.state === "succeeded" && record.result
+          ? await store.resultUrl(
+              ownerKey,
+              record.jobId,
+              record.result.filename,
+              downloadSeconds,
+            )
+          : null,
+      // The page renews the link before it lapses, so it needs the lifetime.
+      downloadSeconds:
+        record.state === "succeeded" && record.result ? downloadSeconds : null,
+    };
+  };
 
   // Writes only over the version it read, so run, cancel and poll can't undo each other.
   /**
@@ -250,7 +256,7 @@ export function createJobs({
   const load = async (ownerKey, jobId) => {
     const read = await store.read(ownerKey, jobId);
     if (!read) throw requestError("job_not_found", 404);
-    if (now() > Date.parse(read.record.expiresAt))
+    if (now() >= Date.parse(read.record.expiresAt))
       throw requestError("job_expired", 410);
     return update(ownerKey, read, (r) =>
       isStalled(r)
@@ -281,7 +287,7 @@ export function createJobs({
     const requestHash = queryHash({ kind, params });
     const read = await store.read(ownerKey, jobId);
     const existing = read?.record;
-    const live = existing && now() <= Date.parse(existing.expiresAt);
+    const live = existing && now() < Date.parse(existing.expiresAt);
     // Another request changed the job since it was read; start again from a fresh read.
     const raced = async () => {
       if (races >= 2) throw requestError("job_busy", 409);
@@ -399,6 +405,7 @@ export function createJobs({
           }
         }
         return {
+          ...(params?.reportType === "trends" && { trendTitle: params.title }),
           ...(record.kind === "export" && {
             exportDataset: params?.dataset ?? "unknown",
           }),

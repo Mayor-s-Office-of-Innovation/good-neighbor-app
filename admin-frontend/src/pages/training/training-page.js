@@ -1,3 +1,4 @@
+import { actionRequired } from "../../action-required.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import {
   formatDateTime,
@@ -1178,7 +1179,7 @@ class TrainingPage extends HTMLElement {
           ? `<wa-input name="invitePhone" type="tel" required maxlength="40" label="${tr("phone")}" value="${h(details.phone)}" hint="${h(t("common.invalidUsPhone"))}"></wa-input>`
           : ""
       }
-      ${unresolvedSite && rosterSite ? `<p>${tr("inviteSiteUnresolved", { site: rosterSite })}</p>` : ""}
+      ${unresolvedSite && rosterSite ? actionRequired(t("training.inviteSiteUnresolved", { site: rosterSite })) : ""}
       ${!manual && !finished && !record.invitation ? select(provider ? "providerTarget" : "siteTarget", targets, provider ? savedProvider : savedSite) : ""}
       ${
         this.selection.screenInviteTarget && !record.invitation

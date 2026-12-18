@@ -1,3 +1,4 @@
+import { sectionStrip } from "../../section-strip.js";
 // HTML for the Site record page. siteSectionView picks which tab's template
 // to draw, and the new Site flow reuses siteTypeSelect.
 import { siteProviderPrograms } from "./site-program.js";
@@ -47,12 +48,14 @@ export function siteSectionNav(siteId, current, showAppSettings = false) {
     ["access", "App access"],
     ...(showAppSettings ? [["settings", t("admin.sites.appSettings")]] : []),
   ];
-  return `<nav class="entity-tabs" aria-label="Site sections">${sections
-    .map(
-      ([value, label]) =>
-        `<a href="/sites/${encodeURIComponent(siteId)}?section=${value}" data-route ${value === current ? 'aria-current="page"' : ""}>${label}</a>`,
-    )
-    .join("")}</nav>`;
+  return sectionStrip(
+    `<nav class="entity-tabs" aria-label="Site sections">${sections
+      .map(
+        ([value, label]) =>
+          `<a href="/sites/${encodeURIComponent(siteId)}?section=${value}" data-route ${value === current ? 'aria-current="page"' : ""}>${label}</a>`,
+      )
+      .join("")}</nav>`,
+  );
 }
 
 /** @param {AdminState} state @param {string} section @param {string} [subview] */
@@ -64,7 +67,7 @@ export function siteSectionView(state, section, subview = "") {
   if (section === "oversight")
     return `${readOnly}${siteOversightView(state)}${state.siteSaveMessage ? `<p class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}`;
   if (section === "compliance") {
-    return `${readOnly}${siteComplianceSummaryView(state)}${state.siteSaveMessage ? `<p class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}${siteTermsView(state)}${siteLettersView(state)}${sitePerimeterView(state)}${complianceReasonsDialog()}`;
+    return `${readOnly}${siteComplianceSummaryView(state)}${state.siteSaveMessage ? `<p id="compliance-save-status" class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}${siteTermsView(state)}${siteLettersView(state)}${sitePerimeterView(state)}${complianceReasonsDialog()}`;
   }
   if (section === "access") return readOnly + siteAccessView(state);
   if (section === "settings" && state.capabilities.createEntities === true)

@@ -1,3 +1,4 @@
+import { returnAfterSave } from "../../management-return.js";
 // Site oversight actions, mixed into the Site page so they share its state.
 import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -258,6 +259,8 @@ export const siteOversightActions = {
         this.state.siteSaveMessage = "";
         // <admin-app> draws the error line outside this page, so this page's redraw can't clear it.
         this.clearError();
+        form.dataset.isDirty = "false";
+        returnAfterSave(this);
         return true;
       } catch (error) {
         feedback.failure(error);

@@ -130,6 +130,12 @@ function letterLayout(period) {
   paragraph(
     "3. Continue to follow all other applicable GN required activities.",
   );
+  if (period.resume) {
+    const count = period.resume.requiredChecksPerDay;
+    paragraph(
+      `On ${formatDate(period.resume.effectiveStart)}, the previous requirement of ${count} perimeter ${count === 1 ? "check" : "checks"} per day will resume ${period.resume.periodEnd ? "through " + formatDate(period.resume.periodEnd) : "until further notice"}.`,
+    );
+  }
   y -= 11;
   paragraph(
     "If you have questions about this notice or need support meeting this requirement, please contact me.",

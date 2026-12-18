@@ -1,6 +1,10 @@
 import { URLSearchParams } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
+const release = vi.hoisted(() => vi.fn());
+vi.mock("../analysis/guidance/policy-releases.js", () => ({
+  readPublishedPolicyRelease: release,
+}));
 vi.mock("../db.js", () => ({ ddb: { send } }));
 vi.mock("../config.js", () => ({
   getDynamoTableName: () => "table",
@@ -64,6 +68,12 @@ const table = () =>
         {
           taskId: "t1",
           checkId: "c1",
+          category: "Unsecured gate",
+          analyzerCategory: "Unsecured gate",
+          severity: 4,
+          descriptionEdited: true,
+          primaryInProgressAgency: "Site-owned issue",
+          updatedAt: "2026-10-03T17:00:00.000Z",
           sourceArtifactIds: ["art-1"],
           assessmentId: "a1",
           conditionId: "k1",
@@ -92,6 +102,27 @@ const table = () =>
           s3Key: `${S1}/t1-u2-p1`,
           displayS3Key: `${S1}/t1-u2-p1.display.jpg`,
           capturedAt: "2026-10-05T17:00:00.000Z",
+        },
+      ],
+      [
+        "SITE#s1",
+        "ASSESSMENT#a1",
+        {
+          checkId: "c1",
+          rawAssessment: {
+            checkId: "c1",
+            artifactId: "art-1",
+            analyzedAt: "2026-10-02T17:00:00Z",
+            concerns: [
+              {
+                conditionId: "k1",
+                category: "Unsecured gate",
+                rating: 4,
+                ratingLabel: "Gate obstructs access",
+                explanation: "Synthetic narrative",
+              },
+            ],
+          },
         },
       ],
       // Its follow-up task, on the same condition.
@@ -249,6 +280,81 @@ describe("getRecordPhotos", () => {
 
   it("answers 404 for a Check the Site doesn't have", async () => {
     expect((await call(event({ checkId: "nope" }))).status).toBe(404);
+  });
+
+  it("uses category guidance only from the matching published rubric", async () => {
+    const key = "SITE#s1|ASSESSMENT#a1";
+    edit(key, { policyVersion: "policy-test", rubricVersion: "release-test" });
+    const category = "Unsecured gate";
+    const published = {
+      publication: { rubric: { version: "release-test" } },
+      release: {
+        catalog: { rules: [{ category }] },
+        document: {
+          categories: [
+            {
+              name: category,
+              severityGuidance: ["", "", "", "", "Recorded criterion"],
+            },
+          ],
+        },
+      },
+    };
+    release.mockResolvedValueOnce(published).mockResolvedValueOnce(published);
+    expect(
+      (await call(event({ issueId: "t1" }))).body.context.ratingLabel,
+    ).toBe("Recorded criterion");
+    edit(key, { rubricVersion: "different" });
+    expect(
+      (await call(event({ issueId: "t1" }))).body.context.ratingLabel,
+    ).toBe("Gate obstructs access");
+  });
+
+  it("identifies matched ratings, staff changes and the assigned agency without sharing raw assessments", async () => {
+    edit("SITE#s1|TASK#t1", {
+      primaryInProgressAgency: "Department of Public Works (DPW)",
+      actionOverride: { selectedBy: "synthetic-editor" },
+      ruleId: "r1",
+      label: "Request cleanup",
+    });
+    const { body } = await call(event({ issueId: "t1" }));
+    expect(body.context).toMatchObject({
+      owner: "city",
+      actionChanged: true,
+      edited: true,
+      aiIdentified: true,
+      ratingLabel: "Gate obstructs access",
+      ruleAction: "Request cleanup",
+    });
+    expect(JSON.stringify(body)).not.toMatch(
+      /synthetic-editor|Synthetic narrative/,
+    );
+  });
+
+  it("does not infer AI or City responsibility from a mismatched rating and a referral", async () => {
+    edit("SITE#s1|TASK#t1", {
+      severity: 2,
+      primaryInProgressAgency: "311 (will be routed)",
+    });
+    expect((await call(event({ issueId: "t1" }))).body.context).toMatchObject({
+      aiIdentified: false,
+      owner: null,
+      ratingLabel: "",
+    });
+  });
+
+  it("a custom action cannot inherit the old guidance action or agency", async () => {
+    edit("SITE#s1|TASK#t1", {
+      customAction: { text: "Synthetic action" },
+      ruleId: "r1",
+      label: "Previous rule",
+    });
+    expect((await call(event({ issueId: "t1" }))).body.context).toMatchObject({
+      custom: true,
+      actionChanged: true,
+      owner: null,
+      ruleAction: "",
+    });
   });
 
   it("gives an Issue's sightings first, then photos and notes staff added on every task, oldest first", async () => {

@@ -128,7 +128,7 @@ test("Insights pages keep the period when moving between them", async () => {
   assert.equal(url(), "/insights?period=2026-09");
 });
 
-test("Trend scope picks coalesce into one request and cancel on navigation", async () => {
+test("Trend scope changes only apply on confirmation and Cancel preserves the scope", async () => {
   const { api } = await mountAdmin("/insights/trends?period=2026-10", {
     insights: true,
     setup(api) {
@@ -144,7 +144,26 @@ test("Trend scope picks coalesce into one request and cancel on navigation", asy
         const reply = api.reply(request);
         return {
           ...reply,
-          json: { ...reply.json, days: [], actionsAvailable: true },
+          json: {
+            ...reply.json,
+            scope: { siteCount: 1, siteIds: ["s1"] },
+            days: [
+              {
+                day: "2026-10-02",
+                checks: 1,
+                issues: 2,
+                severity: 3,
+                categories: [],
+                actions: {},
+                resolutionHours: null,
+                resolutionByAction: {},
+                care: {},
+                complaints: 0,
+              },
+            ],
+            actionsAvailable: true,
+            activityStart: "2026-10-01",
+          },
         };
       });
     },
@@ -156,19 +175,90 @@ test("Trend scope picks coalesce into one request and cancel on navigation", asy
   await tick(200);
   await fill(checkbox, false);
   await fill(checkbox, true);
-  assert.ok(!missing('[data-remove-value="Mission"]'));
-  await tick(299);
+  assert.ok(missing('[data-remove-value="Mission"]'));
+  await tick(350);
   assert.equal(calls().length, 1);
-  await tick(1);
+  await click("#trend-done");
+  assert.ok(!missing('[data-remove-value="Mission"]'));
   assert.equal(calls().length, 2);
   assert.deepEqual(calls().at(-1).body.scope.groups, {
     neighborhood: ["Mission"],
   });
 
+  for (const metric of [
+    "checks",
+    "issues",
+    "category",
+    "severity",
+    "care",
+    "complaints",
+  ]) {
+    const link = $(`[data-trend-chart="${metric}"] [data-records]`);
+    const url = new URL(link.getAttribute("href"), window.location.href);
+    assert.equal(url.searchParams.get("siteIds"), "s1");
+    assert.equal(url.searchParams.get("period"), "2026-10");
+  }
+  await click("#trend-edit");
   await fill(checkbox, false);
+  await click("#trend-cancel");
+  assert.ok(!missing('[data-remove-value="Mission"]'));
   await routeTo("/insights");
   await tick(300);
   assert.equal(calls().length, 2);
+});
+
+test("Trend report asks only for a title and submits the snapshot on confirmation", async () => {
+  const { api } = await mountAdmin("/insights/trends?period=2026-10", {
+    insights: true,
+    setup(api) {
+      api.on("POST", /^reporting\/trends$/, (request) => {
+        const reply = api.reply(request);
+        return {
+          ...reply,
+          json: {
+            ...reply.json,
+            meta: { ...reply.json.meta, snapshotId: "trend-version" },
+            scope: { siteCount: 2 },
+            days: [],
+            actionsAvailable: true,
+          },
+        };
+      });
+    },
+  });
+  const posts = () => api.calls("POST", /^reports\/insights$/);
+  await click("#trend-report");
+  assert.ok($("#trend-report-name").value.includes("2026"));
+  assert.ok(missing("#trend-report-preview :is(dl, p)"));
+  assert.equal($("#trend-report-name").hasAttribute("hint"), false);
+  await click("#trend-report-cancel");
+  assert.equal(posts().length, 0);
+  await click("#trend-report");
+  await fill("#trend-report-name", "   ");
+  assert.equal($("#trend-report-confirm").disabled, true);
+  await fill("#trend-report-name", "  Neighborhood activity  ");
+  await click("#trend-report-confirm");
+  assert.equal(posts().length, 1);
+  assert.deepEqual(posts()[0].body, {
+    title: "Neighborhood activity",
+    reportType: "trends",
+    snapshotId: "trend-version",
+    period: "month",
+    month: "2026-10",
+    scope: { groups: {} },
+    labels: { programId: [], providerId: [] },
+    action: "",
+    resolutionAction: "",
+    careType: "",
+  });
+  await tick(2000);
+  assert.equal($("#trend-report-done").open, true);
+  assert.ok(
+    !missing("#trend-report-done a.btn-primary#trend-report-download[href]"),
+  );
+  await click('#trend-report-done button[value="close"]');
+  assert.ok(missing("#trend-report-download"));
+  assert.ok(focused("#trend-report"));
 });
 
 test("record pages name their record", async () => {
@@ -580,4 +670,83 @@ test("a sign-in that fails stays on its error, not the Insights page", async () 
   assert.equal(url(), "/auth/callback");
   assert.equal(pageError(), t("admin.errors.loginFailed"));
   assert.ok(!missing("#sign-in"));
+});
+
+function rememberedFilters(api) {
+  api.on("GET", /^session$/, (request) => {
+    const reply = api.reply(request);
+    return {
+      ...reply,
+      json: {
+        ...reply.json,
+        filters: {
+          sites: { query: "department=Revoked" },
+          insights: { query: "show=all&period=2026-09" },
+          "insights-issues": { query: "issueStatus=open" },
+        },
+      },
+    };
+  });
+  api.on("PUT", /^filters$/, { json: { saved: true } });
+}
+test("account filters restore per page, remove independently and reset on return", async () => {
+  const { api } = await mountAdmin("/insights", {
+    insights: true,
+    setup: rememberedFilters,
+  });
+  assert.equal(new URLSearchParams(location.search).get("show"), "all");
+  assert.ok(missing('[data-drop-filter="show"]'));
+  assert.ok(missing('[data-drop-filter="period"]'));
+  await click('[data-show="top"]');
+  assert.equal(url(), "/insights?period=2026-09");
+  await routeTo("/insights/raw/issues");
+  assert.equal(url(), "/insights/raw/issues?issueStatus=open");
+  await routeTo("/insights");
+  assert.equal(url(), "/insights?period=2026-09");
+  await click('[data-drop-filter="*"]');
+  assert.equal(url(), "/insights");
+  assert.deepEqual(api.calls("PUT", /^filters$/).at(-1).body, {
+    page: "insights",
+    query: "",
+  });
+  await routeTo("/sites");
+  assert.equal(url(), "/sites");
+  await routeTo("/insights");
+  assert.equal(url(), "/insights");
+});
+test("explicit filters take precedence over saved filters", async () => {
+  await mountAdmin("/insights/raw/issues?issueStatus=resolved", {
+    insights: true,
+    setup: rememberedFilters,
+  });
+  assert.equal(url(), "/insights/raw/issues?issueStatus=resolved");
+});
+
+test("the site picker reaches later matches and preserves selections across searches", async () => {
+  await mountAdmin("/insights/trends", {
+    insights: true,
+    setup(api) {
+      api.on("GET", /^reporting\/scope-options\?include=trend$/, {
+        json: {
+          groups: {},
+          sites: Array.from({ length: 65 }, (_, i) => ({
+            siteId: "s" + i,
+            name: "Example " + String(i).padStart(2, "0"),
+          })),
+        },
+      });
+    },
+  });
+  await click("#trend-edit");
+  await click('[data-scope-mode="site"]');
+  assert.ok(!missing('[data-scope-site][value="s64"]'));
+  assert.equal($("#trend-add-shown").disabled, true);
+  await fill("#trend-site-search", "Example 64");
+  await click("#trend-add-shown");
+  await fill("#trend-site-search", "");
+  await click('[data-site-view="selected"]');
+  assert.ok($('[data-scope-site][value="s64"]').checked);
+  assert.ok(missing('[data-scope-site][value="s1"]'));
+  await click("#trend-done");
+  assert.ok(!missing('[data-remove-value="s64"]'));
 });

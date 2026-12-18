@@ -121,6 +121,12 @@ export function signInReturnPath(value) {
   const [pathname = "", query = ""] = String(value ?? "").split(/\?(.*)/s);
   const search = query ? `?${query}` : "";
   if (
+    value === "/notifications" ||
+    (/^\/sites\/[a-zA-Z0-9_-]+\?section=compliance&change=1$/.test(value) &&
+      value.length <= MAX_RETURN_LENGTH)
+  )
+    return value;
+  if (
     /^\/training(?:\/[0-9a-f-]+)?\/?$/i.test(pathname) &&
     value.length <= MAX_RETURN_LENGTH
   )

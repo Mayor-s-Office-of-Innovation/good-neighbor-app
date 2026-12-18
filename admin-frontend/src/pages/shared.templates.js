@@ -65,7 +65,13 @@ export function shortOpaqueId(value) {
 }
 
 /** @param {"site" | "program" | "provider" | "manager"} kind @param {any} record @param {any[]} programs @param {any[]} providers */
-export function entityBreadcrumb(kind, record, programs = [], providers = []) {
+export function entityBreadcrumb(
+  kind,
+  record,
+  programs = [],
+  providers = [],
+  sourceSite = null,
+) {
   const program =
     kind === "site" || kind === "manager"
       ? programs.find(
@@ -97,8 +103,14 @@ export function entityBreadcrumb(kind, record, programs = [], providers = []) {
       label:
         program?.name || record.programName || t("admin.breadcrumb.program"),
     });
-  const root =
-    kind === "provider"
+  if (sourceSite)
+    parents.splice(0, parents.length, {
+      href: `/sites/${encodeURIComponent(sourceSite.siteId)}?section=details`,
+      label: sourceSite.name,
+    });
+  const root = sourceSite
+    ? "/sites"
+    : kind === "provider"
       ? "/providers"
       : kind === "program"
         ? "/programs"

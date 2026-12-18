@@ -54,3 +54,6 @@ speed-check-report/
 
 # Generated Lighthouse CI reports
 /frontend/.lighthouseci/
+
+# Local design audit evidence and reports
+/.design-review/

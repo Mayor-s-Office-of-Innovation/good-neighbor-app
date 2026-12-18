@@ -1,3 +1,4 @@
+import { returnAfterSave } from "../../management-return.js";
 // New Site flow actions, mixed into <admin-new-site-page> so tests can mount it alone.
 import { actionFeedback } from "../../action-feedback.js";
 import { addressPartsFromForm, formatAddressParts } from "./site-address.js";
@@ -48,6 +49,12 @@ export const newSiteActions = {
       });
       feedback.changed();
       const siteId = result.site.siteId;
+      form.dataset.createdSite = siteId;
+      form.dataset.incompleteField = !result.site.addressParts
+        ? "address"
+        : !result.site.publicContact
+          ? "public"
+          : "manager";
       let savedSite = result.site;
       if (
         !result.site.addressParts ||
@@ -75,9 +82,15 @@ export const newSiteActions = {
           !repaired.site?.publicContact ||
           (repaired.site?.primaryContactUserId || "") !== expectedManagerId
         ) {
+          form.dataset.incompleteField = !repaired.site?.addressParts
+            ? "address"
+            : !repaired.site?.publicContact
+              ? "public"
+              : "manager";
           throw new Error("site_creation_incomplete");
         }
         savedSite = repaired.site;
+        form.dataset.incompleteField = "manager";
       }
       if (staff) {
         const existing = await adminApi.listManagerMemberships(siteId);
@@ -106,7 +119,8 @@ export const newSiteActions = {
       delete form.dataset.saving;
       feedback.success();
       if (visit !== this.visit) return;
-      navigate(`/sites/${encodeURIComponent(siteId)}`);
+      if (!returnAfterSave(this))
+        navigate(`/sites/${encodeURIComponent(siteId)}`);
     } catch (error) {
       feedback.failure(error, {
         inlineAvailable: form.isConnected,

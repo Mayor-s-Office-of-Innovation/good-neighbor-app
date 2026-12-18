@@ -1,3 +1,4 @@
+import { applyIssueContext, sourceLabel } from "./issue-explanation.js";
 // Photos and notes on a Check or Issue record, with the System status page's
 // thumbnail strip and full-size dialog.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -14,7 +15,7 @@ import { closeOnBackdrop } from "./modal-backdrop.js";
 
 /** @typedef {{ artifactId: string, source: "check" | "update", takenAt: string | null, thumbnailUrl: string, url: string, urlExpiresAt?: string, urlSeconds?: number }} Photo */
 /** @typedef {{ source: "check" | "update", at: string | null, text: string }} Note */
-/** @typedef {{ photos: Photo[], notes: Note[] }} PhotosReply */
+/** @typedef {{ photos: Photo[], notes: Note[], context?: Record<string, any> }} PhotosReply */
 /** @typedef {{ first: Promise<PhotosReply>, read: () => Promise<PhotosReply> }} PhotosRead */
 
 /** @param {Photo} photo */
@@ -47,7 +48,7 @@ export function recordPhotosView({ photos, notes, level }) {
         )
         .join("")}</ul>`
     : "";
-  return `${head}${strip}${list}`;
+  return `${head}${sourceLabel("staff")}${strip}${list}`;
 }
 
 /**
@@ -93,9 +94,13 @@ const photoButton = (region, id) =>
  * Fills a record's photos region.
  * @param {HTMLElement | null} region the record body's [data-record-photos]
  * @param {PhotosRead | null} photos from readRecordPhotos
- * @param {{ level: 2 | 3, signal: AbortSignal }} options
+ * @param {{ level: 2 | 3, signal: AbortSignal, snapshot?: Record<string, any> }} options
  */
-export async function showRecordPhotos(region, photos, { level, signal }) {
+export async function showRecordPhotos(
+  region,
+  photos,
+  { level, signal, snapshot },
+) {
   if (!region) return;
   if (!photos) return region.remove();
   // Retry is about to go, so focus waits on the region instead of falling to the page.
@@ -127,12 +132,14 @@ export async function showRecordPhotos(region, photos, { level, signal }) {
       void showRecordPhotos(
         region,
         { first: photos.read(), read: photos.read },
-        { level, signal },
+        { level, signal, snapshot },
       );
     };
     return;
   }
   if (signal.aborted) return;
+  if (snapshot && reply.context)
+    applyIssueContext(region, reply.context, snapshot);
   let readAt = Date.now();
   /** @type {PhotosReply} */
   let shown = reply;

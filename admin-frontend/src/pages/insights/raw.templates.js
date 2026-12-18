@@ -1,3 +1,6 @@
+import { filterDrawer } from "./filter-drawer.js";
+import { sectionStrip } from "../../section-strip.js";
+import { dataNotes } from "./data-notes.js";
 // Raw data list markup: the controls, the Issue and Check lists and the CSV export.
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
 import {
@@ -170,16 +173,13 @@ export function rawFiltersView(kind, state, options) {
           "insights-tip-checks",
           t("admin.insights.label.checks"),
           t("admin.insights.raw.checksTip"),
+          false,
+          "staff",
         )
       : "";
-  // Phones fold the filter rows away, so the list starts on the first screen.
   return `<div class="insights__controls" id="insights-controls">
     ${periodAlertRow()}
-    <button type="button" class="btn-secondary insights__filters-toggle" id="insights-filters-toggle" aria-expanded="false" aria-controls="insights-filter-rows">${escapeHtml(filtersToggleText(kind, state))}</button>
-    <div class="insights__filter-rows" id="insights-filter-rows">
-      ${controlRow("filter", `${sites}${site.join("")}`)}
-      ${controlRow(kind, `${records.join("")}${tip}`)}
-    </div>
+    ${filterDrawer(filtersToggleText(kind, state), controlRow("filter", sites + site.join("")) + controlRow(kind, records.join("") + tip))}
   </div>`;
 }
 
@@ -191,24 +191,26 @@ export function rawHeadView() {
 
 /** Links, not tabs, so each list has its own address to share. @param {string} kind @param {string} query the carried period */
 export function rawTabsView(kind, query) {
-  return `<nav class="entity-tabs" aria-label="${escapeHtml(t("admin.insights.rawLabel"))}">${[
-    "issues",
-    "checks",
-    "proactive-care",
-    "complaints",
-  ]
-    .map(
-      (k) =>
-        `<a href="/insights/raw/${k}${escapeHtml(query)}" data-route data-insights-raw="${k}" ${k === kind ? 'aria-current="page"' : ""}>${escapeHtml(t(`admin.insights.${k}`))}</a>`,
-    )
-    .join("")}</nav>`;
+  return sectionStrip(
+    `<nav class="entity-tabs" aria-label="${escapeHtml(t("admin.insights.rawLabel"))}">${[
+      "issues",
+      "checks",
+      "proactive-care",
+      "complaints",
+    ]
+      .map(
+        (k) =>
+          `<a href="/insights/raw/${k}${escapeHtml(query)}" data-route data-insights-raw="${k}" ${k === kind ? 'aria-current="page"' : ""}>${escapeHtml(t(`admin.insights.${k}`))}</a>`,
+      )
+      .join("")}</nav>`,
+  );
 }
 
 /** Grouping controls and result summary. @param {RawKind} kind @param {RawState} state */
 export function rawBarView(kind, state) {
   const group =
     kind === "issues"
-      ? `<label class="insights__sortlabel" for="insights-group" aria-hidden="true">${escapeHtml(t("admin.insights.raw.group"))}</label>
+      ? `<span class="insights__clabel insights__sortlabel" aria-hidden="true">${escapeHtml(t("admin.insights.raw.group"))}</span>
         <wa-select id="insights-group" label="${escapeHtml(t("admin.insights.raw.group"))}" value="${escapeHtml(state.group)}" size="s" pill>${[
           "latest",
           "created",
@@ -220,20 +222,26 @@ export function rawBarView(kind, state) {
           )
           .join("")}</wa-select>`
       : "";
-  return `${group ? `<div class="insights__bar-start">${group}</div>` : ""}
-    ${rawResultBarView()}`;
+  return rawResultBarView(kind, group);
 }
 
-export function rawResultBarView() {
+/** @param {RawKind | "proactive-care" | "complaints"} kind */
+export function rawResultBarView(kind, group = "") {
   return `<div class="insights__resultbar">
       <div>
-        <p role="status" id="insights-count" class="insights__bar-count" tabindex="-1"></p>
-        <p class="muted insights__interval" data-insights-interval></p>
+        <div class="insights__raw-summary">
+          <p role="status" id="insights-count" class="insights__bar-count" tabindex="-1"></p>
+          <span aria-hidden="true">·</span>
+          <p class="muted insights__interval" data-insights-interval></p>
+        </div>
+        ${dataNotes(kind)}
       </div>
-      <div class="insights__bar-end">${jobButtonView(
-        "insights-export",
-        t("admin.insights.export.button"),
-      )}</div>
+      <div class="insights__bar-end">
+        ${group ? `<div class="insights__group-control">${group}</div>` : ""}
+        ${jobButtonView(
+          "insights-export",
+          t("admin.insights.export.button"),
+        )}</div>
     </div>`;
 }
 
@@ -275,8 +283,25 @@ export function exportDialogView({ kind, count }) {
 export const recordKey = (row) => `${row.siteId}|${row.issueId ?? row.checkId}`;
 
 /** @param {string} kind @param {string} key */
-const col = (kind, key) =>
-  `<th role="columnheader" scope="col" ${key === "issues" ? 'class="insights__num"' : ""}>${escapeHtml(t(`admin.insights.raw.${kind}.${key}`))}</th>`;
+const col = (kind, key) => {
+  const topic = t(`admin.insights.raw.${kind}.${key}`);
+  let heading = escapeHtml(topic);
+  if (kind === "issue" && (key === "response" || key === "severity")) {
+    const help =
+      key === "response"
+        ? t("admin.insights.raw.issue.responseHelp")
+        : [
+            {
+              title: t("admin.insights.guide.title"),
+              body: ["minor", "moderate", "severe"].map((band) =>
+                t(`admin.insights.severityHelp.${band}`),
+              ),
+            },
+          ];
+    heading = `<span class="insights__issue-heading">${heading}${helpTip(`insights-tip-issue-${key}`, topic, help, true, key === "severity" ? "ai" : "system")}</span>`;
+  }
+  return `<th role="columnheader" scope="col" ${key === "issues" ? 'class="insights__num"' : ""}>${heading}</th>`;
+};
 
 /** Phones show each row as a labelled card, so no field drops. @param {string} kind @param {string} key */
 const label = (kind, key) =>
@@ -440,9 +465,9 @@ export function issuesView(view) {
 /** @param {ListView} view */
 export function checksView(view) {
   const { rows, reply, state, href } = view;
-  if (!rows.length)
-    return `${bannersView(view)}${emptyView("checks", reply, state)}`;
-  return `${bannersView(view)}
+  const intro = `${bannersView(view)}<p class="muted" data-check-attribution>${escapeHtml(t("admin.insights.checkAttribution"))}</p>`;
+  if (!rows.length) return `${intro}${emptyView("checks", reply, state)}`;
+  return `${intro}
   <div class="table-wrap insights__table insights__table--paged" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.raw.checksCaption"))}</caption>

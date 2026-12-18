@@ -69,15 +69,22 @@ class SystemStatus extends HTMLElement {
   previewSequence = 0;
 
   viewPages = new Map();
+  checkFilter(kind) {
+    const value = new URLSearchParams(location.search).get("state");
+    return kind === "checks" && ["finished", "unfinished"].includes(value)
+      ? value
+      : "all";
+  }
   showView(kind = "") {
-    if (this.kind === kind) return;
+    const filter = this.checkFilter(kind);
+    if (this.kind === kind && this.filter === filter) return;
     this.viewPages.set(this.kind, this.pages);
     for (const siteId of this.busySites.keys()) this.invalidateSite(siteId);
     this.kind = kind;
     if (kind) this.tab = "status";
     this.setAttribute("view", kind);
     this.pages = this.viewPages.get(kind) || new Map();
-    this.filter = "all";
+    this.filter = filter;
     this.render();
     this.querySelector(
       this.kind ? "#status-detail-title" : "#status-title",
@@ -86,6 +93,7 @@ class SystemStatus extends HTMLElement {
 
   connectedCallback() {
     this.kind = this.getAttribute("view") || "";
+    this.filter = this.checkFilter(this.kind);
     this.addEventListener("click", this.click);
     this.addEventListener("keydown", this.tabKeys);
     this.addEventListener("cancel", this.cancelDialog, true);
@@ -205,6 +213,20 @@ class SystemStatus extends HTMLElement {
     if (button.id === "silent-311-confirm-save") return this.saveControls();
     if (button.dataset.filter) {
       this.filter = button.dataset.filter;
+      const query = new URLSearchParams(location.search);
+      if (this.filter === "all") query.delete("state");
+      else query.set("state", this.filter);
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + (query.size ? "?" + query : ""),
+      );
+      this.dispatchEvent(
+        new CustomEvent("page-rendered", {
+          bubbles: true,
+          detail: location.pathname + location.search,
+        }),
+      );
       this.render();
     }
     if (button.dataset.load) await this.loadSite(button.dataset.load);
@@ -475,6 +497,7 @@ class SystemStatus extends HTMLElement {
       </section>`
       }
       <dialog class="status-dialog" aria-label="${label("preview")}"><button type="button" class="btn-secondary" id="status-close">${label("close")}</button><div class="status-preview-body"></div></dialog></section>`;
+    if (this.kind === "checks") this.closest("admin-app")?.filters.draw();
     if (focus)
       this.querySelector(`#${CSS.escape(focus)}`)?.focus({
         preventScroll: true,

@@ -540,6 +540,12 @@ test("saves opened from the directory update the directory's copy", async () => 
   await click('admin-app a[href="/sites/s1"]');
   await fill('wa-input[name="site-name"]', "Example Site Renamed");
   await click("[data-save-site-details]");
+  assert.equal(window.location.pathname, "/sites");
+  assert.match(
+    $('admin-app a[href="/sites/s1"]').textContent,
+    /Example Site Renamed/,
+  );
+  await click('admin-app a[href="/sites/s1"]');
   assert.equal(heading(), "Example Site Renamed");
   await click('a[href="/sites/s1?section=oversight"]');
   await fill('wa-select[name="managing-system-of-care"]', "BHS-PBH");
@@ -586,13 +592,11 @@ test("a Site ID with a slash stays one path segment on the way back", async () =
     window.location.pathname + window.location.search,
     "/sites/origin%2Fsite?section=details",
   );
-  // Pins a bug: the router keeps the ID encoded and getSite encodes it again,
-  // so the Site reads as not found. No issue filed yet.
   assert.deepEqual(
     api.calls("GET", /^sites\/[^/?]*origin/).map((request) => request.path),
-    ["sites/origin%252Fsite"],
+    ["sites/origin%2Fsite"],
   );
-  assert.equal(pageError(), t("admin.toast.requestFailed"));
+  assert.equal(heading(), "Slash Site");
 });
 
 describe("a compliance period form kept through My profile", () => {

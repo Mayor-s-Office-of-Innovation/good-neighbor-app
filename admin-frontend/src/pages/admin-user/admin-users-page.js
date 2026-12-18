@@ -24,7 +24,12 @@ import {
  * @typedef {AdminUsersPage & typeof adminUserActions} AdminUsersPageElement
  */
 
-const ROUTES = ["administrators", "administrator-new", "profile"];
+const ROUTES = [
+  "administrators",
+  "administrator-new",
+  "profile",
+  "notifications",
+];
 
 export class AdminUsersPage extends HTMLElement {
   constructor() {
@@ -78,6 +83,12 @@ export class AdminUsersPage extends HTMLElement {
     this.leftRouteName = "";
     this.route = route;
     const left = () => visit !== this.visit;
+    if (route.name === "notifications") {
+      const prefs = await adminApi.getNotifications();
+      if (left()) return false;
+      this.reminders = prefs.expiryReminders !== false;
+      return true;
+    }
     if (route.name === "profile") {
       this.useCachedAdminUsers = false;
       // Read together, so My profile waits for one round trip, not three.
@@ -107,6 +118,16 @@ export class AdminUsersPage extends HTMLElement {
         this.adminUsersLoaded && from === "administrators";
       return true;
     }
+    const status =
+      new URLSearchParams(location.search).get("userStatus") ??
+      (from === "administrator-new" ? this.state.adminUserStatusFilter : "");
+    this.state.adminUserStatusFilter = [
+      "active",
+      "invited",
+      "suspended",
+    ].includes(status)
+      ? status
+      : "all";
     if (!this.useCachedAdminUsers) {
       const result = await adminApi.listAdminUsers();
       if (left()) return false;
@@ -162,6 +183,7 @@ export class AdminUsersPage extends HTMLElement {
     const heading = {
       administrators: "#administrators-title",
       "administrator-new": "#new-admin-user-title",
+      notifications: "#notifications-title",
       profile: "#profile-title",
     }[this.route?.name || ""];
     if (heading) this.querySelector(heading)?.focus();
@@ -171,6 +193,32 @@ export class AdminUsersPage extends HTMLElement {
     const route = this.route;
     if (!route || !this.shows(route)) {
       this.innerHTML = "";
+      return;
+    }
+    if (route.name === "notifications") {
+      this.innerHTML = `<section class="panel"><h1 id="notifications-title" tabindex="-1">${t("admin.notifications.title")}</h1>
+      <wa-checkbox id="expiry-reminders" ${this.reminders ? "checked" : ""} aria-describedby="reminders-help">${t("admin.notifications.reminders")}</wa-checkbox>
+      <p id="reminders-help">${t("admin.notifications.description")}</p><p role="status" id="notification-status"></p></section>`;
+      const control = /** @type {any} */ (
+        this.querySelector("#expiry-reminders")
+      );
+      const status = this.querySelector("#notification-status");
+      control.addEventListener("change", async () => {
+        const visit = this.visit;
+        control.disabled = true;
+        status.textContent = "";
+        try {
+          const prefs = await adminApi.saveNotifications(control.checked);
+          if (this.visit !== visit) return;
+          this.reminders = prefs.expiryReminders;
+          status.textContent = t("admin.notifications.saved");
+        } catch {
+          control.checked = this.reminders;
+          status.textContent = t("admin.notifications.failed");
+        } finally {
+          control.disabled = false;
+        }
+      });
       return;
     }
     const view = pageView(this, {

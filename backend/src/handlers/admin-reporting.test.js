@@ -826,6 +826,64 @@ describe("export and report jobs", () => {
     ).toContain("legacy.json");
   });
 
+  it("pins a trend PDF to its snapshot, title, filters and requester for 24 hours", async () => {
+    const { h, started, jobStore } = setup();
+    const body = {
+      reportType: "trends",
+      title: "  Neighborhood trends  ",
+      snapshotId: "snap1",
+      period: "month",
+      month: "2026-10",
+      scope: { siteIds: ["s1"], groups: {} },
+      action: "onsite",
+      careType: "power_washed",
+    };
+    for (const [override, status] of /** @type {const} */ ([
+      [{ snapshotId: "outdated" }, 409],
+      [{ title: "   " }, 400],
+      [{ scope: null }, 400],
+      [{ action: "invalid" }, 400],
+    ])) {
+      const invalid = await h.postReport(
+        event({ headers: key, body: { ...body, ...override } }),
+      );
+      expect(invalid.statusCode).toBe(status);
+    }
+    expect(started).toHaveLength(0);
+    const response = await h.postReport(event({ headers: key, body }));
+    expect(response.statusCode).toBe(202);
+    const { jobId } = json(response).job;
+    await h.runJob(started[0]);
+    const path = { jobId };
+    const done = json(await h.getJob(event({ path }))).job;
+    expect(done.result?.filename).toBe(
+      "trend-analysis-2026-10-01-to-2026-10-31.pdf",
+    );
+    expect(Date.parse(done.expiresAt) - NOW).toBe(24 * 3600000);
+    const pdf = await PDFDocument.load([...jobStore.results.values()][0]);
+    expect(pdf.getTitle()).toBe("Neighborhood trends");
+    expect(pdf.getPageCount()).toBeGreaterThanOrEqual(7);
+    expect(json(await h.listReports(event())).reports[0]).toMatchObject({
+      jobId,
+      trendTitle: "Neighborhood trends",
+      sites: [{ siteId: "s1", name: "Synthetic Site 1" }],
+    });
+    expect(
+      json(await h.listReports(event({ sub: "another-manager" }))).reports,
+    ).toEqual([]);
+    expect(
+      (await h.getJob(event({ path, sub: "another-manager" }))).statusCode,
+    ).toBe(404);
+    const { ownerKey } = started[0];
+    const record = await jobStore.get(ownerKey, jobId);
+    await jobStore.put(ownerKey, jobId, {
+      ...record,
+      expiresAt: new Date(NOW - 1).toISOString(),
+    });
+    expect(json(await h.listReports(event())).reports).toEqual([]);
+    expect((await h.getJob(event({ path }))).statusCode).toBe(410);
+  });
+
   it("builds a report for a quarter, as the dialog asked", async () => {
     const { h, started, jobStore } = setup();
     const res = await h.postReport(

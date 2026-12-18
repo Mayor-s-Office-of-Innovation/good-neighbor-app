@@ -107,6 +107,9 @@ Project-local skills are vendored under `.claude/skills` from:
 
 - `Mayor-s-Office-of-Innovation/skills/dashboard-review`
 - `Mayor-s-Office-of-Innovation/skills/web-dev`
+- `garrytan/gstack/design-review` (modified port in [design-review](.claude/skills/design-review/SKILL.md))
+
+Use `design-review` for rendered design audits and requested fixes on the local harness with synthetic data. Keep evidence local and delete captures after the run unless retention is requested.
 
 Use the `web-dev` skill for frontend work. User architecture overrides the skill defaults where they differ: this project uses AWS hosting instead of GitHub Pages (the DynamoDB datastore now matches the skill default).
 
