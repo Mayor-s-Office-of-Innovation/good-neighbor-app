@@ -205,6 +205,7 @@ class InsightsLoggedActivity extends HTMLElement {
 
   refresh() {
     const params = periodSearch(this.period);
+    if (this.filters.get("fromTrend") === "1") params.set("fromTrend", "1");
     for (const key of ["siteIds", "activityType"]) {
       const value = this.filters.get(key);
       if (value) params.set(key, value);

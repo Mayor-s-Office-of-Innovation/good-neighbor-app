@@ -313,6 +313,9 @@ export class InsightsTrends extends HTMLElement {
   }
 
   async load() {
+    // A period change can arrive before the saved scope has been validated.
+    // loadOptions starts the request with the latest period once it is ready.
+    if (!this.options && savedTrend(this)) return;
     this.reply = null;
     this.report?.draw();
     this.request?.abort();

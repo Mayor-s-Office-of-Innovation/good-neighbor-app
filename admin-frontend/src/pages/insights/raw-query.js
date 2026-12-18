@@ -71,6 +71,7 @@ export function readRaw(kind, search) {
   }
   for (const key of SITE_FILTERS) filters[key] = pick(params, key, null);
   return {
+    fromTrend: params.get("fromTrend") === "1",
     // Not capped here: past the server's 100 the list fails and says so, rather than drop Sites unseen.
     siteIds: [
       ...new Set(
@@ -96,6 +97,7 @@ export function isFiltered(state) {
 /** @param {RawKind} kind @param {RawState} state @param {Period | null} period @returns {string} "" or "?…" */
 export function rawSearch(kind, state, period) {
   const params = periodSearch(period);
+  if (state.fromTrend) params.set("fromTrend", "1");
   if (state.siteIds.length) params.set("siteIds", state.siteIds.join(","));
   for (const [key, value] of Object.entries(state.filters))
     if (value) params.set(key, value);

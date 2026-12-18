@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { test, expect, mockAdmin } from "./admin-mock.js";
+import { test, expect, mockAdmin, gate } from "./admin-mock.js";
 import { t } from "../helpers/i18n.js";
 import { insightsReplies } from "./insights-mock.js";
 import { setControl } from "./directory-helpers.js";
@@ -206,7 +206,7 @@ test("Raw Issues Group by control is named and Raw pages pass WCAG 2.2 AA Axe ch
       .evaluateAll((labels) =>
         labels.map((label) => {
           const { color, fontSize, fontWeight, lineHeight } =
-            getComputedStyle(label);
+            window.getComputedStyle(label);
           return { color, fontSize, fontWeight, lineHeight };
         }),
       );
@@ -400,6 +400,71 @@ test("keyboard paging focuses the first newly added complaint on the last page",
   await expect(more).toHaveCount(0);
 });
 
+test("changing period while saved Trend scope loads never requests all sites", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page, { insights: true });
+  const pending = gate();
+  api.on("GET", /^session$/, (request) => {
+    const reply = api.reply(request);
+    return {
+      json: {
+        ...reply.json,
+        filters: {
+          "insights-trends": {
+            query: "period=2026-10",
+            trend: { site: ["s1"] },
+          },
+        },
+      },
+    };
+  });
+  api.on("GET", /^reporting\/scope-options/, (request) => ({
+    json: {
+      ...api.reply(request).json,
+      sites: [
+        { siteId: "s1", name: "Example 1" },
+        { siteId: "s2", name: "Example 2" },
+      ],
+    },
+    delay: pending.promise,
+  }));
+  await page.goto("/insights/trends?period=2026-10");
+  const trends = /^reporting\/trends$/;
+  try {
+    await page.locator('[data-period-step="-1"]').click();
+    await expect(page).toHaveURL(/period=2026-09/);
+    await api.expectNotSent("POST", trends);
+  } finally {
+    pending.release();
+  }
+  await expect
+    .poll(() => api.calls("POST", trends).map((r) => r.body))
+    .toEqual([
+      expect.objectContaining({
+        month: "2026-09",
+        scope: expect.objectContaining({ siteIds: ["s1"] }),
+      }),
+    ]);
+});
+
+test("a Trend drilldown stays temporary when its period changes", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page, { insights: true });
+  for (const tab of ["issues", "checks", "proactive-care", "complaints"]) {
+    await page.goto(
+      "/insights/raw/" + tab + "?period=2026-10&siteIds=s1&fromTrend=1",
+    );
+    await page.locator('[data-period-step="-1"]').click();
+    await expect(page).toHaveURL(/period=2026-09/);
+    const params = new URL(page.url()).searchParams;
+    expect(params.get("fromTrend")).toBe("1");
+    expect(params.get("siteIds")).toBe("s1");
+    await api.expectNotSent("PUT", /^filters$/);
+  }
+});
+
 test("trend points open the matching reporting day and Back restores chart focus", async ({
   page,
 }) => {
@@ -444,7 +509,7 @@ test("trend points open the matching reporting day and Back restores chart focus
     .locator("#insights-label-period, .trends__scope-bar > .insights__clabel")
     .evaluateAll((els) =>
       els.map((el) => {
-        const { color, fontSize, fontWeight } = getComputedStyle(el);
+        const { color, fontSize, fontWeight } = window.getComputedStyle(el);
         return { color, fontSize, fontWeight };
       }),
     );
@@ -578,7 +643,8 @@ test("the last issue filter cannot cover the drawer actions", async ({
     expect(
       await buttons.evaluateAll(
         (bs) =>
-          new Set(bs.map((b) => getComputedStyle(b).paddingInlineStart)).size,
+          new Set(bs.map((b) => window.getComputedStyle(b).paddingInlineStart))
+            .size,
       ),
     ).toBe(1);
     const last = drawer.locator('[data-filter="responseState"]');

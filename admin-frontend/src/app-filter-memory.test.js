@@ -129,7 +129,7 @@ test.each([
 );
 
 test("an omitted filter read at sign-in still allows changes and resets", async () => {
-  const { api } = await mountAdmin("/insights/reports", {
+  const { api } = await mountAdmin("/insights/reports?period=2026-Q4", {
     insights: true,
     setup(mock) {
       mock.on("GET", /^session$/, (request) => {

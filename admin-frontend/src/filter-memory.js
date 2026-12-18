@@ -43,10 +43,16 @@ export function updateListFilters(page, changes) {
     }),
   );
 }
-function params() {
-  const search = new URLSearchParams(location.search);
+/** Past reports carries dates for navigation, but filters only by report type.
+ * @param {string} page */
+function params(page, query = location.search) {
+  const search = new URLSearchParams(query);
   for (const key of [...search.keys()])
-    if (!fields.has(key)) search.delete(key);
+    if (
+      !fields.has(key) ||
+      (page === "insights-reports" && key !== "reportType")
+    )
+      search.delete(key);
   return search;
 }
 /** @param {HTMLElement} node */
@@ -99,7 +105,7 @@ export function filterMemory(app, session) {
     const page = pageKey(),
       filters = session.filters;
     if (!filters || !page || isTrendLink()) return;
-    const query = params().toString();
+    const query = params(page).toString();
     const value = { query, ...(trend ? { trend } : {}) };
     const previous = filters[page];
     if (
@@ -147,7 +153,7 @@ export function filterMemory(app, session) {
       if (toolbar) toolbar.append(bar);
       else host.after(bar);
     }
-    const search = params();
+    const search = params(page);
     const chips = [];
     for (const [key, value] of search) {
       // Primary controls already show their values. Only summarize hidden fields.
@@ -241,18 +247,15 @@ export function filterMemory(app, session) {
       )
         return;
       const explicit = current.has("period");
-      for (const [k, v] of new URLSearchParams(saved))
-        if (
-          fields.has(k) &&
-          !(explicit && ["period", "from", "to"].includes(k))
-        ) {
+      for (const [k, v] of params(page, saved))
+        if (!(explicit && ["period", "from", "to"].includes(k))) {
           current.set(k, v);
           remembered.set(k, v);
         }
       history.replaceState(
         { ...history.state, filtersApplied: true },
         "",
-        location.pathname + "?" + current,
+        location.pathname + (current.size ? "?" + current : ""),
       );
       restored = location.pathname + location.search;
     },
@@ -293,7 +296,7 @@ export function filterMemory(app, session) {
         }
       }
       const query = new URLSearchParams(location.search);
-      for (const k of fields)
+      for (const k of params(pageKey()).keys())
         if (
           key === "*" ||
           key === k ||

@@ -357,7 +357,7 @@ test("Overview keeps notes, filter buttons and column help usable at intermediat
       .first();
     const filterSize = await page
       .locator("#insights-filters-toggle")
-      .evaluate((el) => getComputedStyle(el).fontSize);
+      .evaluate((el) => window.getComputedStyle(el).fontSize);
     await expect(periodButton).toHaveCSS("font-size", filterSize);
     expect(
       await periodButton.evaluate((el) => el.getBoundingClientRect().height),
@@ -380,7 +380,7 @@ test("Overview keeps notes, filter buttons and column help usable at intermediat
     const top = () =>
       siteRows(page)
         .first()
-        .evaluate((el) => el.getBoundingClientRect().top + scrollY);
+        .evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
     const before = await top();
     await toggle.click();
     const notes = page.locator("#insights-data-notes");
@@ -445,7 +445,9 @@ test("Past reports separates controls and fills stacked records with one surface
       ],
     },
   });
-  await page.goto("/insights/reports?period=2026-Q4");
+  await page.goto("/insights/reports?period=2026-Q4&reportType=report");
+  await expect(page.locator('[data-drop-filter="period"]')).toHaveCount(0);
+  await expect(page.locator('[data-drop-filter="reportType"]')).toBeVisible();
   const row = page.locator(".insights__table--history tbody tr").first();
   await expect(row).toBeVisible();
   for (const width of [1110, 390, 1440]) {
@@ -462,8 +464,8 @@ test("Past reports separates controls and fills stacked records with one surface
       expect(
         await row.evaluate(
           (el) =>
-            getComputedStyle(el).backgroundColor ===
-            getComputedStyle(el.children[0]).backgroundColor,
+            window.getComputedStyle(el).backgroundColor ===
+            window.getComputedStyle(el.children[0]).backgroundColor,
         ),
       ).toBe(true);
     await expect(row.locator("[data-past-download]")).toBeInViewport({
