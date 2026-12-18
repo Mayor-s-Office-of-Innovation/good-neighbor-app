@@ -61,7 +61,10 @@ export function trendReportControl(view) {
       const labels = Object.fromEntries(
         ["providerId", "programId"].map((k) => [
           k,
-          (groups[k] ?? []).map((id) => view.names[k]?.get(id) ?? ""),
+          (groups[k] ?? []).map((id) => {
+            const name = view.names[k]?.get(id)?.trim();
+            return name && name !== id ? name : "";
+          }),
         ]),
       );
       const body = {

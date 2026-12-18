@@ -1,28 +1,12 @@
-import { t } from "../../frontend/src/i18n/i18n.js";
+import { t, hasKey } from "../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "./dom.js";
 import { adminApi } from "./services/admin-api.js";
 import { navigate, currentRoute } from "./router.js";
 
-const pages = new Set([
-  "status-checks",
-  "training-progress",
-  "sites",
-  "programs",
-  "providers",
-  "managers",
-  "provider-managers",
-  "insights",
-  "insights-site",
-  "insights-issues",
-  "insights-checks",
-  "insights-activity",
-  "insights-trends",
-]);
-const fields = new Set(
-  "q manager department system program site managerId providerId programId siteIds period from to show sort dir group issueStatus category severityBand responseState state activityType".split(
-    " ",
-  ),
-);
+import {
+  filterPages as pages,
+  filterFields as fields,
+} from "../../frontend/src/domain/admin-filters.js";
 const pageKey = () => {
   const { name, id } = currentRoute();
   if (name === "system-status" && id === "checks") return "status-checks";
@@ -34,6 +18,28 @@ const pageKey = () => {
     return "training-progress";
   return name === "insights-activity" ? id : pages.has(name) ? name : "";
 };
+/** Update a list in place without unloading an editor or losing focus.
+ * @param {HTMLElement} page
+ * @param {Record<string,string|null>} changes
+ */
+export function updateListFilters(page, changes) {
+  const query = new URLSearchParams(location.search);
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) query.delete(key);
+    else query.set(key, value);
+  }
+  history.replaceState(
+    history.state,
+    "",
+    location.pathname + (query.size ? "?" + query : ""),
+  );
+  page.dispatchEvent(
+    new CustomEvent("page-rendered", {
+      bubbles: true,
+      detail: location.pathname + location.search,
+    }),
+  );
+}
 function params() {
   const search = new URLSearchParams(location.search);
   for (const key of [...search.keys()])
@@ -125,7 +131,7 @@ export function filterMemory(app, session) {
     const page = pageKey();
     if (!page) return;
     const host = app.querySelector(
-      ".status-filters, [data-progress-search], #directory-search, #insights-page .insights__controls, #insights-page .trends__scope, #insights-page [data-region=period]",
+      ".admin-user-filter, #policy-search, #insights-history-type, .status-filters, [data-progress-search], #directory-search, #insights-page .insights__controls, #insights-page .trends__scope, #insights-page [data-region=period]",
     );
     if (!host) return;
     let bar = app.querySelector("[data-filter-memory]");
@@ -153,8 +159,33 @@ export function filterMemory(app, session) {
           `[data-filter="${key}"] wa-option, [name="${key}"] wa-option, #activity-site wa-option, #activity-type wa-option`,
         ),
       ).find((o) => o.getAttribute("value") === value && value);
+      const siteLabel =
+        page === "insights-site" &&
+        ["responseState", "severityBand", "concern"].includes(key)
+          ? value
+              .split(",")
+              .map((v) => {
+                const id =
+                  "admin.insights." +
+                  (key === "responseState"
+                    ? "response"
+                    : key === "severityBand"
+                      ? "severity"
+                      : "concern") +
+                  "." +
+                  v;
+                return hasKey(id) ? t(id) : v;
+              })
+              .join(", ") ||
+            t(
+              key === "responseState"
+                ? "admin.filters.noResponses"
+                : "admin.filters.noSeverities",
+            )
+          : "";
       const name =
-        page === "status-checks" && ["finished", "unfinished"].includes(value)
+        siteLabel ||
+        (page === "status-checks" && ["finished", "unfinished"].includes(value)
           ? app.querySelector("#status-filter-" + value)?.textContent || value
           : key === "period" && value === "custom"
             ? [search.get("from"), search.get("to")].join(" – ")
@@ -162,7 +193,7 @@ export function filterMemory(app, session) {
               ? t("admin.insights.show.all")
               : option?.textContent?.trim() ||
                 value ||
-                t("admin.filters.allManagers");
+                t("admin.filters.allManagers"));
       chips.push(
         `<button class="btn-secondary" type="button" data-drop-filter="${h(key)}" aria-label="${h(t("admin.filters.remove", { name }))}">${h(name)} <span aria-hidden="true">×</span></button>`,
       );
@@ -246,11 +277,20 @@ export function filterMemory(app, session) {
     },
     /** @param {string} key */
     remove(key) {
+      if (pageKey() === "policies") {
+        const search = /** @type {any} */ (app.querySelector("#policy-search"));
+        if (search) {
+          search.value = "";
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+          return;
+        }
+      }
       const query = new URLSearchParams(location.search);
       for (const k of fields)
         if (
           key === "*" ||
           key === k ||
+          (key === "responseState" && k === "concern") ||
           (key === "period" && ["from", "to"].includes(k)) ||
           (key === "sort" && k === "dir")
         )

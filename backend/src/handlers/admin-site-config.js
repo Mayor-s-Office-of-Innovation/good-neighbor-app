@@ -503,7 +503,7 @@ export const createSiteTerms = (event) =>
           TableName: tableName,
           Key: { pk: `SITE#${siteId}`, sk: "#META" },
           UpdateExpression:
-            "SET latestComplianceTermsVersionId = :version, complianceTermsUpdatedAt = :now, letterState = :dirty, compliance = :compliance, updatedAt = :now",
+            "SET latestComplianceTermsVersionId = :version, complianceTermsUpdatedAt = :now, letterState = :dirty, letterJobId = :job, compliance = :compliance, updatedAt = :now",
           ConditionExpression:
             "attribute_exists(pk) AND (attribute_not_exists(#status) OR #status <> :inactive) AND " +
             (observedLatestVersion === undefined
@@ -515,6 +515,7 @@ export const createSiteTerms = (event) =>
             ":inactive": "inactive",
             ":now": now,
             ":dirty": "draft_pending",
+            ":job": letterJobId,
             ":compliance": {
               perimeterChecksRequired: true,
               periodStart: effectiveStart,
@@ -637,7 +638,18 @@ export const cancelPendingSiteChange = (event) =>
     if (writes) {
       try {
         await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
-        return jsonResponse(200, { cancelled: true });
+        const recovery = writes.find(
+          (w) => w.Put?.Item?.type === "complianceLetterGenerationJob",
+        )?.Put?.Item;
+        return jsonResponse(200, {
+          cancelled: true,
+          ...(recovery
+            ? {
+                jobId: recovery.letterJobId,
+                termsVersionId: recovery.termsVersionId,
+              }
+            : {}),
+        });
       } catch (error) {
         if (
           !(error instanceof Error) ||

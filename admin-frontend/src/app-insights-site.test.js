@@ -1349,8 +1349,8 @@ test("Back from Open in Raw data lands on the Issue that was opened", async () =
 
 test("Back from Open in Raw data on a Severe Issue keeps both lists' picks", async () => {
   await mountAdmin("/insights/sites/s1?period=2026-10", { insights: true });
-  const site = url();
   await click('[data-list="response"] [data-tile="onTime"]');
+  const site = url();
   await click('[data-list="severity"] [data-issue-row="t1"] a');
   await click("#insights-panel-full");
   window.history.back();
@@ -1361,10 +1361,10 @@ test("Back from Open in Raw data on a Severe Issue keeps both lists' picks", asy
   assert.ok(focused('[data-list="severity"] [data-issue-row="t1"] a'));
 });
 
-test("after one way back, a later Back from elsewhere starts with the default tiles", async () => {
+test("a later Back keeps the selected tiles without restoring stale Issue focus", async () => {
   await mountAdmin("/insights/sites/s1?period=2026-10", { insights: true });
-  const site = url();
   await click('[data-list="response"] [data-tile="onTime"]');
+  const site = url();
   await click('[data-list="response"] [data-issue-row="t2"] a');
   await click("#insights-panel-full");
   window.history.back();
@@ -1375,7 +1375,7 @@ test("after one way back, a later Back from elsewhere starts with the default ti
   window.history.back();
   await settle();
   assert.equal(url(), site);
-  assert.deepEqual(pressed(), ["overdue", "late"]);
+  assert.deepEqual(pressed(), ["overdue", "late", "onTime"]);
   assert.ok(!focused('[data-issue-row="t2"] a'));
 });
 

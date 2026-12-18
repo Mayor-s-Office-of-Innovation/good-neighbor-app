@@ -16,6 +16,7 @@ import {
 } from "../../compliance-profile-draft.js";
 import { compliancePeriodErrorMessage } from "./save-error-messages.js";
 import {
+  controlValue,
   compliancePeriodValidationError,
   showFormSaveError,
 } from "../../form-state.js";
@@ -58,6 +59,7 @@ function syncPeriodFields(page) {
     if (saveButton) {
       saveButton.disabled =
         !schedulePreview(form) ||
+        !controlValue(form, "terms-site-manager-id") ||
         Boolean(compliancePeriodValidationError(form));
     }
     const error = /** @type {HTMLElement | null} */ (
@@ -75,7 +77,11 @@ async function saveTerms(page, form, event) {
   event.preventDefault();
   const currentForm = asForm(form);
   const validationError = compliancePeriodValidationError(currentForm);
-  if (validationError || !schedulePreview(currentForm)) {
+  if (
+    validationError ||
+    !controlValue(currentForm, "terms-site-manager-id") ||
+    !schedulePreview(currentForm)
+  ) {
     return;
   }
   const saveButton = /** @type {HTMLButtonElement | null} */ (

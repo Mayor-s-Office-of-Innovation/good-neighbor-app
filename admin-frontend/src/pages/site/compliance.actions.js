@@ -176,13 +176,14 @@ export const siteComplianceActions = {
   async refreshPendingComplianceLetter(siteId) {
     const visit = this.visit;
     const pending = this.pendingLetterReview;
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 12; ) {
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(1000 * (attempt + 1), 5000)),
       );
       if (visit !== this.visit || this.state.site?.siteId !== siteId) return;
       if (pending !== this.pendingLetterReview) return;
       if (document.hidden) continue;
+      attempt++;
       try {
         const result = await this.readLetterStatus(siteId);
         if (visit !== this.visit) return;
@@ -216,7 +217,7 @@ export const siteComplianceActions = {
       return;
     this.activeLetterJobs.add(jobId);
     let elapsed = 0;
-    const deadline = Date.now() + 60000;
+    let deadline = Date.now() + 60000;
     try {
       while (elapsed < 60000 && Date.now() < deadline) {
         const delay = Math.min(
@@ -226,7 +227,12 @@ export const siteComplianceActions = {
           60000 - elapsed,
           Math.max(0, deadline - Date.now()),
         );
+        const started = Date.now();
         await new Promise((resolve) => setTimeout(resolve, delay));
+        if (document.hidden && this.pendingDeliveryJob === jobId) {
+          deadline += Date.now() - started;
+          continue;
+        }
         elapsed += delay;
         if (document.hidden) continue;
         try {
@@ -279,12 +285,33 @@ export const siteComplianceActions = {
     const visit = this.visit;
     const feedback = actionFeedback("admin.toast.changeCancelled");
     try {
-      await adminApi.cancelPendingSiteChange(siteId, version);
+      const restored = await adminApi.cancelPendingSiteChange(siteId, version);
       feedback.success();
       if (visit !== this.visit) return;
       this.pendingLetterReview = null;
       this.letterStatusReads?.delete(siteId);
-      await this.reloadSite(siteId, visit);
+      this.state.siteSaveMessage = "";
+      if (
+        !(await this.reloadSite(siteId, visit)) ||
+        !restored?.jobId ||
+        visit !== this.visit
+      )
+        return;
+      const original = this.state.siteTerms.find(
+        (term) => term.termsVersionId === restored.termsVersionId,
+      );
+      if (original?.reviewRequired)
+        this.pendingLetterReview = {
+          visit,
+          version: restored.termsVersionId,
+          feedback,
+        };
+      else {
+        this.pendingDeliveryJob = restored.jobId;
+        void this.refreshLetterEmails(siteId, restored.jobId, feedback);
+      }
+      void this.loadSiteLetters(siteId);
+      void this.refreshPendingComplianceLetter(siteId);
     } catch (error) {
       feedback.failure(error);
       throw error;

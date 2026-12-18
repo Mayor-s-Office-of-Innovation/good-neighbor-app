@@ -5,27 +5,10 @@ import { ddb } from "../db.js";
 import { jsonResponse } from "../http.js";
 import { adminOnly, adminPrincipal } from "../lib/admin-auth.js";
 
-const pages = new Set([
-  "status-checks",
-  "training-progress",
-  "sites",
-  "providers",
-  "programs",
-  "managers",
-  "provider-managers",
-  "insights",
-  "insights-issues",
-  "insights-checks",
-  "proactive-care",
-  "complaints",
-  "insights-trends",
-  "insights-site",
-]);
-const fields = new Set(
-  "q manager department system program site managerId providerId programId siteIds period from to show sort dir group issueStatus category severityBand responseState state activityType".split(
-    " ",
-  ),
-);
+import {
+  filterPages as pages,
+  filterFields as fields,
+} from "../../../frontend/src/domain/admin-filters.js";
 const scopes = new Set([
   "neighborhood",
   "managerId",
@@ -101,6 +84,14 @@ export const saveAdminFilters = (event) =>
       [...new URLSearchParams(query)].some(
         ([k, v]) =>
           !fields.has(k) ||
+          (k === "userStatus" &&
+            (page !== "administrators" ||
+              !["active", "invited", "suspended"].includes(v))) ||
+          (k === "reportType" &&
+            (page !== "insights-reports" ||
+              !["report", "export"].includes(v))) ||
+          (k === "concern" &&
+            (page !== "insights-site" || v !== "slowResponse")) ||
           !(k === "siteIds"
             ? v.split(",").length <= 50 && v.split(",").every(validValue)
             : validValue(v)),

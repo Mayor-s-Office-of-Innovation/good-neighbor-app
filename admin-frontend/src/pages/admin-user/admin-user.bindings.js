@@ -1,5 +1,6 @@
 // Admin users and My profile actions, keyed by event type and control selector.
 // <admin-users-page> listens once per event type, so a redraw can't drop or double a handler.
+import { updateListFilters } from "../../filter-memory.js";
 import { asForm } from "../../dom.js";
 import { showFormSaveError, syncDirtyForm } from "../../form-state.js";
 import { addExtension, removeExtension } from "../../phone-extension.js";
@@ -54,6 +55,8 @@ export const adminUserEvents = {
         /** @type {any} */ (select).value || "all",
       );
       page.render();
+      const status = page.state.adminUserStatusFilter;
+      updateListFilters(page, { userStatus: status === "all" ? null : status });
     },
     "[data-admin-role]": (page, select) =>
       page.changeAdminRole(/** @type {any} */ (select)),

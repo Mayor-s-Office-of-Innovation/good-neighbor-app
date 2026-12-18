@@ -130,7 +130,7 @@ describe("generate compliance letter worker", () => {
     );
     expect(send.mock.calls[4][0]).toBeInstanceOf(UpdateCommand);
     expect(send.mock.calls[4][0].input.ConditionExpression).toBe(
-      "latestComplianceTermsVersionId = :version AND complianceLetters = :observedLetters",
+      "latestComplianceTermsVersionId = :version AND attribute_not_exists(letterJobId) AND complianceLetters = :observedLetters",
     );
     expect(send.mock.calls[4][0].input.ExpressionAttributeValues).toMatchObject(
       {
@@ -261,5 +261,23 @@ it("skips a queued review send after its pending change is cancelled", async () 
   expect(deliver).not.toHaveBeenCalled();
   expect(
     send.mock.calls[2][0].input.ExpressionAttributeValues[":superseded"],
+  ).toBe("superseded");
+});
+
+it("ignores a superseded job after cancellation restores the same version", async () => {
+  send
+    .mockResolvedValueOnce({
+      Item: { status: "dispatched", termsSk: "terms", letterJobId: "old" },
+    })
+    .mockResolvedValueOnce({ Item: term() })
+    .mockResolvedValueOnce({
+      Item: { latestComplianceTermsVersionId: "v1", letterJobId: "recovery" },
+    })
+    .mockResolvedValueOnce({});
+  await handler(event(), /** @type {any} */ ({}), () => {});
+  expect(putObject).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+  expect(
+    send.mock.calls.at(-1)?.[0].input.ExpressionAttributeValues[":superseded"],
   ).toBe("superseded");
 });

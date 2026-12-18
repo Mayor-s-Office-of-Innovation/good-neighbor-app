@@ -552,6 +552,40 @@ describe("effective-dated Site terms", () => {
         },
       });
       expect(writes[4].Put.Item.eventType).toBe("compliance_change_cancelled");
+
+      // The original worker may have been superseded before it produced a PDF.
+      send
+        .mockResolvedValueOnce({
+          Item: { ...site, complianceLetters: undefined },
+        })
+        .mockResolvedValueOnce({
+          Items: [
+            { ...active, letterInputs: { siteName: "Example Site" } },
+            next,
+            child,
+          ],
+        });
+      const recovered = await call(
+        cancelPendingSiteChange,
+        event({ expectedLatestVersionId: "next" }, { siteId: "site-1" }),
+      );
+      expect(recovered.statusCode).toBe(200);
+      const retry = send.mock.calls.at(-1)?.[0].input.TransactItems;
+      const job = retry[2].Put.Item;
+      expect(job).toMatchObject({
+        type: "complianceLetterGenerationJob",
+        termsVersionId: "old",
+        termsSk: active.sk,
+        status: "pending",
+      });
+      expect(retry[4].Update.ExpressionAttributeValues).toMatchObject({
+        ":job": job.letterJobId,
+        ":state": "draft_pending",
+      });
+      expect(JSON.parse(recovered.body ?? "{}")).toMatchObject({
+        jobId: job.letterJobId,
+        termsVersionId: "old",
+      });
     },
   );
   it("cannot cancel a change after it starts, even if a return remains scheduled", async () => {

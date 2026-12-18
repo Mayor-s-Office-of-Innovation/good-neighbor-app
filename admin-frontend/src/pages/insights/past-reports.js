@@ -1,3 +1,4 @@
+import { updateListFilters } from "../../filter-memory.js";
 import { formatDateTime } from "../../../../frontend/src/i18n/dates.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
@@ -24,8 +25,10 @@ class InsightsPastReports extends HTMLElement {
   type = "all";
 
   connectedCallback() {
+    const type = new URLSearchParams(location.search).get("reportType");
+    this.type = type === "report" || type === "export" ? type : "all";
     this.innerHTML = `<p class="muted">${label("retention")}</p>
-      <wa-select id="insights-history-type" label="${label("type")}" value="${this.type}" size="s" pill>
+      <wa-select id="insights-history-type" data-filter="reportType" label="${label("type")}" value="${this.type}" size="s" pill>
         <wa-option value="all">${label("filter.all")}</wa-option>
         <wa-option value="export">${label("filter.export")}</wa-option>
         <wa-option value="report">${label("filter.report")}</wa-option>
@@ -66,6 +69,9 @@ class InsightsPastReports extends HTMLElement {
     );
     if (control.id !== "insights-history-type") return;
     this.type = control.value;
+    updateListFilters(this, {
+      reportType: this.type === "all" ? null : this.type,
+    });
     this.status.textContent = "";
     this.draw();
   };

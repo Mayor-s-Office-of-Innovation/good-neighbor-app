@@ -118,6 +118,16 @@ export class AdminUsersPage extends HTMLElement {
         this.adminUsersLoaded && from === "administrators";
       return true;
     }
+    const status =
+      new URLSearchParams(location.search).get("userStatus") ??
+      (from === "administrator-new" ? this.state.adminUserStatusFilter : "");
+    this.state.adminUserStatusFilter = [
+      "active",
+      "invited",
+      "suspended",
+    ].includes(status)
+      ? status
+      : "all";
     if (!this.useCachedAdminUsers) {
       const result = await adminApi.listAdminUsers();
       if (left()) return false;

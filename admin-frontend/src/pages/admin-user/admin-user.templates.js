@@ -72,7 +72,7 @@ export function administratorView(users, state) {
     ${directoryMode === "local" ? '<p class="admin-local-directory" role="note"><strong>Local test directory.</strong> Changes reset when the backend restarts, and no emails are sent.</p>' : ""}
     ${message ? `<p class="success admin-user-toast" role="status">${escapeHtml(message)}</p>` : ""}
     <div class="admin-user-filter">
-      <wa-select id="admin-user-status-filter" label="Filter by status" value="${escapeHtml(statusFilter)}">
+      <wa-select id="admin-user-status-filter" data-filter="userStatus" label="Filter by status" value="${escapeHtml(statusFilter)}">
         <wa-option value="all">All statuses</wa-option>
         <wa-option value="active">Active</wa-option>
         <wa-option value="invited">Invited</wa-option>

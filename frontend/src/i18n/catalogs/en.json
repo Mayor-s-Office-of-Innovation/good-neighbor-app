@@ -303,6 +303,8 @@
   "admin.filters.active": "Active filters",
   "admin.filters.allManagers": "All program managers",
   "admin.filters.failed": "Your filters couldn’t be saved across devices. Try changing the filter again.",
+  "admin.filters.noResponses": "No response statuses selected",
+  "admin.filters.noSeverities": "No severity levels selected",
   "admin.filters.remove": "Remove filter {name}",
   "admin.filters.reset": "Reset all filters",
   "admin.fix.addProgram": "Add a program",

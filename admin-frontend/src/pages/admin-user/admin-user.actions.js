@@ -51,7 +51,6 @@ export const adminUserActions = {
         "username",
       );
       this.state.adminUserMessage = "";
-      this.state.adminUserStatusFilter = "all";
       syncDirtyForm(form, true);
       delete form.dataset.saving;
       feedback.success(
@@ -60,7 +59,8 @@ export const adminUserActions = {
           : "admin.toast.invitationSent",
       );
       if (visit !== this.visit) return;
-      navigate("/administrators");
+      this.state.adminUserStatusFilter = "all";
+      navigate("/administrators", { state: { filtersApplied: true } });
     } catch (error) {
       feedback.failure(error);
       throw error;

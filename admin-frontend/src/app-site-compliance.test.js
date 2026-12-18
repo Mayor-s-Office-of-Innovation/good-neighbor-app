@@ -487,9 +487,26 @@ describe("Site compliance", () => {
     assert.equal($(reason("1")).checked, true);
   });
 
-  test.each([true, false])(
-    "clears the pending change and announces the review link once (immediate %s)",
-    async (immediate) => {
+  test("a change needs a selected letter recipient", async () => {
+    const data = complianceData({ active: true });
+    data.terms[0].termsVersionId = "old";
+    data.siteItems.s1.push({
+      ...data.siteItems.s1[0],
+      userId: "u2",
+      sk: "ASSIGNED_USER#u2",
+    });
+    await openCompliance(data);
+    await click("[data-change-checks]");
+    await fill("[name=terms-site-manager-id]", "");
+    assert.equal($(save).disabled, true);
+    await fill("[name=terms-site-manager-id]", "u1");
+    assert.equal($(save).disabled, false);
+  });
+
+  test.each(["immediate", "poll", "background"])(
+    "clears the pending change and announces the review link once (%s)",
+    async (mode) => {
+      const immediate = mode === "immediate";
       const data = complianceData({ active: true });
       data.terms[0].termsVersionId = "old";
       let ready = immediate;
@@ -531,8 +548,23 @@ describe("Site compliance", () => {
           t("admin.compliance.pendingReview"),
         );
         assert.equal(toastCount(toast), 0);
-        ready = true;
-        await tick(1000);
+        if (mode === "background") {
+          Object.defineProperty(window.document, "hidden", {
+            value: true,
+            configurable: true,
+          });
+          try {
+            for (let i = 0; i < 14; i++) await tick(5000);
+          } finally {
+            Reflect.deleteProperty(window.document, "hidden");
+          }
+          ready = true;
+          window.document.dispatchEvent(new window.Event("visibilitychange"));
+          await settle();
+        } else {
+          ready = true;
+          await tick(1000);
+        }
       }
       assert.ok(missing("#compliance-save-status"));
       assert.ok(

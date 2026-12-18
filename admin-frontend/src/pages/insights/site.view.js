@@ -1,4 +1,5 @@
 // <insights-site>: one Site's concerns, contacts, activity, severe Issues and Issue responses for the period.
+import { updateListFilters } from "../../filter-memory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -297,7 +298,7 @@ class InsightsSite extends HTMLElement {
     this.session.sawSnapshot(reply.meta?.snapshotId);
     const back = this.returnTo;
     this.returnTo = null;
-    // Used once, so a later Back by another way starts with the default tiles.
+    // Restore row focus only once. Later visits read the filters from the URL.
     if (back)
       this.session.siteFocus = {
         path: "",
@@ -306,11 +307,23 @@ class InsightsSite extends HTMLElement {
         tiles: {},
         concerns: {},
       };
+    const query = new URLSearchParams(location.search);
     for (const list of LISTS) {
-      // "" is a pick too: every tile in the list turned off.
+      const { tiles, first, param } = SITE_LISTS[list];
+      const value = query.get(param);
+      const valid =
+        value !== null &&
+        (list === "severity"
+          ? tiles.includes(value)
+          : value === "" || value.split(",").every((k) => tiles.includes(k)));
+      this.lists[list].concern =
+        back?.concerns[list] ??
+        (list === "response" && query.get("concern") === "slowResponse"
+          ? "slowResponse"
+          : "");
       this.lists[list].tile =
-        back && list in back.tiles ? back.tiles[list] : SITE_LISTS[list].first;
-      this.lists[list].concern = back?.concerns[list] ?? "";
+        back?.tiles[list] ??
+        (this.lists[list].concern ? "" : valid ? value : first);
     }
     this.drawHead();
     const banner = notice
@@ -507,6 +520,13 @@ class InsightsSite extends HTMLElement {
     // The same list again would only reload what's on screen.
     if (picked === state.tile && !state.concern) return;
     state.tile = picked;
+    updateListFilters(this, {
+      [SITE_LISTS[list].param]:
+        picked === SITE_LISTS[list].first ? null : picked,
+      ...(list === "response" ? { concern: null } : {}),
+    });
+    this.dataset.here =
+      safeReturnPath(location.pathname + location.search) || location.pathname;
     state.concern = "";
     this.drawPressed(list);
     void this.loadIssues(list);
@@ -518,6 +538,9 @@ class InsightsSite extends HTMLElement {
     const state = this.lists.response;
     state.tile = "";
     state.concern = concern;
+    updateListFilters(this, { responseState: null, concern });
+    this.dataset.here =
+      safeReturnPath(location.pathname + location.search) || location.pathname;
     this.drawPressed("response");
     void this.loadIssues("response");
   }
@@ -573,6 +596,8 @@ class InsightsSite extends HTMLElement {
     const next = periodSearch(period);
     const back = params.get("return");
     if (back) next.set("return", back);
+    for (const k of ["responseState", "severityBand", "concern"])
+      if (params.has(k)) next.set(k, params.get(k) ?? "");
     const path = `${location.pathname}?${next}`;
     history.replaceState(history.state, "", path);
     this.dataset.here = safeReturnPath(path) || location.pathname;

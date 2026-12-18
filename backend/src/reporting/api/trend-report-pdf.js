@@ -461,7 +461,14 @@ export async function trendReportPdf({
   for (const [key, values] of groups) {
     const title =
       key === "neighborhood" ? trend(key) : copy["admin.insights.field." + key];
-    const names = settings.labels[key] ?? values;
+    // Directory lookups may fall back to an ID, including in older queued requests.
+    const names =
+      key === "programId" || key === "providerId"
+        ? values.map((id, i) => {
+            const name = settings.labels?.[key]?.[i]?.trim();
+            return name && name !== id ? name : "";
+          })
+        : values;
     const list =
       key === "managerId" || names.includes("")
         ? trend("reportSelection").replace("{count}", String(values.length))

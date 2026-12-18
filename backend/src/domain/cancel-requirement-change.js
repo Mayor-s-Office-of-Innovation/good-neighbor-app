@@ -74,6 +74,10 @@ export function cancelChangeWrites(
   const letters = site.complianceLetters;
   const history = [letters?.current, ...(letters?.past ?? [])].filter(Boolean);
   const current = history.find((l) => l.termsVersionId === version) ?? null;
+  // A replacement can supersede an in-flight letter before it reaches history.
+  // Only restore a missing letter when the original inputs are still available.
+  const original = periods.find((p) => p.termsVersionId === version);
+  const recovery = !current && original?.letterInputs ? randomUUID() : "";
   const past = history.filter(
     (l) => l !== current && l.termsVersionId !== expected,
   );
@@ -81,6 +85,29 @@ export function cancelChangeWrites(
   const auditId = randomUUID();
   return [
     ...cancelFuture(TableName, future, now),
+    ...(recovery && original
+      ? [
+          {
+            Put: {
+              TableName,
+              Item: {
+                pk,
+                sk: `LETTER_JOB#${now}#${recovery}`,
+                type: "complianceLetterGenerationJob",
+                entityType: "COMPLIANCE_LETTER_OUTBOX",
+                siteId,
+                letterJobId: recovery,
+                termsVersionId: version,
+                termsSk: original.sk,
+                status: "pending",
+                createdAt: now,
+                createdBy: actor,
+              },
+              ConditionExpression: "attribute_not_exists(pk)",
+            },
+          },
+        ]
+      : []),
     ...(previousReturn
       ? [
           {
@@ -124,7 +151,8 @@ export function cancelChangeWrites(
         TableName,
         Key: { pk, sk: "#META" },
         UpdateExpression:
-          "SET latestComplianceTermsVersionId = :version, complianceTermsUpdatedAt = :now, updatedAt = :now, compliance = :compliance, complianceLetters = :letters, letterState = :state",
+          "SET latestComplianceTermsVersionId = :version, complianceTermsUpdatedAt = :now, updatedAt = :now, compliance = :compliance, complianceLetters = :letters, letterState = :state" +
+          (recovery ? ", letterJobId = :job" : " REMOVE letterJobId"),
         ConditionExpression:
           "latestComplianceTermsVersionId = :expected AND (attribute_not_exists(#s) OR #s <> :inactive) AND " +
           (letters
@@ -138,7 +166,8 @@ export function cancelChangeWrites(
           ":now": now,
           ":compliance": compliance,
           ":letters": { current, past },
-          ":state": current ? "generated" : "none",
+          ":state": current ? "generated" : recovery ? "draft_pending" : "none",
+          ...(recovery ? { ":job": recovery } : {}),
           ...(letters ? { ":observed": letters } : {}),
         },
       },

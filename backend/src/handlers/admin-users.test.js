@@ -1155,11 +1155,32 @@ describe("account filters", () => {
       });
     }
   });
+  it.each([
+    ["administrators", "userStatus=suspended"],
+    ["policies", "q=Example"],
+    ["insights-reports", "reportType=export"],
+    ["insights-site", "responseState=&severityBand=minor"],
+    ["insights-site", "concern=slowResponse"],
+  ])("accepts saved selections for %s", async (page, query) => {
+    const { saveAdminFilters } = await import("./admin-filters.js");
+    expect(
+      (await call(saveAdminFilters, event({ page, query }))).statusCode,
+    ).toBe(200);
+    expect(
+      ddbSend.mock.calls.at(-1)?.[0].input.ExpressionAttributeValues[":value"],
+    ).toEqual({ query });
+  });
   it("rejects arbitrary storage keys, return links, identity overrides and excessive site selections", async () => {
     const { saveAdminFilters } = await import("./admin-filters.js");
     for (const values of [
       { page: "pk" },
       { query: "return=/profile" },
+      {
+        page: "insights-reports",
+        query: "reportType=report&reportType=invalid",
+      },
+      { page: "administrators", query: "userStatus=invalid" },
+      { page: "insights-site", query: "concern=invalid" },
       { subject: "other" },
       { page: "insights-trends", trend: { site: Array(51).fill("s") } },
     ]) {
