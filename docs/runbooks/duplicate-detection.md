@@ -78,12 +78,28 @@ negative searches do not pay this extra cost. Explicit markings such as `A-12`
 are retained by the lexical guard; bare numbers, dates and generic counts do not
 establish distinctive evidence.
 
-Matcher version `issue-structured-v14` gives these comparisons a new cache digest,
-so earlier comparison-cache responses cannot bypass the updated policy. Deploy
-the analyzer's `issue-structured-v13` contract/prompt changes before the app;
-an older analyzer rejects the new purpose and leaves the affected search incomplete.
-No automatic re-evaluation of existing settled results occurs; any historical
-recovery must be scoped and reviewed separately.
+### Partial comparison results
+
+Deploy app matcher `issue-structured-v15` first, then analyzer
+`issue-structured-v14`. Verify in dev before promoting each change to prod.
+The app accepts complete responses from the preceding v13 analyzer. The new
+matcher version also separates its cache from earlier results.
+
+The analyzer retains validated rows and sends only rejected candidates for one
+corrective assessment within the original 23-second deadline. Ambiguous candidate
+IDs require reassessment of the full request. A partial HTTP 200 response must
+account for every requested ID exactly once across `comparisons` and
+`failed_candidates`. Failed candidates remain unassessed. A failed reverse
+verification excludes that candidate without invalidating other candidates.
+The worker and local evaluator skip caching partial responses. Independently
+verified matches remain usable. An unmatched issue with a failed candidate in
+its category stays incomplete.
+
+Check `CandidatesPreserved`, `CandidatesRecovered` and `CandidatesRejected` in
+the analyzer comparison namespace alongside app `DuplicateFailedCandidates`
+and `DuplicateIncompleteNoMatchIssues`. App counts also include independent
+verification failures. Existing results are not re-evaluated automatically.
+Use the scoped recovery procedure below for historical incomplete searches.
 
 ## Comparison key rotation
 
@@ -285,6 +301,21 @@ Confirmed matches still take precedence. At its fifteen-minute limit the browser
 removes remaining pending spinners; reload restarts polling. Worker failures log
 job IDs, job kind, exception name and receive count, never exception messages,
 images, keys or narrative evidence.
+
+For preparation-only jobs, `duplicate_worker_complete` with `outcome: rejected`
+means the worker acknowledged a permanent image validation failure. The reason
+identifies a type mismatch, undecodable input, or a size limit. Check the foreground
+analysis for the upload outcome. Retrying the same bytes cannot repair the image.
+Storage and permission errors still trigger SQS retries. A rejected preparation
+does not publish a duplicate verdict.
+
+For a comparison job, a permanent source rejection records an incomplete
+search with the rejection reason, even with no history. A rejected candidate
+is excluded from the request and counted as failed. Other candidates in the
+batch still run. A storage error during preparation retries the job through SQS.
+For provider failures during reassessment, check the analyzer's
+`CorrectionProviderFailures` metric and sanitized `correction_error_type`.
+These events count toward `HandledFailures` even with partial HTTP 200 results.
 
 After CI deploys the corrected infrastructure and worker, dry-run recovery for
 each affected Site (including text reports with failed image candidates),

@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { downscaleImage } from "../../media/downscale.js";
+import { downscaleImage, DownscaleError } from "../../media/downscale.js";
 import { imageFingerprint } from "./image-matcher.js";
 
 /**
@@ -19,7 +19,10 @@ export async function prepareImage(input, contentType) {
     .jpeg({ quality: 70 })
     .toBuffer();
   if (image.length > 500000)
-    throw new Error("Normalized comparison image exceeds byte limit");
+    throw new DownscaleError(
+      "Normalized comparison image exceeds byte limit",
+      "normalized_too_large",
+    );
   const pixels = await sharp(image)
     .resize(9, 8, { fit: "fill" })
     .greyscale()

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { DownscaleError } from "../../media/downscale.js";
 import { prepareImage } from "./image-features.js";
 export const PREPARATION_VERSION = "jpeg1200-q70-dhash-v1";
 /** @typedef {Awaited<ReturnType<typeof prepareImage>>} Prepared */
@@ -37,7 +38,10 @@ export async function reusableImage({
     };
   const bytes = await load();
   if (bytes.length > 10 * 1024 * 1024)
-    throw new Error("Comparison image exceeds input limit");
+    throw new DownscaleError(
+      "Comparison image exceeds input limit",
+      "input_too_large",
+    );
   const prepared = await prepareImage(bytes, contentType);
   await write(key, prepared);
   return { ...prepared, preparationCacheHit: false };

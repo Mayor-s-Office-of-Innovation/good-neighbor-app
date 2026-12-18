@@ -1162,3 +1162,113 @@ it.each([
       .confidence,
   ).toBe("low");
 });
+
+/**
+ * @param {import("./image-matcher.js").ComparisonRequest} request
+ * @param {string} verdict
+ * @returns {import("./image-matcher.js").ComparisonResponse}
+ */
+function partialResponse(request, verdict) {
+  const value = response(request, verdict);
+  return {
+    ...value,
+    comparison_version: "issue-structured-v14",
+    status: "partial",
+    comparisons: value.comparisons.filter((row) => row.candidate_id !== "b"),
+    failed_candidates: [
+      { candidate_id: "b", reason: "identity_details", attempts: 2 },
+    ],
+  };
+}
+
+it("retains validated negatives but never concludes no match from a partial batch", async () => {
+  const result = await runMatcher({
+    source: observation("source"),
+    candidates: ["a", "b", "c"].map((id) => observation(id)),
+    compare: async (request) => partialResponse(request, "different_issue"),
+  });
+  expect(result.calls).toBe(1);
+  expect(result.comparisons.map((row) => row.candidate_id)).toEqual(["a", "c"]);
+  expect(result.failedCandidateIds).toEqual(["b"]);
+  expect(result.unassessedCandidateIds).toEqual(["b"]);
+  expect(result.assessedCandidateCount).toBe(2);
+  expect(result.status).toBe("incomplete");
+  expect(result.conditionResults[0]).toMatchObject({
+    assessmentOutcome: "incomplete",
+    possibleDuplicate: null,
+    failedCandidateCount: 1,
+  });
+});
+
+it("independently verifies and publishes a valid positive next to a failed candidate", async () => {
+  const result = await runMatcher({
+    source: observation("source"),
+    candidates: ["a", "b", "c"].map((id) => observation(id)),
+    compare: async (request) =>
+      request.purpose
+        ? response(request)
+        : partialResponse(request, "same_issue"),
+  });
+  expect(result.calls).toBe(2);
+  expect(result.conditionResults[0].duplicateOf?.observationId).toBe("a");
+  expect(result.failedCandidateIds).toEqual(["b"]);
+  expect(result.comparisons[0].visualVerifications).toHaveLength(1);
+});
+
+it("a failed reverse check leaves neighboring candidates available for verification", async () => {
+  const result = await runMatcher({
+    source: observation("source"),
+    candidates: ["a", "b", "c"].map((id) => observation(id)),
+    compare: async (request) => {
+      if (request.purpose && request.source.id === "a")
+        throw new Error("timeout");
+      return response(request);
+    },
+  });
+  expect(result.calls).toBe(3);
+  expect(result.failedCandidateIds).toEqual(["a"]);
+  expect(result.conditionResults[0].duplicateOf?.observationId).toBe("b");
+  expect(result.comparisons.map((row) => row.candidate_id)).toEqual(["b", "c"]);
+});
+
+it("discards a failed fallback's image screen but keeps assessed neighbors", async () => {
+  const result = await matchImages({
+    exhaustive: true,
+    source: observation("source"),
+    candidates: ["a", "b", "c"].map((id) => observation(id)),
+    compare: async (request) =>
+      request.mode === "image"
+        ? response(request, "uncertain")
+        : partialResponse(request, "different_issue"),
+  });
+  expect(result.calls).toBe(2);
+  expect(result.failedCandidateIds).toEqual(["b"]);
+  expect(result.comparisons.map((row) => row.candidate_id)).toEqual(["a", "c"]);
+  expect(result.possibleDuplicate).toBeNull();
+});
+
+it.each(["duplicate", "unknown", "missing", "version", "attempts", "status"])(
+  "rejects a malformed partial envelope: %s",
+  async (fault) => {
+    const result = await runMatcher({
+      source: observation("source"),
+      candidates: ["a", "b", "c"].map((id) => observation(id)),
+      compare: async (request) => {
+        const value = partialResponse(request, "same_issue");
+        const rejected = value.failed_candidates?.[0];
+        if (!rejected) throw new Error("missing fixture");
+        if (fault === "duplicate") rejected.candidate_id = "a";
+        if (fault === "unknown") rejected.candidate_id = "other";
+        if (fault === "missing") value.comparisons.pop();
+        if (fault === "version")
+          value.comparison_version = "issue-structured-v13";
+        if (fault === "attempts") rejected.attempts = 3;
+        if (fault === "status") delete value.status;
+        return value;
+      },
+    });
+    expect(result.failedCandidateIds).toEqual(["a", "b", "c"]);
+    expect(result.comparisons).toEqual([]);
+    expect(result.possibleDuplicate).toBeNull();
+  },
+);
