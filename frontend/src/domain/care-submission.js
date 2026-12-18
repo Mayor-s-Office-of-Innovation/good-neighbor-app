@@ -96,24 +96,17 @@ export function canWriteCareSubmission(current, record, mode) {
 }
 
 /**
- * The photos of a stored record. A record that lost its list has none left
- * to send, which is not a reason to stop the queue.
- * @param {{ files?: unknown }} record
- * @returns {CarePhoto[]}
- */
-function photosOf(record) {
-  return Array.isArray(record.files) ? record.files : [];
-}
-
-/**
  * A saved payload may already have been accepted. Replay it verbatim, even
  * when local upload flags are stale or a legacy payload omits createdAt.
- * @param {CareWork & {files: CarePhoto[], payload?: CarePayload | null}} record
- * @returns {{action:"upload", index:number} | {action:"checkpoint" | "send", payload:CarePayload}}
+ * @param {CareWork & {files?: CarePhoto[], payload?: CarePayload | null}} record
+ * @returns {{action:"invalid-photos"} | {action:"upload", index:number}
+ *   | {action:"checkpoint" | "send", payload:CarePayload}}
  */
 export function nextCareStep(record) {
   if (record.payload) return { action: "send", payload: record.payload };
-  const files = photosOf(record);
+  // Only an explicit empty array authorizes a new request without photos.
+  const { files } = record;
+  if (!Array.isArray(files)) return { action: "invalid-photos" };
   const index = files.findIndex((entry) => !entry?.uploaded);
   if (index !== -1) return { action: "upload", index };
   return {
@@ -136,12 +129,13 @@ export function nextCareStep(record) {
 export function expiredCarePhoto(record, error, renewals) {
   const { error: code, photoId } = error?.body ?? {};
   if (
+    !Array.isArray(record.files) ||
     renewals >= 5 ||
     !photoId ||
     !["upload_expired", "photo_expired"].includes(code)
   )
     return -1;
-  return photosOf(record).findIndex((entry) => entry?.photoId === photoId);
+  return record.files.findIndex((entry) => entry?.photoId === photoId);
 }
 
 /**
@@ -151,7 +145,7 @@ export function expiredCarePhoto(record, error, renewals) {
  * @param {string} photoId
  */
 export function renewCarePhoto(record, index, photoId) {
-  const files = photosOf(record).slice();
+  const files = record.files.slice();
   files[index] = { ...files[index], photoId, uploaded: false };
   return { ...record, files, payload: null };
 }

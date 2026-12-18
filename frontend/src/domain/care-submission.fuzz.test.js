@@ -249,7 +249,11 @@ it("finds one next step for any stored record, and never invents a request", () 
     const record = saved;
     const step = nextCareStep(record);
     assert.deepEqual(nextCareStep(structuredClone(record)), step, "same twice");
-    const files = Array.isArray(record.files) ? record.files : [];
+    const files = record.files;
+    if (!record.payload && !Array.isArray(files)) {
+      assert.deepEqual(step, { action: "invalid-photos" });
+      return;
+    }
     switch (step.action) {
       case "send":
         // A saved request is replayed as it was saved, whatever else is so.

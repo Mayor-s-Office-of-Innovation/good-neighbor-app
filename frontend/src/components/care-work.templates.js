@@ -87,7 +87,8 @@ export function careList(items, loading = false, offline = false) {
                               )}
                             </span>`
                           : ""}
-                        ${item.status === "failed"
+                        ${item.status === "failed" &&
+                        (!item.editable || Array.isArray(item.files))
                           ? html`<button
                               type="button"
                               class="btn-outline btn-outline--sm"
