@@ -1748,6 +1748,7 @@
   "care.photo.expired": "Photos have expired after 30 days. This work log is still available.",
   "care.photo.limit": "Choose up to 5 JPEG, PNG, or WebP photos, no more than 10 MiB each and 25 MiB total.",
   "care.photo.remove": "Remove photo {index}",
+  "care.photo.restoreError": "We couldn’t restore your photos. Add them again or save without photos.",
   "care.photo.unavailable": "Some photos could not be loaded. Please try opening this log again.",
   "care.queueLoadError": "Some pending uploads may be missing from this list. Please retry.",
   "care.retry": "Try again",

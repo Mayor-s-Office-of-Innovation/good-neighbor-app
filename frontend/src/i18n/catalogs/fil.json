@@ -1748,6 +1748,7 @@
   "care.photo.expired": "Nag-expire ang mga larawan pagkalipas ng 30 araw. Available pa rin ang tala ng gawain.",
   "care.photo.limit": "Pumili ng hanggang 5 JPEG, PNG, o WebP na larawan, hanggang 10 MiB bawat isa at 25 MiB sa kabuuan.",
   "care.photo.remove": "Alisin ang larawan {index}",
+  "care.photo.restoreError": "Hindi namin maibalik ang mga larawan mo. Idagdag muli ang mga ito o mag-save nang walang larawan.",
   "care.photo.unavailable": "Hindi ma-load ang ilang larawan. Pakibuksan muli ang talang ito.",
   "care.queueLoadError": "Maaaring may mga nakabinbing upload na hindi lumalabas sa listahang ito. Pakisubukang muli.",
   "care.retry": "Subukan muli",

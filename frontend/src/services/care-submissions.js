@@ -109,6 +109,13 @@ async function submit(record, binding) {
       try {
         if (!canRetryCareSubmission(record, await getSite(), binding)) return;
         const step = nextCareStep(record);
+        if (step.action === "invalid-photos") {
+          // Preserve the damaged record until the user explicitly saves an edit.
+          record.status = "failed";
+          record.editable = true;
+          await persist();
+          return;
+        }
         if (step.action === "upload") {
           const entry = record.files[step.index];
           const reservation = await presignCarePhoto(

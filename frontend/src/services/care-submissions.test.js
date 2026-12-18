@@ -120,6 +120,70 @@ it("recovers a pending submission from persistent storage", async () => {
   await service.retryCareSubmission("work");
   expect(records.get("work").status).toBe("saved");
 });
+it.each([
+  ["missing", {}],
+  ["null", { files: null }],
+  ["object", { files: { 0: draft().files[0] } }],
+  ["string", { files: "broken" }],
+])(
+  "preserves the draft when the photo list is invalid (%s)",
+  async (_, fields) => {
+    const record = {
+      siteId: "site",
+      deviceId: "device",
+      workId: "work",
+      kind: "power_washed",
+      note: "Synthetic offline note",
+      createdAt: "2026-12-04T07:55:00.000Z",
+      status: "pending",
+      payload: null,
+      ...fields,
+    };
+    records.set("work", record);
+    await service.retryCareSubmission("work");
+    expect(records.get("work").status).toBe("failed");
+    await service.retryCareSubmission("work");
+    expect(createCareWork).not.toHaveBeenCalled();
+    expect(presignCarePhoto).not.toHaveBeenCalled();
+    expect(records.get("work")).toEqual({
+      ...record,
+      status: "failed",
+      editable: true,
+      revision: expect.any(Number),
+    });
+  },
+);
+it("submits a deliberately empty photo list", async () => {
+  await service.enqueueCareSubmission({ ...draft(), files: [] });
+  await service.retryCareSubmission("work");
+  expect(createCareWork).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ photoIds: [] }),
+    expect.anything(),
+  );
+  expect(records.get("work").status).toBe("saved");
+});
+it("replays the frozen photo IDs even when the local file list is missing", async () => {
+  const payload = {
+    workId: "work",
+    kind: "power_washed",
+    note: "",
+    photoIds: ["photo"],
+  };
+  records.set("work", {
+    ...payload,
+    siteId: "site",
+    deviceId: "device",
+    status: "pending",
+    payload,
+  });
+  await service.retryCareSubmission("work");
+  expect(createCareWork).toHaveBeenCalledExactlyOnceWith(
+    payload,
+    expect.anything(),
+  );
+  expect(presignCarePhoto).not.toHaveBeenCalled();
+  expect(records.get("work").status).toBe("saved");
+});
 it("sends the original offline date after an overnight delay", async () => {
   const createdAt = "2026-12-04T07:55:00.000Z";
   records.set("work", {
