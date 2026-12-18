@@ -39,7 +39,9 @@ export function jobDoneView(id, job, words) {
   // A plain link, so the browser downloads the file without leaving the page.
   const action = ok
     ? `<a class="btn-primary" id="${id}-download" href="${escapeHtml(job.job?.downloadUrl ?? "")}">${escapeHtml(t("admin.insights.job.download"))}</a>`
-    : `<button class="btn-primary" value="retry" id="${id}-retry">${escapeHtml(t("common.retry"))}</button>`;
+    : job.error === "snapshot_changed"
+      ? ""
+      : `<button class="btn-primary" value="retry" id="${id}-retry">${escapeHtml(t("common.retry"))}</button>`;
   const newerSnapshot =
     ok &&
     job.screenSnapshotId &&

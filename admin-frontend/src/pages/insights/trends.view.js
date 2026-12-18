@@ -1,3 +1,5 @@
+import { trendReportControl, trendReportButton } from "./trend-report.js";
+import { ACTIONS } from "../../../../frontend/src/domain/trend-series.js";
 import { savedTrend } from "../../filter-memory.js";
 import { severityGuide, sourceLabel } from "./issue-explanation.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -35,15 +37,6 @@ const GROUPS = [
   "providerId",
   "department",
 ];
-const ACTIONS = [
-  "onsite",
-  "call911",
-  "callSfacc",
-  "callSfpd",
-  "otherCall",
-  "file311",
-  "otherAction",
-];
 // The Trends API allows up to 50 individually chosen Sites and 50 values per group.
 const LIMIT = 50;
 
@@ -59,7 +52,7 @@ const word = (key, params) => h(t(`admin.insights.trend.${key}`, params));
 const groupLabel = (key) =>
   key === "neighborhood" ? word(key) : h(t(`admin.insights.field.${key}`));
 
-class InsightsTrends extends HTMLElement {
+export class InsightsTrends extends HTMLElement {
   /** @type {Record<string, any> | null} */
   reply = null;
   /** @type {ScopeOptions | null} */
@@ -160,7 +153,9 @@ class InsightsTrends extends HTMLElement {
           </div>
         </dialog>
       </section>
+      ${trendReportButton()}
       <div data-region="results"></div>`;
+    this.report = trendReportControl(this);
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       this.finish(false);
@@ -182,6 +177,8 @@ class InsightsTrends extends HTMLElement {
 
   disconnectedCallback() {
     this.request?.abort();
+    this.report?.destroy();
+    this.querySelector("#trend-report-preview")?.remove();
     this.removeEventListener("click", this.clicked);
     this.removeEventListener("change", this.changed);
     this.removeEventListener("input", this.typed);
@@ -305,6 +302,8 @@ class InsightsTrends extends HTMLElement {
   }
 
   async load() {
+    this.reply = null;
+    this.report?.draw();
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
@@ -325,6 +324,7 @@ class InsightsTrends extends HTMLElement {
       );
       if (request.signal.aborted || !this.isConnected) return;
       this.reply = reply;
+      this.report?.draw();
       this.region("freshness").innerHTML = freshnessView(reply.meta, false);
       drawPeriodControl(this, this.region("period"));
       if (!this.options) this.drawScope();
@@ -614,6 +614,7 @@ class InsightsTrends extends HTMLElement {
   clicked = (event) => {
     const button = /** @type {Element} */ (event.target).closest("button");
     if (!button) return;
+    if (button.id === "trend-report") return this.report?.open();
     if (periodClicked(this, button, this.region("period"))) return;
     if (button.id === "insights-retry") {
       if (!this.options) void this.loadOptions();

@@ -175,6 +175,50 @@ test("Trend scope changes only apply on confirmation and Cancel preserves the sc
   assert.equal(calls().length, 2);
 });
 
+test("Trend report previews the selected scope and submits a titled snapshot only on confirmation", async () => {
+  const { api } = await mountAdmin("/insights/trends?period=2026-10", {
+    insights: true,
+    setup(api) {
+      api.on("POST", /^reporting\/trends$/, (request) => {
+        const reply = api.reply(request);
+        return {
+          ...reply,
+          json: {
+            ...reply.json,
+            meta: { ...reply.json.meta, snapshotId: "trend-version" },
+            scope: { siteCount: 2 },
+            days: [],
+            actionsAvailable: true,
+          },
+        };
+      });
+    },
+  });
+  const posts = () => api.calls("POST", /^reports\/insights$/);
+  await click("#trend-report");
+  assert.ok($("#trend-report-name").value.includes("2026"));
+  await click("#trend-report-cancel");
+  assert.equal(posts().length, 0);
+  await click("#trend-report");
+  await fill("#trend-report-name", "   ");
+  assert.equal($("#trend-report-confirm").disabled, true);
+  await fill("#trend-report-name", "  Neighborhood activity  ");
+  await click("#trend-report-confirm");
+  assert.equal(posts().length, 1);
+  assert.deepEqual(posts()[0].body, {
+    title: "Neighborhood activity",
+    reportType: "trends",
+    snapshotId: "trend-version",
+    period: "month",
+    month: "2026-10",
+    scope: { groups: {} },
+    labels: { programId: [], providerId: [] },
+    action: "",
+    resolutionAction: "",
+    careType: "",
+  });
+});
+
 test("record pages name their record", async () => {
   // i1 isn't in the reporting data, so its ID is all there is to name it by.
   await mountAdmin("/insights/raw/issues/i1", { insights: true });

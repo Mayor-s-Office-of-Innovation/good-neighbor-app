@@ -1888,3 +1888,71 @@ html:has(#trend-editor[open]) {
     margin-block: 0.25rem;
   }
 }
+
+.trends__report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-block: 1rem;
+}
+
+#trend-report-preview {
+  width: min(36rem, calc(100vw - 2rem));
+}
+#trend-report-preview .places-modal__card {
+  max-height: calc(100dvh - 32px);
+  gap: 1rem;
+}
+#trend-report-preview .places-modal__copy {
+  display: block;
+  text-align: left;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+#trend-report-name {
+  display: block;
+  margin-top: 1rem;
+}
+#trend-report-preview .places-modal__actions {
+  flex-flow: row wrap;
+  gap: 0.75rem;
+}
+#trend-report-preview .places-modal__actions > button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 0.75rem;
+  width: auto;
+}
+#trend-report-preview .places-modal__copy p {
+  font-size: 0.9375rem;
+  margin-block: 0.75rem 0;
+}
+#trend-report-preview dl {
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) 1fr;
+  gap: 0.75rem 1rem;
+  font-size: 0.9375rem;
+}
+#trend-report-preview dt {
+  font-weight: 600;
+}
+#trend-report-preview :is(dd, ul) {
+  margin: 0;
+  padding: 0;
+}
+#trend-report-preview ul {
+  list-style: none;
+}
+#trend-report-preview li + li {
+  margin-top: 0.25rem;
+}
+@media (max-width: 32rem) {
+  #trend-report-preview dl {
+    display: block;
+  }
+  #trend-report-preview dt {
+    margin-top: 0.75rem;
+  }
+}

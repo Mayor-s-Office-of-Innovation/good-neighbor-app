@@ -1350,7 +1350,7 @@ export async function scopeOptions(snap, { now, include }) {
  * @param {TrendScope} scope
  * @returns {Record<string, any>[]}
  */
-function scopeSites(snap, scope) {
+export function scopeSites(snap, scope) {
   const picked = new Set(scope.siteIds ?? []);
   const groups = Object.entries(scope.groups ?? {}).filter(([, v]) => v.length);
   if (!picked.size && !groups.length) return snap.sites;

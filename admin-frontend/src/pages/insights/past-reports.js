@@ -12,7 +12,7 @@ import {
 } from "./insights.templates.js";
 import { reportSignInError } from "./insights-session.js";
 
-/** @typedef {{jobId: string, generatedAt: string, period?: {startDay: string, endDay: string, observedTo?: string, incomplete?: boolean} | null, exportDataset?: "issues" | "checks" | "sites" | "unknown", sites: {siteId: string, name: string}[] | null}} PastReport */
+/** @typedef {{jobId: string, trendTitle?:string, generatedAt: string, period?: {startDay: string, endDay: string, observedTo?: string, incomplete?: boolean} | null, exportDataset?: "issues" | "checks" | "sites" | "unknown", sites: {siteId: string, name: string}[] | null}} PastReport */
 /** @param {string} key */
 const label = (key) => escapeHtml(t(`admin.insights.report.history.${key}`));
 
@@ -139,9 +139,16 @@ function historyView(reports, filtered) {
     <thead><tr>${["number", "type", "generated", "period", "siteCount", "file"].map((key) => `<th scope="col">${label(key)}</th>`).join("")}</tr></thead>
     <tbody>${reports
       .map(
-        ({ jobId, generatedAt, period, sites, exportDataset }) => `<tr>
+        ({
+          jobId,
+          generatedAt,
+          period,
+          sites,
+          exportDataset,
+          trendTitle,
+        }) => `<tr>
       <th scope="row" title="${escapeHtml(jobId)}" data-label="${label("number")}">${escapeHtml(jobId.slice(0, 8).toUpperCase())}</th>
-      <td data-label="${label("type")}">${label(exportDataset ? "type.export" : "type.report")}</td>
+      <td data-label="${label("type")}">${trendTitle ? `${label("type.trends")}<div class="muted">${escapeHtml(trendTitle)}</div>` : label(exportDataset ? "type.export" : "type.report")}</td>
       <td data-label="${label("generated")}"><time datetime="${escapeHtml(generatedAt)}">${escapeHtml(
         formatDateTime(generatedAt, {
           year: "numeric",
