@@ -35,8 +35,9 @@ export function createAdminSession() {
       const session = await adminApi.getSession();
       if (started !== generation) return;
       // Set before the profile read, so a failed read still knows the role.
-      this.filters = session.filters ?? null;
       role = session.role || "";
+      // A failed preferences read omits filters. Writes only update the edited page.
+      this.filters = role ? (session.filters ?? {}) : null;
       capabilities = session.capabilities || {};
       if (!role) {
         profile = null;

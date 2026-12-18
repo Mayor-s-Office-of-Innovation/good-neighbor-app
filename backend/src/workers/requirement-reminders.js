@@ -83,8 +83,9 @@ export function reminderMessage(site, term, manager, base) {
  * @param {Row} site
  * @param {Row} term
  * @param {Row} assignment
+ * @param {{operation:string}} context
  */
-async function remind(site, term, assignment) {
+async function remind(site, term, assignment, context) {
   const TableName = getDynamoTableName();
   const email = String(assignment.email || "")
     .trim()
@@ -107,6 +108,7 @@ async function remind(site, term, assignment) {
     pk: term.pk,
     sk: `REQUIREMENT_REMINDER#${term.periodEnd}#${manager.userId}`,
   };
+  context.operation = "prepareEmail";
   const message = reminderMessage(
     site,
     term,
@@ -115,6 +117,7 @@ async function remind(site, term, assignment) {
   );
   const from = process.env.SETUP_CODE_EMAIL_FROM;
   if (!from) throw new Error("Missing reminder sender");
+  context.operation = "claimReminder";
   // A single claim gates the transport. An ambiguous submission stays claimed to avoid duplicates.
   try {
     await ddb.send(
@@ -218,6 +221,7 @@ async function remind(site, term, assignment) {
     throw error;
   }
   try {
+    context.operation = "sendEmail";
     const receipt = await sendEmail({
       ...message,
       from,
@@ -225,6 +229,7 @@ async function remind(site, term, assignment) {
       to: email,
       singleAttempt: true,
     });
+    context.operation = "recordDelivery";
     await ddb.send(
       new UpdateCommand({
         TableName,
@@ -241,17 +246,63 @@ async function remind(site, term, assignment) {
       error instanceof Error &&
       "emailNotSubmitted" in error &&
       error.emailNotSubmitted === true
-    )
-      await ddb.send(
-        new DeleteCommand({
-          TableName,
-          Key,
-          ConditionExpression: "deliveryState = :claimed",
-          ExpressionAttributeValues: { ":claimed": "claimed" },
-        }),
-      );
+    ) {
+      try {
+        await ddb.send(
+          new DeleteCommand({
+            TableName,
+            Key,
+            ConditionExpression: "deliveryState = :claimed",
+            ExpressionAttributeValues: { ":claimed": "claimed" },
+          }),
+        );
+      } catch (cleanupError) {
+        logReminderFailure(
+          site,
+          term,
+          assignment,
+          "releaseClaim",
+          cleanupError,
+        );
+      }
+    }
     throw error;
   }
+}
+
+// Transport messages and stacks can include addresses, credentials or request content.
+/** @param {unknown} value */
+function diagnosticId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
+    ? value
+    : undefined;
+}
+
+/**
+ * @param {Row} site
+ * @param {Row} term
+ * @param {Row} assignment
+ * @param {string} operation
+ * @param {unknown} error
+ */
+function logReminderFailure(site, term, assignment, operation, error) {
+  const cause = error instanceof Error ? error : null;
+  console.error("Requirement reminder failed", {
+    siteId: diagnosticId(site.siteId),
+    termsVersionId: diagnosticId(term.termsVersionId),
+    periodEnd: term.periodEnd,
+    managerId: diagnosticId(assignment.managerId),
+    operation,
+    error: {
+      name: diagnosticId(cause?.name) ?? "UnknownError",
+      code: diagnosticId(cause && "code" in cause ? cause.code : undefined),
+      requestId: diagnosticId(
+        cause && "$metadata" in cause
+          ? /** @type {Row} */ (cause.$metadata)?.requestId
+          : undefined,
+      ),
+    },
+  });
 }
 
 /** The UTC schedule fires twice so both daylight and standard time land at 08:00.
@@ -313,9 +364,11 @@ export async function sendRequirementReminders(now = new Date()) {
         },
       });
       for (const assignment of Items) {
+        const context = { operation: "readManager" };
         try {
-          await remind(site, term, assignment);
-        } catch {
+          await remind(site, term, assignment, context);
+        } catch (error) {
+          logReminderFailure(site, term, assignment, context.operation, error);
           failed = true;
         }
       }

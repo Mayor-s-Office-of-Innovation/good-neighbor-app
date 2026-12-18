@@ -121,3 +121,70 @@ it("describes a scheduled return in place of an expiry", () => {
   expect(message.text).not.toContain("end automatically");
   expect(message.text).toContain("/notifications");
 });
+
+it("logs safe per-reminder diagnostics and continues after email and database failures", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const assignments = ["a", "b", "c"].map((managerId) => ({
+    pk: term.pk,
+    sk: "COMPLIANCE_MANAGER#" + managerId,
+    managerId,
+    email: managerId + "@example.org",
+    status: "active",
+  }));
+  /** @param {string} userId */
+  const manager = (userId) => ({ Item: { userId, status: "active" } });
+  send
+    .mockResolvedValueOnce({ Items: [term] })
+    .mockResolvedValueOnce({ Item: site })
+    .mockResolvedValueOnce({ Item: term })
+    .mockResolvedValueOnce({ Items: assignments })
+    .mockResolvedValueOnce(manager("a"))
+    .mockResolvedValueOnce({})
+    .mockRejectedValueOnce(new Error("private cleanup failure"))
+    .mockResolvedValueOnce(manager("b"))
+    .mockResolvedValueOnce({})
+    .mockRejectedValueOnce(
+      Object.assign(new Error("private database details"), {
+        name: "ThrottlingException",
+        $metadata: { requestId: "request-1" },
+      }),
+    )
+    .mockResolvedValueOnce(manager("c"))
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({});
+  mail.mockRejectedValueOnce(
+    Object.assign(new Error("Rejected a@example.org"), {
+      code: "EENVELOPE",
+      emailNotSubmitted: true,
+    }),
+  );
+  try {
+    await expect(sendRequirementReminders(today)).rejects.toThrow(
+      "Requirement reminder processing failed",
+    );
+    expect(mail).toHaveBeenCalledTimes(3);
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls[0][1]).toMatchObject({
+      operation: "releaseClaim",
+      managerId: "a",
+    });
+    expect(log.mock.calls[1][1]).toMatchObject({
+      siteId: "s",
+      termsVersionId: "v1",
+      periodEnd: term.periodEnd,
+      managerId: "a",
+      operation: "sendEmail",
+      error: { name: "Error", code: "EENVELOPE" },
+    });
+    expect(log.mock.calls[2][1]).toMatchObject({
+      managerId: "b",
+      operation: "recordDelivery",
+      error: { name: "ThrottlingException", requestId: "request-1" },
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /example\.org|private|A & B/,
+    );
+  } finally {
+    log.mockRestore();
+  }
+});

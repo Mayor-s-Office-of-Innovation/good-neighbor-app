@@ -127,3 +127,28 @@ test.each([
     assert.equal($(selector).value, value);
   },
 );
+
+test("an omitted filter read at sign-in still allows changes and resets", async () => {
+  const { api } = await mountAdmin("/insights/reports", {
+    insights: true,
+    setup(mock) {
+      mock.on("GET", /^session$/, (request) => {
+        const response = mock.reply(request);
+        return { ...response, json: { ...response.json, filters: undefined } };
+      });
+      mock.on("PUT", /^filters$/, { json: { saved: true } });
+    },
+  });
+  const writes = () =>
+    api.calls("PUT", /^filters$/).map((request) => request.body);
+  assert.deepEqual(writes(), []);
+  await fill("#insights-history-type", "export");
+  await routeTo("/sites");
+  await routeTo("/insights/reports");
+  assert.equal($("#insights-history-type").value, "export");
+  await click('[data-drop-filter="*"]');
+  assert.deepEqual(writes(), [
+    { page: "insights-reports", query: "reportType=export" },
+    { page: "insights-reports", query: "" },
+  ]);
+});
