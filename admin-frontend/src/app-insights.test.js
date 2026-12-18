@@ -175,7 +175,7 @@ test("Trend scope changes only apply on confirmation and Cancel preserves the sc
   assert.equal(calls().length, 2);
 });
 
-test("Trend report previews the selected scope and submits a titled snapshot only on confirmation", async () => {
+test("Trend report asks only for a title and submits the snapshot on confirmation", async () => {
   const { api } = await mountAdmin("/insights/trends?period=2026-10", {
     insights: true,
     setup(api) {
@@ -197,6 +197,8 @@ test("Trend report previews the selected scope and submits a titled snapshot onl
   const posts = () => api.calls("POST", /^reports\/insights$/);
   await click("#trend-report");
   assert.ok($("#trend-report-name").value.includes("2026"));
+  assert.ok(missing("#trend-report-preview :is(dl, p)"));
+  assert.equal($("#trend-report-name").hasAttribute("hint"), false);
   await click("#trend-report-cancel");
   assert.equal(posts().length, 0);
   await click("#trend-report");
@@ -217,6 +219,14 @@ test("Trend report previews the selected scope and submits a titled snapshot onl
     resolutionAction: "",
     careType: "",
   });
+  await tick(2000);
+  assert.equal($("#trend-report-done").open, true);
+  assert.ok(
+    !missing("#trend-report-done a.btn-primary#trend-report-download[href]"),
+  );
+  await click('#trend-report-done button[value="close"]');
+  assert.ok(missing("#trend-report-download"));
+  assert.ok(focused("#trend-report"));
 });
 
 test("record pages name their record", async () => {

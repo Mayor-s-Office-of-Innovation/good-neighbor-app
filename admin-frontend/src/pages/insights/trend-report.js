@@ -1,9 +1,8 @@
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "../../dom.js";
 import { JobAction, jobButtonView } from "./job-action.js";
-import { formatInstant, rangeLabel } from "./insights.templates.js";
+import { rangeLabel } from "./insights.templates.js";
 import { periodApiParams } from "./insights-query.js";
-import { careLabel, activityWord } from "./logged-activity.templates.js";
 import { sessionOf } from "./insights-session.js";
 
 const buttonId = "trend-report";
@@ -25,6 +24,7 @@ export function trendReportControl(view) {
   const control = new JobAction(view, {
     id: buttonId,
     jobs,
+    keepDownload: false,
     words: {
       busy: "admin.insights.report.generating",
       done: "admin.insights.report.done",
@@ -74,39 +74,14 @@ export function trendReportControl(view) {
         resolutionAction: view.resolutionAction,
         careType: view.careType,
       };
-      const filters = Object.entries(groups).map(([key, values]) => {
-        const name =
-          key === "neighborhood"
-            ? word(key)
-            : h(t("admin.insights.field." + key));
-        const names = labels[key] ?? values;
-        return `<li>${name} · ${key === "managerId" || names.some((n) => !n) ? word("reportSelection", { count: String(values.length) }) : h(names.join(", "))}</li>`;
-      });
-      if (siteIds.length) {
-        const names = siteIds.map(
-          (id) => view.options?.sites.find((site) => site.siteId === id)?.name,
-        );
-        filters.push(
-          `<li>${word("reportIndividual")} · ${names.every(Boolean) ? h(names.join(", ")) : siteIds.length}</li>`,
-        );
-      }
       const dialog = document.createElement("dialog");
       dialog.id = "trend-report-preview";
       dialog.className = "places-modal";
       dialog.setAttribute("aria-labelledby", "trend-report-title");
       dialog.innerHTML = `<form class="places-modal__card">
  <div class="places-modal__copy">
- <h2 class="places-modal__title" id="trend-report-title" tabindex="-1" autofocus>${h(label)}</h2>
- <wa-input id="trend-report-name" label="${word("reportTitle")}" value="${word("defaultTitle", { range })}" required maxlength="100" hint="${word("reportHint")}"></wa-input>
- <dl>
- <dt>${word("reportRange")}</dt><dd>${word("reportDates", { range })}</dd>
- <dt>${word("reportFreshness")}</dt><dd>${h(formatInstant(meta.asOf ?? meta.evaluatedAt))}</dd>
- <dt>${word("reportScope")}</dt><dd>${scope.siteCount === 1 ? word("singleSite") : word("countOnly", { count: String(scope.siteCount) })}${filters.length ? `<ul>${filters.join("")}</ul>` : ` · ${word("allSites")}`}</dd>
- <dt>${word("reportFilters")}</dt><dd><ul>
- <li>${word("actions")} · ${word(body.action || "allActions")}</li>
- <li>${word("resolution")} · ${word(body.resolutionAction || "allActions")}</li>
- <li>${word("care")} · ${body.careType ? careLabel(body.careType) : activityWord("activity.allTypes")}</li></ul></dd></dl>
- <p>${word("reportContents")}</p><p>${word("reportRetention")}</p>
+ <h2 class="places-modal__title" id="trend-report-title">${h(label)}</h2>
+ <wa-input id="trend-report-name" label="${word("reportTitle")}" value="${word("defaultTitle", { range })}" required autofocus maxlength="100"></wa-input>
  </div>
  <div class="places-modal__actions"><button type="button" class="btn-secondary" id="trend-report-cancel">${h(t("common.cancel"))}</button><button class="btn-primary" id="trend-report-confirm" type="submit">${word("reportGenerate")}</button></div></form>`;
       view.append(dialog);
