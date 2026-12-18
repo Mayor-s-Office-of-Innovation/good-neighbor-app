@@ -215,6 +215,14 @@ class InsightsRawList extends HTMLElement {
         categoryOptions(categories.value),
         this.state.filters.category,
       );
+    /** @type {any} */ (this.closest("admin-app"))?.filters.validate({
+      ...(filters.status === "fulfilled" ? filters.value.options : {}),
+      ...(programs.status === "fulfilled" ? { programId: programs.value } : {}),
+      ...(sites.status === "fulfilled" ? { siteIds: sites.value } : {}),
+      ...(categories.status === "fulfilled"
+        ? { category: categoryOptions(categories.value) }
+        : {}),
+    });
   }
 
   /** @param {string} cursor */

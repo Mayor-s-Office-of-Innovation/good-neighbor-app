@@ -1,3 +1,4 @@
+import { savedTrend } from "../../filter-memory.js";
 import { severityGuide, sourceLabel } from "./issue-explanation.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "../../dom.js";
@@ -45,7 +46,6 @@ const ACTIONS = [
 ];
 // The Trends API allows up to 50 individually chosen Sites and 50 values per group.
 const LIMIT = 50;
-const SCOPE_DEBOUNCE_MS = 300;
 
 /** @typedef {{ siteId: string, name: string | null, neighborhood: string | null } & Record<string, string | null>} Site */
 /** @typedef {{value: string, sites: number}} GroupOption */
@@ -72,8 +72,34 @@ class InsightsTrends extends HTMLElement {
   siteIds = new Set();
   /** @type {AbortController | undefined} */
   request;
-  /** @type {number | undefined} */
-  scopeTimer;
+  /** @type {{groups:Record<string,string[]>,siteIds:Set<string>} | null} */
+  draft = null;
+  selectedOnly = false;
+  get picks() {
+    return this.draft ?? this;
+  }
+  get dialog() {
+    return /** @type {HTMLDialogElement} */ (
+      this.querySelector("#trend-editor")
+    );
+  }
+  remember() {
+    const trend = Object.fromEntries(
+      Object.entries(this.groups).filter(([, v]) => v.length),
+    );
+    if (this.siteIds.size) trend.site = [...this.siteIds];
+    const settings = {
+      ...trend,
+      ...(this.action ? { action: this.action } : {}),
+      ...(this.resolutionAction
+        ? { resolutionAction: this.resolutionAction }
+        : {}),
+      ...(this.careType ? { careType: this.careType } : {}),
+    };
+    /** @type {any} */ (this.closest("admin-app"))?.filters.trend(
+      Object.keys(settings).length ? settings : undefined,
+    );
+  }
   group = GROUPS[0];
   scopeMode = "group";
   optionsLoading = false;
@@ -94,10 +120,10 @@ class InsightsTrends extends HTMLElement {
           <span>${word("scope")}</span>
           <strong data-region="count" aria-live="polite"></strong>
           <div class="trends__pills" data-region="pills"></div>
-          <button type="button" id="trend-edit" class="btn-secondary" aria-expanded="false"
+          <button type="button" id="trend-edit" class="btn-secondary" aria-haspopup="dialog"
             aria-controls="trend-editor">${word("edit")}</button>
         </div>
-        <div id="trend-editor" class="trends__editor" hidden>
+        <dialog id="trend-editor" class="trends__editor" aria-label="${word("scope")}">
           <div class="insights__ptabs" role="group" aria-label="${word("scope")}">
             <button type="button" class="btn-plain" data-scope-mode="group" aria-controls="trend-by-group" aria-pressed="${this.scopeMode === "group"}">${word("byGroup")}</button>
             <button type="button" class="btn-plain" data-scope-mode="site" aria-controls="trend-by-site" aria-pressed="${this.scopeMode === "site"}">${word("bySite")}</button>
@@ -114,33 +140,47 @@ class InsightsTrends extends HTMLElement {
               <div class="trends__options" data-region="group-list"></div>
           </div>
           <div id="trend-by-site" class="trends__scope-panel" hidden>
-              <p class="trends__muted" data-region="picked"></p>
+              <div class="trends__list-head">
+              <div role="group" class="insights__ptabs" aria-label="${word("bySite")}">
+              <button type="button" class="btn-plain" data-site-view="all" aria-pressed="true">${word("allSites")}</button>
+              <button type="button" class="btn-plain" data-site-view="selected" aria-pressed="false">${word("selected")}</button></div>
+              <span data-region="picked" role="status"></span></div>
               <wa-input type="search" id="trend-site-search" maxlength="100" label="${word("search")}" ></wa-input>
               <div class="trends__list-head">
                 <span data-region="showing"></span>
-                <button type="button" class="btn-secondary" id="trend-add-shown"></button>
+                <button type="button" class="btn-text" id="trend-add-shown"></button>
+                <button type="button" class="btn-text" id="trend-clear-sites">${word("clearSites")}</button>
               </div>
-              <div class="trends__options" data-region="site-list"></div>
+              <div class="trends__options" data-region="site-list" tabindex="0" role="region" aria-label="${word("bySite")}"></div>
           </div>
           <div class="trends__editor-actions">
-            <button type="button" class="btn-primary" id="trend-done">${word("done")}</button>
-            <button type="button" class="btn-secondary" id="trend-clear">${word("clear")}</button>
+            <button type="button" class="btn-primary" id="trend-done">${word("apply")}</button>
+            <button type="button" id="trend-cancel" class="btn-secondary">${h(t("common.cancel"))}</button>
+            <button type="button" class="btn-text" id="trend-clear">${word("clear")}</button>
           </div>
-        </div>
+        </dialog>
       </section>
       <div data-region="results"></div>`;
+    this.dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      this.finish(false);
+    });
     this.addEventListener("click", this.clicked);
     this.addEventListener("change", this.changed);
     this.addEventListener("input", this.typed);
     this.addEventListener("keydown", this.chartKeydown);
     drawPeriodControl(this, this.region("period"));
     this.drawScope();
-    void this.loadOptions();
-    void this.load();
+    if (savedTrend(this)) {
+      showLoading(this.region("results"));
+      void this.loadOptions();
+    } else {
+      void this.loadOptions();
+      void this.load();
+    }
   }
 
   disconnectedCallback() {
-    window.clearTimeout(this.scopeTimer);
     this.request?.abort();
     this.removeEventListener("click", this.clicked);
     this.removeEventListener("change", this.changed);
@@ -158,6 +198,7 @@ class InsightsTrends extends HTMLElement {
   async loadOptions() {
     if (this.optionsLoading) return;
     this.optionsLoading = true;
+    this.dialog.querySelector("#trend-done")?.setAttribute("disabled", "");
     const status = this.region("scope-status");
     const restoreRetryFocus = status.contains(document.activeElement);
     showLoading(status);
@@ -177,9 +218,52 @@ class InsightsTrends extends HTMLElement {
           (a.name || a.siteId).localeCompare(b.name || b.siteId),
         ),
       };
+      const saved = savedTrend(this);
+      if (saved && !this.reply) {
+        for (const group of GROUPS) {
+          const allowed = new Set(
+            (groups[group] ?? []).map(
+              (/** @type {GroupOption} */ x) => x.value,
+            ),
+          );
+          this.groups[group] = (saved[group] ?? []).filter(
+            (/** @type {string} */ v) => allowed.has(v),
+          );
+        }
+        this.siteIds = new Set(
+          sites
+            .filter((/** @type {Site} */ site) =>
+              saved.site?.includes(site.siteId),
+            )
+            .map((/** @type {Site} */ site) => site.siteId),
+        );
+        this.action = ACTIONS.includes(saved.action) ? saved.action : "";
+        this.resolutionAction = ACTIONS.includes(saved.resolutionAction)
+          ? saved.resolutionAction
+          : "";
+        this.careType = CARE_KINDS.includes(saved.careType)
+          ? saved.careType
+          : "";
+        this.remember();
+        void this.load();
+      }
+      this.dialog.querySelector("#trend-done")?.removeAttribute("disabled");
+      if (this.draft)
+        this.draft = {
+          groups: structuredClone(this.groups),
+          siteIds: new Set(this.siteIds),
+        };
       showLoaded(status, "");
     } else {
       reportSignInError(this, scope.reason);
+      if (savedTrend(this) && !this.reply)
+        showLoaded(
+          this.region("results"),
+          failedView(
+            failureText(scope.reason, t("admin.insights.trend.scopeLoadError")),
+            "trend-options-retry",
+          ),
+        );
       showLoaded(
         status,
         failedView(
@@ -203,6 +287,14 @@ class InsightsTrends extends HTMLElement {
   }
 
   drawScopeMode() {
+    for (const button of this.querySelectorAll("[data-site-view]"))
+      button.setAttribute(
+        "aria-pressed",
+        String(
+          (button.getAttribute("data-site-view") === "selected") ===
+            this.selectedOnly,
+        ),
+      );
     for (const button of this.querySelectorAll("button[data-scope-mode]")) {
       const active = button.getAttribute("data-scope-mode") === this.scopeMode;
       button.setAttribute("aria-pressed", String(active));
@@ -212,19 +304,7 @@ class InsightsTrends extends HTMLElement {
     }
   }
 
-  scheduleScopeLoad() {
-    window.clearTimeout(this.scopeTimer);
-    this.request?.abort();
-    showLoading(this.region("results"));
-    this.scopeTimer = window.setTimeout(
-      () => void this.load(),
-      SCOPE_DEBOUNCE_MS,
-    );
-  }
-
   async load() {
-    window.clearTimeout(this.scopeTimer);
-    this.scopeTimer = undefined;
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
@@ -340,14 +420,15 @@ class InsightsTrends extends HTMLElement {
   matchingSites() {
     return (this.options?.sites ?? []).filter(
       ({ siteId, name, neighborhood }) =>
-        (name || siteId).toLocaleLowerCase().includes(this.search) ||
-        (neighborhood ?? "").toLocaleLowerCase().includes(this.search),
+        (!this.selectedOnly || this.picks.siteIds.has(siteId)) &&
+        ((name || siteId).toLocaleLowerCase().includes(this.search) ||
+          (neighborhood ?? "").toLocaleLowerCase().includes(this.search)),
     );
   }
 
   drawLists() {
     const groupList = this.region("group-list");
-    const values = this.groups[this.group] ?? [];
+    const values = this.picks.groups[this.group] ?? [];
     const options = [...(this.options?.groups[this.group] ?? [])].sort((a, b) =>
       this.label(this.group, a.value).localeCompare(
         this.label(this.group, b.value),
@@ -367,40 +448,59 @@ class InsightsTrends extends HTMLElement {
   }
 
   drawSites() {
-    const sites = this.matchingSites();
-    const shown = sites.slice(0, LIMIT);
+    const shown = this.matchingSites();
+
     this.region("site-list").innerHTML = shown.length
       ? shown
           .map(
             ({ siteId, name, neighborhood }) =>
               `<div class="trends__option"><wa-checkbox data-scope-site value="${h(siteId)}"
-        ${this.siteIds.has(siteId) ? "checked" : this.siteIds.size >= LIMIT ? "disabled" : ""}>
+        ${this.picks.siteIds.has(siteId) ? "checked" : this.picks.siteIds.size >= LIMIT ? "disabled" : ""}>
         ${h(name || siteId)}</wa-checkbox><span>${h(neighborhood ?? "")}</span></div>`,
           )
           .join("")
       : `<p class="empty-state">${word("noOptions")}</p>`;
+    const list = this.region("site-list");
+    if (shown.length)
+      list.insertAdjacentHTML(
+        "beforeend",
+        `<p class="trends__muted">${word("end")}</p>`,
+      );
+    list.scrollTop = 0;
     this.drawSiteCounts();
   }
 
   drawSiteCounts() {
     const matches = this.matchingSites();
-    const shown = matches.slice(0, LIMIT);
+
     this.region("showing").innerHTML = word("showing", {
-      count: formatCount(shown.length),
-      total: formatCount(matches.length),
+      count: formatCount(matches.length),
+      total: formatCount(
+        this.selectedOnly
+          ? this.picks.siteIds.size
+          : (this.options?.sites.length ?? 0),
+      ),
     });
-    this.region("picked").innerHTML = word("picked", {
-      count: formatCount(this.siteIds.size),
-      limit: formatCount(LIMIT),
+    this.region("picked").innerHTML = word("available", {
+      count: formatCount(this.options?.sites.length ?? 0),
+      selected: formatCount(this.picks.siteIds.size),
     });
     const add = /** @type {HTMLButtonElement} */ (
       this.querySelector("#trend-add-shown")
     );
-    add.innerHTML = word("addShown", { count: formatCount(shown.length) });
-    const pending = shown.filter(
-      ({ siteId }) => !this.siteIds.has(siteId),
+    add.innerHTML = word("selectMatching", {
+      count: formatCount(matches.length),
+    });
+    const pending = matches.filter(
+      ({ siteId }) => !this.picks.siteIds.has(siteId),
     ).length;
-    add.disabled = !pending || pending + this.siteIds.size > LIMIT;
+    add.hidden = this.selectedOnly;
+    if (pending + this.picks.siteIds.size > LIMIT)
+      this.region("showing").innerHTML = word("tooMany", {
+        limit: formatCount(LIMIT),
+      });
+    this.region("showing").setAttribute("role", "status");
+    add.disabled = !pending || pending + this.picks.siteIds.size > LIMIT;
   }
 
   drawCharts() {
@@ -457,24 +557,34 @@ class InsightsTrends extends HTMLElement {
     }
   }
 
-  /** @param {boolean} open */
-  toggleEditor(open) {
-    const editor = /** @type {HTMLElement} */ (
-      this.querySelector("#trend-editor")
-    );
-    const toggle = /** @type {HTMLElement} */ (
-      this.querySelector("#trend-edit")
-    );
-    editor.hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-    toggle.innerHTML = word(open ? "close" : "edit");
-    if (open) {
-      this.drawLists();
-      this.drawScopeMode();
-      /** @type {HTMLElement | null} */ (
-        editor.querySelector('[aria-pressed="true"]')
-      )?.focus();
-    } else toggle.focus();
+  openEditor() {
+    this.draft = {
+      groups: structuredClone(this.groups),
+      siteIds: new Set(this.siteIds),
+    };
+    this.search = "";
+    /** @type {Control} */ (this.querySelector("#trend-site-search")).value =
+      "";
+    this.selectedOnly = false;
+    this.drawLists();
+    this.drawScopeMode();
+    this.dialog.showModal();
+    /** @type {HTMLElement|null} */ (
+      this.dialog.querySelector('button[data-scope-mode][aria-pressed="true"]')
+    )?.focus();
+  }
+  /** @param {boolean} apply */
+  finish(apply) {
+    if (apply && this.draft) {
+      this.groups = this.draft.groups;
+      this.siteIds = this.draft.siteIds;
+      this.drawScope();
+      this.remember();
+      void this.load();
+    }
+    this.draft = null;
+    this.dialog.close();
+    /** @type {HTMLElement} */ (this.querySelector("#trend-edit")).focus();
   }
 
   /** @param {KeyboardEvent} event */
@@ -509,24 +619,33 @@ class InsightsTrends extends HTMLElement {
       if (!this.options) void this.loadOptions();
       return void this.load();
     }
-    if (button.id === "trend-scope-retry") return void this.loadOptions();
+    if (
+      button.id === "trend-scope-retry" ||
+      button.id === "trend-options-retry"
+    )
+      return void this.loadOptions();
     if (button.dataset.scopeMode) {
       this.scopeMode = button.dataset.scopeMode;
       this.drawScopeMode();
       return;
     }
-    if (button.id === "trend-edit")
-      return this.toggleEditor(button.getAttribute("aria-expanded") !== "true");
-    if (button.id === "trend-done") return this.toggleEditor(false);
-    if (button.id === "trend-clear") {
-      this.groups = {};
-      this.siteIds.clear();
+    if (button.id === "trend-edit") return this.openEditor();
+    if (button.id === "trend-done" || button.id === "trend-cancel")
+      return this.finish(button.id === "trend-done");
+    if (button.dataset.siteView) {
+      this.selectedOnly = button.dataset.siteView === "selected";
+      this.drawScopeMode();
+      this.drawSites();
+      return;
+    }
+    if (button.id === "trend-clear" || button.id === "trend-clear-sites") {
+      if (!this.draft) return;
+      if (button.id === "trend-clear") this.draft.groups = {};
+      this.draft.siteIds.clear();
     } else if (button.id === "trend-add-shown") {
-      for (const { siteId } of this.matchingSites().slice(0, LIMIT))
-        this.siteIds.add(siteId);
-      /** @type {HTMLElement | null} */ (
-        this.querySelector("#trend-site-search")
-      )?.focus();
+      if (!this.draft) return;
+      for (const { siteId } of this.matchingSites())
+        this.draft.siteIds.add(siteId);
     } else if (button.dataset.trendGroup) {
       this.group = button.dataset.trendGroup;
       for (const tab of this.querySelectorAll("[data-trend-group]"))
@@ -543,22 +662,26 @@ class InsightsTrends extends HTMLElement {
         this.querySelector("#trend-edit")
       )?.focus();
     } else return;
-    this.drawScope();
     this.drawLists();
-    this.scheduleScopeLoad();
+    if (!this.draft) {
+      this.drawScope();
+      this.remember();
+      void this.load();
+    }
   };
 
   /** @param {string} group @param {string} value @param {boolean} checked */
   setPick(group, value, checked) {
     if (group === "site") {
-      if (checked && this.siteIds.size < LIMIT) this.siteIds.add(value);
-      else if (!checked) this.siteIds.delete(value);
+      if (checked && this.picks.siteIds.size < LIMIT)
+        this.picks.siteIds.add(value);
+      else if (!checked) this.picks.siteIds.delete(value);
       return;
     }
-    const values = new Set(this.groups[group] ?? []);
+    const values = new Set(this.picks.groups[group] ?? []);
     if (checked && values.size < LIMIT) values.add(value);
     else if (!checked) values.delete(value);
-    this.groups[group] = [...values];
+    this.picks.groups[group] = [...values];
   }
 
   /** @param {Event} event */
@@ -583,6 +706,7 @@ class InsightsTrends extends HTMLElement {
         Boolean(this.reply.activityStart),
       );
       const region = this.querySelector('[data-trend-chart="care"]');
+      this.remember();
       if (region) region.innerHTML = chartData(chart);
       return;
     }
@@ -603,6 +727,7 @@ class InsightsTrends extends HTMLElement {
           ? '[data-trend-chart="actions"]'
           : '[data-trend-chart="resolution"]',
       );
+      this.remember();
       if (region && chart) region.innerHTML = chartData(chart);
       return;
     }
@@ -617,12 +742,25 @@ class InsightsTrends extends HTMLElement {
       )
     );
     const maxed =
-      (group === "site" ? this.siteIds.size : this.groups[group].length) >=
-      LIMIT;
+      (group === "site"
+        ? this.picks.siteIds.size
+        : this.picks.groups[group].length) >= LIMIT;
     for (const item of controls) item.disabled = maxed && !item.checked;
-    this.drawScope();
     this.drawSiteCounts();
-    this.scheduleScopeLoad();
+    if (group === "site" && this.selectedOnly && !control.checked) {
+      const next =
+        control.parentElement?.nextElementSibling?.querySelector(
+          "wa-checkbox",
+        ) ??
+        control.parentElement?.previousElementSibling?.querySelector(
+          "wa-checkbox",
+        );
+      control.parentElement?.remove();
+      if (!this.matchingSites().length) this.drawSites();
+      /** @type {HTMLElement|null} */ (
+        next ?? this.querySelector("#trend-site-search")
+      )?.focus();
+    }
   };
 }
 

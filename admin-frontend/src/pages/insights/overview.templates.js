@@ -195,7 +195,20 @@ function missingData(row) {
     ? `<div class="insights__unknown-reasons">${pills
         .map(([reason, key]) => {
           const id = `insights-missing-${escapeHtml(row.siteId)}-${reason}`;
-          return `<span class="insights__chip" id="${id}" tabindex="0" data-missing-reason="${reason}">${escapeHtml(t(key))}</span><wa-tooltip for="${id}">${escapeHtml(t(`admin.insights.missingHelp.${reason}`))}</wa-tooltip>`;
+          const fix =
+            reason === "terms"
+              ? "terms"
+              : reason === "noSiteContact"
+                ? "contact"
+                : reason === "noPublicContact"
+                  ? "public"
+                  : "";
+          const target = `/sites/${encodeURIComponent(row.siteId)}?section=${fix === "terms" ? "compliance" : "details"}&amp;fix=${fix}`;
+          const chip =
+            fix && row.status !== "inactive"
+              ? `<a href="${target}" data-route data-correction class="insights__chip" id="${id}" data-missing-reason="${reason}">${escapeHtml(t(key))}</a>`
+              : `<span class="insights__chip" id="${id}" tabindex="0" data-missing-reason="${reason}">${escapeHtml(t(key))}</span>`;
+          return `${chip}<wa-tooltip for="${id}">${escapeHtml(t(`admin.insights.missingHelp.${reason}`))}</wa-tooltip>`;
         })
         .join("")}</div>`
     : muted("admin.insights.none");

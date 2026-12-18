@@ -94,6 +94,7 @@ locals {
     "POST /admin/v1/training",
     "GET /admin/v1/training/{sessionId}",
     "GET /admin/v1/session",
+    "PUT /admin/v1/filters",
     "GET /admin/v1/system-controls",
     "PUT /admin/v1/system-controls",
     "GET /admin/v1/system-status",

@@ -139,6 +139,10 @@ test("adding a Program that still has Sites explains the conflict", async () => 
   await fill(programSelect, "p3");
   await click(addProgram);
   assert.equal(pageError(), t("admin.errors.programHasSites"));
+  assert.equal(
+    $(".action-required a").getAttribute("href"),
+    "/programs/p3?fix=sites",
+  );
 });
 
 test("adding a Program reports other failures as they come", async () => {

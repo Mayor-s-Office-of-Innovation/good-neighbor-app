@@ -1,3 +1,4 @@
+import { wrapPrerequisite } from "../../action-required.js";
 // Site compliance handlers, keyed by the control that starts each one.
 import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -82,6 +83,75 @@ async function saveTerms(page, form, event) {
       currentForm,
       compliancePeriodErrorMessage(err),
     );
+    if (
+      err instanceof Error &&
+      [
+        "generator_department_required",
+        "site_manager_required",
+        "letter_details_required",
+        "site_assignment_required",
+        "compliance_manager_profile_required",
+      ].includes(err.message)
+    ) {
+      const id = page.state.site.siteId;
+      const site = "/sites/" + encodeURIComponent(id);
+      const targets = [];
+      if (err.message === "generator_department_required")
+        targets.push([
+          "department",
+          site + "?section=oversight&fix=department",
+        ]);
+      if (err.message === "site_manager_required")
+        targets.push(["reviewManager", site + "?section=details&fix=manager"]);
+      if (err.message === "letter_details_required") {
+        // The Site may have changed since the form was opened.
+        const latest = await adminApi
+          .getSite(id, false, "settings")
+          .catch(() => null);
+        if (!currentForm.isConnected) return;
+        const record = latest?.items?.find(
+          (/** @type {any} */ row) => row.sk === "#META",
+        );
+        if (record && latest?.permissions?.canEdit !== false) {
+          if (!record.name?.trim())
+            targets.push(["name", site + "?section=details&fix=name"]);
+          if (!record.address?.trim())
+            targets.push(["address", site + "?section=details&fix=address"]);
+          if (!record.oversight?.managingCityDepartment?.trim())
+            targets.push([
+              "department",
+              site + "?section=oversight&fix=department",
+            ]);
+        }
+      }
+      if (!targets.length) errorMessage.append(" ", t("admin.fix.supervisor"));
+      const links = [];
+      for (const [key, path] of targets) {
+        const a = document.createElement("a");
+        a.href = path;
+        a.textContent = t("admin.fix." + key);
+        a.dataset.correction = "";
+        a.dataset.route = "";
+        a.addEventListener("click", (e) => {
+          if (
+            e.button !== 0 ||
+            e.ctrlKey ||
+            e.metaKey ||
+            e.altKey ||
+            e.shiftKey
+          )
+            return;
+          page.session.complianceDraft = {
+            ...captureComplianceDraft(currentForm, id),
+            phase: "correction",
+            correction: path,
+          };
+          currentForm.dataset.isDirty = "false";
+        });
+        links.push(a);
+      }
+      wrapPrerequisite(errorMessage, links);
+    }
     if (err instanceof Error && err.message === "generator_contact_required") {
       const [before, after] = t("admin.compliance.generatorContactRequired", {
         profile: "{profile}",
@@ -106,6 +176,7 @@ async function saveTerms(page, form, event) {
         navigate("/profile");
       });
       errorMessage.replaceChildren(before, profileLink, after || "");
+      wrapPrerequisite(errorMessage);
     }
     if (saveButton) {
       saveButton.disabled = false;
@@ -223,6 +294,26 @@ export function prepareSiteCompliance(page) {
     page.state.site?.siteId === draft.siteId &&
     new URLSearchParams(window.location.search).get("section") === "compliance"
   ) {
+    const remaining = page.querySelector(
+      "#perimeter-checks-prerequisite-error",
+    );
+    if (remaining) {
+      for (const link of remaining.querySelectorAll("a[data-correction]")) {
+        link.addEventListener("click", (event) => {
+          if (
+            event.button ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          draft.phase = "correction";
+          draft.correction = link.getAttribute("href") || "";
+        });
+      }
+      return;
+    }
     const form = page.querySelector("#site-compliance-form");
     if (form instanceof HTMLFormElement && newPeriodDialog) {
       restoreComplianceDraft(form, draft);

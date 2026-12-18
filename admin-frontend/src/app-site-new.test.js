@@ -146,6 +146,14 @@ test("a provider without programs cannot continue", async () => {
       }),
   });
   assert.equal(
+    $("#missing-program strong").textContent,
+    t("admin.fix.heading"),
+  );
+  assert.equal(
+    $("#missing-program li a").getAttribute("href"),
+    "/programs/new?returnTo=site-new&providerId=v3",
+  );
+  assert.equal(
     $('#new-site-program-form button[type="submit"]').disabled,
     true,
   );
@@ -234,8 +242,11 @@ for (const [label, setup, message] of [
     await openNewSitePage(NEW_RECORD, { setup: /** @type {any} */ (setup) });
     await fillRecord();
     await click(`${form} button[type="submit"]`);
+    const error = $(`${form} [data-form-save-error]`);
+    const warning = error.querySelector(".action-required");
+    assert.equal(Boolean(warning), label === "the repair cannot complete");
     assert.equal(
-      $(`${form} [data-form-save-error]`).textContent.trim(),
+      (warning?.querySelector("div") ?? error).textContent.trim(),
       message,
     );
     assert.match(url(), /programId=p1/);

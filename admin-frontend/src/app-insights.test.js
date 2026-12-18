@@ -128,7 +128,7 @@ test("Insights pages keep the period when moving between them", async () => {
   assert.equal(url(), "/insights?period=2026-09");
 });
 
-test("Trend scope picks coalesce into one request and cancel on navigation", async () => {
+test("Trend scope changes only apply on confirmation and Cancel preserves the scope", async () => {
   const { api } = await mountAdmin("/insights/trends?period=2026-10", {
     insights: true,
     setup(api) {
@@ -156,16 +156,20 @@ test("Trend scope picks coalesce into one request and cancel on navigation", asy
   await tick(200);
   await fill(checkbox, false);
   await fill(checkbox, true);
-  assert.ok(!missing('[data-remove-value="Mission"]'));
-  await tick(299);
+  assert.ok(missing('[data-remove-value="Mission"]'));
+  await tick(350);
   assert.equal(calls().length, 1);
-  await tick(1);
+  await click("#trend-done");
+  assert.ok(!missing('[data-remove-value="Mission"]'));
   assert.equal(calls().length, 2);
   assert.deepEqual(calls().at(-1).body.scope.groups, {
     neighborhood: ["Mission"],
   });
 
+  await click("#trend-edit");
   await fill(checkbox, false);
+  await click("#trend-cancel");
+  assert.ok(!missing('[data-remove-value="Mission"]'));
   await routeTo("/insights");
   await tick(300);
   assert.equal(calls().length, 2);
@@ -580,4 +584,81 @@ test("a sign-in that fails stays on its error, not the Insights page", async () 
   assert.equal(url(), "/auth/callback");
   assert.equal(pageError(), t("admin.errors.loginFailed"));
   assert.ok(!missing("#sign-in"));
+});
+
+function rememberedFilters(api) {
+  api.on("GET", /^session$/, (request) => {
+    const reply = api.reply(request);
+    return {
+      ...reply,
+      json: {
+        ...reply.json,
+        filters: {
+          sites: { query: "department=Revoked" },
+          insights: { query: "show=all&period=2026-09" },
+          "insights-issues": { query: "issueStatus=open" },
+        },
+      },
+    };
+  });
+  api.on("PUT", /^filters$/, { json: { saved: true } });
+}
+test("account filters restore per page, remove independently and reset on return", async () => {
+  const { api } = await mountAdmin("/insights", {
+    insights: true,
+    setup: rememberedFilters,
+  });
+  assert.equal(new URLSearchParams(location.search).get("show"), "all");
+  await click('[data-drop-filter="show"]');
+  assert.equal(url(), "/insights?period=2026-09");
+  await routeTo("/insights/raw/issues");
+  assert.equal(url(), "/insights/raw/issues?issueStatus=open");
+  await routeTo("/insights");
+  assert.equal(url(), "/insights?period=2026-09");
+  await click('[data-drop-filter="*"]');
+  assert.equal(url(), "/insights");
+  assert.deepEqual(api.calls("PUT", /^filters$/).at(-1).body, {
+    page: "insights",
+    query: "",
+  });
+  await routeTo("/sites");
+  assert.equal(url(), "/sites");
+  await routeTo("/insights");
+  assert.equal(url(), "/insights");
+});
+test("explicit filters take precedence over saved filters", async () => {
+  await mountAdmin("/insights/raw/issues?issueStatus=resolved", {
+    insights: true,
+    setup: rememberedFilters,
+  });
+  assert.equal(url(), "/insights/raw/issues?issueStatus=resolved");
+});
+
+test("the site picker reaches later matches and preserves selections across searches", async () => {
+  await mountAdmin("/insights/trends", {
+    insights: true,
+    setup(api) {
+      api.on("GET", /^reporting\/scope-options\?include=trend$/, {
+        json: {
+          groups: {},
+          sites: Array.from({ length: 65 }, (_, i) => ({
+            siteId: "s" + i,
+            name: "Example " + String(i).padStart(2, "0"),
+          })),
+        },
+      });
+    },
+  });
+  await click("#trend-edit");
+  await click('[data-scope-mode="site"]');
+  assert.ok(!missing('[data-scope-site][value="s64"]'));
+  assert.equal($("#trend-add-shown").disabled, true);
+  await fill("#trend-site-search", "Example 64");
+  await click("#trend-add-shown");
+  await fill("#trend-site-search", "");
+  await click('[data-site-view="selected"]');
+  assert.ok($('[data-scope-site][value="s64"]').checked);
+  assert.ok(missing('[data-scope-site][value="s1"]'));
+  await click("#trend-done");
+  assert.ok(!missing('[data-remove-value="s64"]'));
 });

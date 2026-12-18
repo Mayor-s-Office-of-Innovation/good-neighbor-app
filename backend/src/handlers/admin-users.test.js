@@ -1119,3 +1119,59 @@ describe("invitation directory lookup", () => {
     });
   });
 });
+
+describe("account filters", () => {
+  it("reads only the caller's page settings without returning database keys", async () => {
+    const { readFilters } = await import("./admin-filters.js");
+    ddbSend
+      .mockResolvedValueOnce({
+        Item: {
+          pk: "ADMIN_FILTERS#first",
+          sk: "#FILTERS",
+          sites: { query: "q=Example" },
+        },
+      })
+      .mockResolvedValueOnce({});
+    expect(await readFilters("first")).toEqual({
+      sites: { query: "q=Example" },
+    });
+    expect(await readFilters("second")).toEqual({});
+    expect(ddbSend.mock.calls.at(-1)?.[0].input.Key.pk).toBe(
+      "ADMIN_FILTERS#second",
+    );
+  });
+  it("writes only one page for the authenticated subject and clears it independently", async () => {
+    const { saveAdminFilters } = await import("./admin-filters.js");
+    for (const query of ["q=Example", ""]) {
+      const result = await call(
+        saveAdminFilters,
+        event({ page: "sites", query }),
+      );
+      expect(result.statusCode).toBe(200);
+      expect(ddbSend.mock.calls.at(-1)?.[0].input).toMatchObject({
+        Key: { pk: "ADMIN_FILTERS#caller-sub", sk: "#FILTERS" },
+        ExpressionAttributeNames: { "#page": "sites" },
+        UpdateExpression: query ? "SET #page = :value" : "REMOVE #page",
+      });
+    }
+  });
+  it("rejects arbitrary storage keys, return links, identity overrides and excessive site selections", async () => {
+    const { saveAdminFilters } = await import("./admin-filters.js");
+    for (const values of [
+      { page: "pk" },
+      { query: "return=/profile" },
+      { subject: "other" },
+      { page: "insights-trends", trend: { site: Array(51).fill("s") } },
+    ]) {
+      expect(
+        (
+          await call(
+            saveAdminFilters,
+            event({ page: "sites", query: "", ...values }),
+          )
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+});

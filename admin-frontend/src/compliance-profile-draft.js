@@ -6,6 +6,7 @@ export function captureComplianceDraft(form, siteId) {
   return {
     siteId,
     phase: "profile",
+    correction: "",
     reasons: [...form.querySelectorAll("wa-checkbox[name='terms-reason']")]
       .filter((control) => /** @type {any} */ (control).checked)
       .map((control) => String(/** @type {any} */ (control).value)),
@@ -42,10 +43,12 @@ export function restoreComplianceDraft(form, draft) {
 /** @param {ReturnType<typeof captureComplianceDraft> | null} draft @param {string} destination */
 export function complianceDraftAfterNavigation(draft, destination) {
   if (!draft) return null;
+  if (draft.phase === "correction" && destination === draft.correction)
+    return draft;
   if (draft.phase === "profile" && destination === "/profile") return draft;
   const returnPath = `/sites/${encodeURIComponent(draft.siteId)}?section=compliance`;
   if (
-    ["profile", "returning"].includes(draft.phase) &&
+    ["profile", "returning", "correction"].includes(draft.phase) &&
     destination === returnPath
   )
     return { ...draft, phase: "returning" };

@@ -1,3 +1,4 @@
+import { blockers, readyRecipient } from "./corrections.js";
 // HTML for the Site compliance tab. siteSectionView in record.templates.js
 // draws it when the Compliance tab is open.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -134,11 +135,10 @@ export function siteComplianceSummaryView(state) {
     String(b.effectiveStart).localeCompare(String(a.effectiveStart)),
   );
   const active = activeSiteTerms(sortedTerms);
-  const missingLetterDetails = complianceLetterDetailsMissing(state);
+  const missingLetterDetails = active ? "" : blockers(state);
   return `<section class="site-details-form compliance-status" aria-labelledby="compliance-title">
     <h2 id="compliance-title">${escapeHtml(t("admin.compliance.statusTitle"))}</h2>
-    ${active ? `<div class="compliance-status-row"><p>${escapeHtml(t("admin.compliance.active"))}</p><button type="button" class="btn-danger" data-end-checks>${escapeHtml(t("admin.compliance.cancelRequirement"))}</button></div>` : `<p>${escapeHtml(t("admin.compliance.inactive"))}</p><button type="button" class="btn-primary" data-require-checks ${missingLetterDetails ? 'disabled aria-describedby="perimeter-checks-prerequisite-error"' : ""}>${escapeHtml(t("admin.compliance.requireChecks"))}</button>`}
-    ${missingLetterDetails ? '<p id="perimeter-checks-prerequisite-error" class="error compliance-prerequisite-error" role="alert">Complete the Site manager, address, department, and City program manager contact details before requiring checks.</p>' : ""}
+    ${active ? `<div class="compliance-status-row"><p>${escapeHtml(t("admin.compliance.active"))}</p><button type="button" class="btn-danger" data-end-checks>${escapeHtml(t("admin.compliance.cancelRequirement"))}</button></div>` : `<p>${escapeHtml(t("admin.compliance.inactive"))}</p>${missingLetterDetails}<button type="button" class="btn-primary" data-require-checks ${missingLetterDetails ? 'disabled aria-describedby="perimeter-checks-prerequisite-error"' : ""}>${escapeHtml(t("admin.compliance.requireChecks"))}</button>`}
     ${active ? termsHistory([active]) : ""}
   </section>
   ${newChecksPeriodDialog(state)}
@@ -154,20 +154,6 @@ export function siteComplianceSummaryView(state) {
       </div>
     </form>
   </dialog>`;
-}
-
-function complianceLetterDetailsMissing(state) {
-  const site = state.site;
-  if (!site) return true;
-  const oversight = site.oversight || {};
-  return !(
-    site.name &&
-    site.address &&
-    state.assignedUsers.some((manager) =>
-      Boolean(manager.firstName && manager.lastName),
-    ) &&
-    oversight.managingCityDepartment
-  );
 }
 
 /** The same numbered descriptions appear in setup and the history reference. */
@@ -198,6 +184,7 @@ export function complianceReasonsDialog() {
 }
 
 function newChecksPeriodDialog(state) {
+  const recipients = state.assignedUsers.filter(readyRecipient);
   const mappedReason = {
     permanent_supportive_housing: "2",
     shelter: "3",
@@ -219,12 +206,12 @@ function newChecksPeriodDialog(state) {
             <wa-icon slot="increment-icon" name="plus" aria-hidden="true"></wa-icon>
           </wa-number-input>
           <wa-select name="terms-site-manager-id" label="${escapeHtml(t("admin.compliance.addressLetterTo"))}" placeholder="Choose a Site manager" hint="${escapeHtml(t("admin.compliance.letterRecipientsHint"))}" required>
-            ${state.assignedUsers.map((manager) => `<wa-option value="${escapeHtml(manager.userId)}" ${state.assignedUsers.length === 1 ? "selected" : ""}>${escapeHtml(`${manager.firstName || ""} ${manager.lastName || ""}`.trim())}</wa-option>`).join("")}
+            ${recipients.map((manager) => `<wa-option value="${escapeHtml(manager.userId)}" ${recipients.length === 1 ? "selected" : ""}>${escapeHtml(`${manager.firstName || ""} ${manager.lastName || ""}`.trim())}</wa-option>`).join("")}
           </wa-select>
           <wa-input name="terms-expiry" type="date" label="Define when the check requirement will end" data-expiry-field hidden></wa-input>
 
         </div>
-        <p class="error site-details-form__message compliance-period-error" role="alert" data-form-save-error hidden></p>
+        <div class="error site-details-form__message compliance-period-error" role="alert" data-form-save-error hidden></div>
       </div>
       <div class="places-modal__actions">
         <button class="btn-primary" type="submit" data-save-button>${escapeHtml(t("admin.letters.saveSend"))}</button>

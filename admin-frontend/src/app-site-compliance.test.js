@@ -188,6 +188,7 @@ describe("Site compliance", () => {
     );
     await click("[data-require-checks]");
     await click(save);
+    assert.ok(!missing(`${saveError} .action-required`));
     assert.equal(
       $(`${saveError} a`).textContent.trim(),
       t("admin.profile.title"),
@@ -333,7 +334,19 @@ describe("Site compliance", () => {
     });
     await openCompliance(data);
     assert.equal($("[data-require-checks]").disabled, true);
-    assert.ok(!missing("#perimeter-checks-prerequisite-error"));
+    const warning = $("#perimeter-checks-prerequisite-error");
+    assert.equal(warning.getAttribute("variant"), "warning");
+    assert.equal(
+      warning.querySelector("strong").textContent,
+      t("admin.fix.heading"),
+    );
+    assert.ok(warning.querySelector("wa-icon[slot=icon]"));
+    assert.equal(warning.nextElementSibling, $("[data-require-checks]"));
+    assert.equal(
+      $("[data-require-checks]").getAttribute("aria-describedby"),
+      warning.id,
+    );
+    assert.ok(warning.querySelector("li a[href*=department]"));
     assert.ok($(reason("2")).hasAttribute("checked"));
   });
 

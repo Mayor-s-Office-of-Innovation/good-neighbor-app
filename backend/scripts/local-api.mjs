@@ -176,6 +176,7 @@ import {
   updateCityProgramManager,
   updateSite,
 } from "../src/handlers/admin.js";
+import { saveAdminFilters } from "../src/handlers/admin-filters.js";
 import {
   getAdminSession,
   getMyProfile,
@@ -473,6 +474,7 @@ const routes = [
   route("POST", "/admin/v1/training", trainingSessions),
   route("GET", "/admin/v1/training/{sessionId}", trainingSession),
   route("GET", "/admin/v1/session", getAdminSession),
+  route("PUT", "/admin/v1/filters", saveAdminFilters),
   route("GET", "/admin/v1/system-controls", getSystemControls),
   route("PUT", "/admin/v1/system-controls", putSystemControls),
   route("GET", "/admin/v1/system-status", getSystemStatus),

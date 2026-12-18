@@ -1,3 +1,4 @@
+import { readFilters } from "./admin-filters.js";
 import { withProfileMutation } from "../lib/profile-mutation.js";
 import {
   AdminAddUserToGroupCommand,
@@ -56,7 +57,9 @@ export const getAdminSession = (event) =>
   adminOnly(event, async () => {
     const principal = adminPrincipal(event);
     await verifyAuthenticatedAdminContact(configuredPool(), principal);
+    const filters = await readFilters(principal.subject).catch(() => null);
     return jsonResponse(200, {
+      ...(filters ? { filters } : {}),
       role: principal.role,
       capabilities: {
         ...principal.capabilities,

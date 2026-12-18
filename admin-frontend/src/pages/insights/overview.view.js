@@ -153,6 +153,49 @@ class InsightsOverview extends HTMLElement {
     );
   }
 
+  /** Historical reporting rows may no longer have an editable management record.
+   * @param {Element} link */
+  async checkCorrection(link) {
+    const path = link.getAttribute("href");
+    const app = /** @type {any} */ (this.closest("admin-app"));
+    if (!path || !app || link.hasAttribute("aria-busy")) return;
+    link.setAttribute("aria-busy", "true");
+    let message = t("admin.fix.unavailable");
+    try {
+      const { items, permissions } = await adminApi.getSite(
+        decodeURIComponent(path.split("/")[2].split("?")[0]),
+        false,
+        "settings",
+      );
+      if (!link.isConnected) return;
+      if (
+        items?.some(
+          (/** @type {any} */ row) =>
+            row.sk === "#META" && row.status !== "inactive",
+        )
+      ) {
+        if (
+          permissions?.canEdit ||
+          link.getAttribute("data-missing-reason") === "terms"
+        ) {
+          app.returns.follow(link, path);
+          return;
+        }
+        message = t("admin.fix.supervisor");
+      }
+    } catch (error) {
+      reportSignInError(this, error);
+    } finally {
+      link.removeAttribute("aria-busy");
+    }
+    if (!link.isConnected) return;
+    const notice = document.createElement("span");
+    notice.role = "status";
+    notice.textContent = message;
+    link.parentElement?.querySelector("[role=status]")?.remove();
+    link.after(notice);
+  }
+
   async loadOptions() {
     try {
       const { options, names, complete } = await this.session.filterOptions();
@@ -172,6 +215,7 @@ class InsightsOverview extends HTMLElement {
         );
         select.value = /** @type {any} */ (this.state)[name];
       }
+      /** @type {any} */ (this.closest("admin-app"))?.filters.validate(options);
       // Filled in place, so a user working in the table keeps their place.
       for (const line of /** @type {NodeListOf<HTMLElement>} */ (
         this.querySelectorAll("[data-manager]")
@@ -464,9 +508,23 @@ class InsightsOverview extends HTMLElement {
     this.drawReport();
   }
 
-  /** @param {Event} event */
+  /** @param {MouseEvent} event */
   clicked = (event) => {
     const target = /** @type {Element} */ (event.target);
+    const correction = target.closest(
+      "a[data-correction][data-missing-reason]",
+    );
+    if (
+      correction &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      void this.checkCorrection(correction);
+      return;
+    }
     if (target.closest("[data-missing-reason], wa-tooltip")) return;
     const button = target.closest("button, a");
     if (!button) return this.rowClicked(/** @type {MouseEvent} */ (event));

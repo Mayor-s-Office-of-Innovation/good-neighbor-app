@@ -29,7 +29,7 @@ import { bandView } from "./overview.templates.js";
 import { contactShown, showsTotal } from "./site-rules.js";
 
 /** @typedef {Record<string, any>} Reply */
-/** @typedef {{ publicContact?: Record<string, string>, primaryContact?: Record<string, string>, primaryContactUserId?: string } | null} ContactDetails the Site's Manage record; null until read */
+/** @typedef {{ siteId?:string, canEdit?:boolean, publicContact?: Record<string, string>, primaryContact?: Record<string, string>, primaryContactUserId?: string } | null} ContactDetails the Site's Manage record; null until read */
 
 const ACTIVITY = [
   "completedPerimeterChecks",
@@ -233,7 +233,14 @@ export function contactsView({ reply, details }) {
     const lines = contactLines(shown.person, kind === "site");
     const state =
       shown.state === "available" && lines ? "" : contactState(shown);
-    return `<div data-contact="${kind}"><p class="insights__clabel">${escapeHtml(t(`admin.insights.contacts.${kind}`))}</p>${lines}${state}</div>`;
+    const fix = kind === "site" ? "contact" : "public";
+    const correction =
+      shown.state === "missing" && details?.siteId
+        ? details.canEdit === false
+          ? escapeHtml(t("admin.fix.supervisor"))
+          : `<a data-route data-correction href="/sites/${encodeURIComponent(details.siteId)}?section=details&amp;fix=${fix}">${escapeHtml(t("admin.fix." + fix))}</a>`
+        : "";
+    return `<div data-contact="${kind}"><p class="insights__clabel">${escapeHtml(t(`admin.insights.contacts.${kind}`))}</p>${lines}${state}${correction}</div>`;
   };
   return `${cell("public", reply.publicContact, details?.publicContact)}${cell("site", reply.siteContact, details?.primaryContact)}`;
 }

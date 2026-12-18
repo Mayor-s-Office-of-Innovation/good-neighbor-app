@@ -1,3 +1,4 @@
+import { returnAfterSave, correctionLink } from "../../management-return.js";
 // Provider actions, mixed into <admin-provider-page> so tests can mount it alone.
 import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -77,6 +78,7 @@ export const providerActions = {
       };
       this.state.siteSaveMessage = "";
       this.render(form.id);
+      if (!this.hasUnsavedChanges()) returnAfterSave(this);
     } catch (error) {
       feedback.failure(error);
       throw error;
@@ -115,6 +117,7 @@ export const providerActions = {
       );
       this.state.siteSaveMessage = "";
       this.render(form.id);
+      if (!this.hasUnsavedChanges()) returnAfterSave(this);
     } catch (error) {
       feedback.failure(error);
       throw error;
@@ -187,6 +190,19 @@ export const providerActions = {
       );
       this.render();
     } catch (error) {
+      if (
+        visit === this.visit &&
+        error.message === "provider_has_no_active_sites" &&
+        this.session.capabilities.createEntities
+      ) {
+        correctionLink(
+          this.querySelector(
+            `[data-issue-provider-manager-grant="${CSS.escape(membershipId)}"]`,
+          )?.closest("li"),
+          "addSite",
+          "/sites/new?providerId=" + encodeURIComponent(providerId),
+        );
+      }
       if (error.message === "provider_manager_grant_already_active") {
         const message = t("admin.enrollment.alreadyActive");
         // The manager's row says it; a user who left the page gets the alert.
@@ -200,6 +216,19 @@ export const providerActions = {
           [membershipId]: message,
         };
         this.render();
+        const messageNode = this.querySelector(
+          `[data-provider-manager-grant-error="${CSS.escape(membershipId)}"]`,
+        );
+        if (this.querySelector("details.table-disclosure")) {
+          correctionLink(
+            messageNode,
+            "history",
+            "/providers/" +
+              encodeURIComponent(providerId) +
+              "?section=access&fix=history",
+          );
+          if (messageNode) messageNode.hidden = true;
+        }
         return;
       } else if (
         ["provider_manager_grant_conflict", "manager_grant_conflict"].includes(
@@ -267,6 +296,15 @@ export const providerActions = {
       this.catalog.setPrograms((await adminApi.listPrograms()).programs || []);
       if (visit === this.visit) this.render(form.id);
     } catch (error) {
+      if (error.message === "program_has_sites" && form.isConnected) {
+        const id = formValue(new FormData(form), "program-id");
+        if (id)
+          correctionLink(
+            form,
+            "sites",
+            "/programs/" + encodeURIComponent(id) + "?fix=sites",
+          );
+      }
       feedback.failure(error);
       throw error;
     }

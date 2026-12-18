@@ -145,6 +145,11 @@ class InsightsLoggedActivity extends HTMLElement {
           .join(""),
       );
       site.value = this.filters.get("siteIds") ?? "all";
+      /** @type {any} */ (this.closest("admin-app"))?.filters.validate({
+        siteIds: (reply.sites ?? []).map((/** @type {Row} */ row) => ({
+          value: row.siteId,
+        })),
+      });
     } catch {
       const site = this.control("activity-site");
       site?.setAttribute("disabled", "");

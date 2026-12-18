@@ -221,12 +221,18 @@ class InsightsSite extends HTMLElement {
   async loadDetails() {
     try {
       // Settings reads the Site's own record only, not its letters or staff.
-      const { items } = await adminApi.getSite(this.siteId, false, "settings");
+      const { items, permissions } = await adminApi.getSite(
+        this.siteId,
+        false,
+        "settings",
+      );
       if (!this.isConnected) return;
       // With no record row, the report's own states stand.
       this.details =
         (items ?? []).find((/** @type {any} */ item) => item.sk === "#META") ??
         null;
+      if (this.details)
+        this.details = { ...this.details, canEdit: permissions?.canEdit };
       this.drawContacts();
     } catch {
       // Without the record, each contact shows its state alone.

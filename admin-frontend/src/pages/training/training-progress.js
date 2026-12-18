@@ -52,7 +52,7 @@ export function bindTrainingProgress(root) {
     });
     const search = table.previousElementSibling;
     if (!search?.matches("[data-progress-search]")) continue;
-    search.addEventListener("input", () => {
+    const applySearch = () => {
       const query = normalizeTrainingValue(search.value);
       let matches = 0;
       for (const row of body.querySelectorAll("tr")) {
@@ -60,6 +60,21 @@ export function bindTrainingProgress(root) {
         if (!row.hidden) matches++;
       }
       table.querySelector("[data-progress-no-matches]").hidden = matches > 0;
+    };
+    search.value = new URLSearchParams(location.search).get("q") ?? "";
+    applySearch();
+    search.addEventListener("input", () => {
+      applySearch();
+      const query = new URLSearchParams(location.search);
+      if (search.value.trim()) query.set("q", search.value.trim());
+      else query.delete("q");
+      history.replaceState(history.state, "", location.pathname + "?" + query);
+      search.dispatchEvent(
+        new CustomEvent("page-rendered", {
+          bubbles: true,
+          detail: location.pathname + location.search,
+        }),
+      );
     });
   }
 }

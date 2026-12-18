@@ -1,3 +1,4 @@
+import { actionRequired } from "./action-required.js";
 import { confirmDiscardChanges } from "./pages/shared.templates.js";
 import { adminApi } from "./services/admin-api.js";
 import { escapeHtml as e } from "./dom.js";
@@ -1272,7 +1273,7 @@ class PolicyEditor extends HTMLElement {
       ${hasDraft ? this.progressView() : ""}
       ${this.breadcrumbView(category, rule)}
       ${this.mode === "draft" && view.kind !== "categories" ? `<h2>${e(title)}</h2>` : ""}
-      ${this.error ? `<p role="alert" class="error">${e(this.error)}</p>` : ""}
+      ${this.error ? (this.error === t("admin.policy.reviewTranslationsRequired") ? actionRequired(this.error) : `<p role="alert" class="error">${e(this.error)}</p>`) : ""}
       <p role="status" id="policy-message">${e(this.message)}</p>
       ${
         d && this.mode === "releases"
@@ -1417,7 +1418,7 @@ class PolicyEditor extends HTMLElement {
     const category = this.document.categories.find(
       ({ id }) => id === this.categoryId,
     );
-    return `${this.ruleSummaryView(rules, category?.name || t("admin.policy.untitled"))}<p>${text("rulesIntro")}</p><div class="policy-table-wrap"><table id="policy-rules-table"><caption class="policy-sr-only">${text("rules")}</caption><thead><tr><th scope="col">${text("ruleNumber")}</th><th scope="col">${text("label")}</th><th scope="col">${text("severity")}</th><th scope="col"><span class="policy-action-type-heading">${text("actionType")}<button type="button" class="policy-info" id="policy-action-type-help" aria-label="${text("actionTypeHelpTitle")}" aria-haspopup="dialog"><wa-icon name="circle-info" aria-hidden="true"></wa-icon></button></span></th>${this.mode === "live" ? `<th scope="col">${text("guidance")}</th>` : `<th scope="col"><span class="policy-sr-only">${text("edit")}</span></th>`}</tr></thead><tbody>${rules.map((r, index) => `<tr><td data-rule-number>${index + 1}</td><th scope="row">${e(r.label || r.id)}${this.ruleConflictRow(r, rules)}</th><td>${r.severityMin}–${r.severityMax}</td><td>${text(`action.${r.actionType}`)}</td><td>${this.mode === "live" ? e(r.guidance) : `<button class="btn-icon" type="button" data-edit-rule="${e(r.id)}" aria-label="${text("editNamedRule", { rule: r.label || r.id })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button>`}</td></tr>`).join("")}</tbody></table></div>${!rules.length ? `<p>${text("noRules")}</p>` : ""}${this.mode === "draft" ? button("policy-add-rule", "createRule", this.busy) : ""}
+    return `${this.ruleSummaryView(rules, category?.name || t("admin.policy.untitled"))}<p>${text("rulesIntro")}</p><div class="policy-table-wrap"><table id="policy-rules-table"><caption class="policy-sr-only">${text("rules")}</caption><thead><tr><th scope="col">${text("ruleNumber")}</th><th scope="col">${text("label")}</th><th scope="col">${text("severity")}</th><th scope="col"><span class="policy-action-type-heading">${text("actionType")}<button type="button" class="policy-info" id="policy-action-type-help" aria-label="${text("actionTypeHelpTitle")}" aria-haspopup="dialog"><wa-icon name="circle-info" aria-hidden="true"></wa-icon></button></span></th>${this.mode === "live" ? `<th scope="col">${text("guidance")}</th>` : `<th scope="col"><span class="policy-sr-only">${text("edit")}</span></th>`}</tr></thead><tbody>${rules.map((r, index) => `<tr><td data-rule-number>${index + 1}</td><th scope="row">${e(r.label || r.id)}${this.ruleConflictRow(r, rules)}</th><td>${r.severityMin}–${r.severityMax}</td><td>${text(`action.${r.actionType}`)}</td><td>${this.mode === "live" ? e(r.guidance) : `<button class="btn-icon" type="button" data-edit-rule="${e(r.id)}" aria-label="${text("editNamedRule", { rule: r.label || r.id })}"><wa-icon name="pen-to-square" aria-hidden="true"></wa-icon></button>`}</td></tr>`).join("")}</tbody></table></div>${!rules.length ? (this.mode === "draft" ? actionRequired(t("admin.policy.noRules")) : `<p>${text("noRules")}</p>`) : ""}${this.mode === "draft" ? button("policy-add-rule", "createRule", this.busy) : ""}
       <dialog id="policy-action-type-dialog" class="places-modal" aria-labelledby="policy-action-type-title">
         <form method="dialog" class="places-modal__card">
           <div class="places-modal__copy">

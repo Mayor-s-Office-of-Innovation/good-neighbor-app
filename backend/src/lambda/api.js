@@ -159,6 +159,7 @@ import {
   updateCityProgramManager,
   updateSite,
 } from "../handlers/admin.js";
+import { saveAdminFilters } from "../handlers/admin-filters.js";
 import {
   getAdminSession,
   getMyProfile,
@@ -366,6 +367,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/training": trainingSessions,
   "GET /admin/v1/training/{sessionId}": trainingSession,
   "GET /admin/v1/session": getAdminSession,
+  "PUT /admin/v1/filters": saveAdminFilters,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
   "GET /admin/v1/policy/draft": getPolicyDraft,

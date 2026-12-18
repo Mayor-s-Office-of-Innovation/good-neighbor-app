@@ -18,6 +18,8 @@ export function createAdminSession() {
      * @type {ReturnType<typeof import("./compliance-profile-draft.js").captureComplianceDraft> | null}
      */
     complianceDraft: null,
+    /** @type {Record<string, any> | null} */
+    filters: null,
     get role() {
       return role;
     },
@@ -33,6 +35,7 @@ export function createAdminSession() {
       const session = await adminApi.getSession();
       if (started !== generation) return;
       // Set before the profile read, so a failed read still knows the role.
+      this.filters = session.filters ?? null;
       role = session.role || "";
       capabilities = session.capabilities || {};
       if (!role) {
@@ -53,6 +56,7 @@ export function createAdminSession() {
     },
     clear() {
       generation++;
+      this.filters = null;
       this.complianceDraft = null;
       role = "";
       capabilities = {};
@@ -60,6 +64,7 @@ export function createAdminSession() {
     },
     /** @param {{ role?: string, capabilities?: Record<string, boolean>, profile?: any }} values */
     seed(values) {
+      this.filters = null;
       generation++;
       role = values.role || "";
       capabilities = values.capabilities || {};

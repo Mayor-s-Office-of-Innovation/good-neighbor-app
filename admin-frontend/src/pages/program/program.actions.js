@@ -1,3 +1,4 @@
+import { returnAfterSave } from "../../management-return.js";
 // Program actions, mixed into the Program page element so tests can mount it alone.
 import { DIRECTORY_REQUEST_CONCURRENCY } from "../../manager-directory.js";
 import { actionFeedback } from "../../action-feedback.js";
@@ -277,6 +278,7 @@ export const programActions = {
         this.state.program = { ...program, ...result.program };
         syncDirtyForm(form, true);
         this.render();
+        returnAfterSave(this);
       }
       feedback.success();
       return true;

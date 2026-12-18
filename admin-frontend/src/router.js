@@ -40,19 +40,28 @@ export function currentRoute() {
 export function matchRoute(path) {
   for (const [name, pattern] of ROUTES) {
     const match = pattern.exec(path);
-    if (match)
+    if (match) {
+      let id = match[1] || "";
+      if (name === "site") {
+        try {
+          id = decodeURIComponent(id);
+        } catch {
+          /* Keep malformed links on their original record path. */
+        }
+      }
       return {
         name,
-        id: match[1] || "",
+        id,
         ...(match[2] ? { membershipId: match[2] } : {}),
       };
+    }
   }
   return { name: "sites", id: "" };
 }
 
-export function navigate(path, { replace = false } = {}) {
-  if (replace) window.history.replaceState({}, "", path);
-  else window.history.pushState({}, "", path);
+export function navigate(path, { replace = false, state = {} } = {}) {
+  if (replace) window.history.replaceState(state, "", path);
+  else window.history.pushState(state, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 

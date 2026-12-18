@@ -176,6 +176,7 @@ export class AdminSitePage extends HTMLElement {
    */
   async open(route) {
     this.noteInsightsReturn(route.id || "");
+
     this.endVisit();
     this.route = route;
     const visit = this.visit;
@@ -183,7 +184,12 @@ export class AdminSitePage extends HTMLElement {
     await this.catalog.ensure(START_UP_LISTS);
     if (visit !== this.visit) return false;
     const page = /** @type {SitePageElement} */ (this);
-    return (await page.openSite(route.id || "", false, false, false)) === true;
+    const refresh =
+      history.state?.returnScroll !== undefined ||
+      new URLSearchParams(location.search).has("fix");
+    return (
+      (await page.openSite(route.id || "", false, refresh, false)) === true
+    );
   }
 
   /** Kept per Site, since saves and section links drop the return query. @param {string} siteId */

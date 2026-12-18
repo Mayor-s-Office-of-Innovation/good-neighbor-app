@@ -1,3 +1,4 @@
+import { returnAfterSave } from "../../management-return.js";
 // Admin user and My profile actions, mixed into <admin-users-page> so tests can mount it alone.
 import { actionFeedback } from "../../action-feedback.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -224,6 +225,8 @@ export const adminUserActions = {
             `/sites/${encodeURIComponent(draft.siteId)}?section=compliance`,
           );
         } else {
+          syncDirtyForm(profileForm, true);
+          if (returnAfterSave(this)) return;
           this.render();
           this.querySelector("h1")?.focus();
         }

@@ -1,3 +1,4 @@
+import { actionRequired } from "../../action-required.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import {
   normalizeTrainingValue,
@@ -35,7 +36,7 @@ export function walkInFields() {
       (field) => `<div data-walk-in-record="${field}" hidden>
     <wa-input type="search" label="${h(t(`training.${field}`))}" autocomplete="off"
       aria-controls="walk-in-${field}-results" data-record-search></wa-input>
-    <p role="status" class="muted" data-record-status></p>
+    <div role="status" class="muted" data-record-status></div>
     <ul class="training-list" id="walk-in-${field}-results" data-record-results></ul>
     <div class="training-actions" data-record-actions>
       <button type="button" class="btn-secondary" aria-haspopup="dialog" data-record-browse>${h(t("training.browseRecords"))}</button>
@@ -242,7 +243,7 @@ export function bindWalkInRecords(
     if (!query || !canCreate()) return;
     const missingParent = missingCreateParent(field);
     if (missingParent) {
-      if (!hasMatches) status.textContent = t(missingParent);
+      if (!hasMatches) status.innerHTML = actionRequired(t(missingParent));
       return;
     }
     appendButton(list, t(labels[field]), create);

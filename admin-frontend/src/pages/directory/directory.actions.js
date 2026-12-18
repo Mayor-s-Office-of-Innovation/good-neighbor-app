@@ -93,7 +93,7 @@ export const directoryActions = {
       else params.delete(key);
     }
     const query = params.toString();
-    navigate(`/sites${query ? `?${query}` : ""}`);
+    this.commitDirectoryFilters(query);
   },
   /** @param {HTMLFormElement} form */
   filterManagers(form) {
@@ -105,6 +105,13 @@ export const directoryActions = {
       else params.delete(key);
     }
     const query = params.toString();
-    navigate(`/managers${query ? `?${query}` : ""}`);
+    this.commitDirectoryFilters(query);
+  },
+  /** @param {string} query */
+  commitDirectoryFilters(query) {
+    const path = location.pathname + (query ? "?" + query : "");
+    const app = this.closest("admin-app");
+    navigate(path, { state: { filtersApplied: true } });
+    app?.filters.changed();
   },
 };

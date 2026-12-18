@@ -225,6 +225,12 @@ export const adminApi = {
       method: "PUT",
       body: JSON.stringify(values),
     }),
+  saveFilters: (values) =>
+    adminFetch("/admin/v1/filters", {
+      method: "PUT",
+      keepalive: true,
+      body: JSON.stringify(values),
+    }),
   getSession: () => adminFetch("/admin/v1/session"),
   listAdminUsers: () => adminFetch("/admin/v1/admin-users"),
   lookupAdminInvitation: (email) =>
