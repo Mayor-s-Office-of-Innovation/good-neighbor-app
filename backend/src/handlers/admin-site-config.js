@@ -1,3 +1,9 @@
+import { cancelChangeWrites } from "../domain/cancel-requirement-change.js";
+import {
+  planChange,
+  resumedTerm,
+  cancelFuture,
+} from "../domain/requirement-schedule.js";
 import {
   assignmentPointerDelete,
   assignmentPointerPut,
@@ -30,7 +36,7 @@ import {
   siteAdminOnly,
   supervisorOnly,
 } from "../lib/admin-auth.js";
-import { pacificToday } from "../lib/pacific-dates.js";
+import { addDays, pacificToday } from "../lib/pacific-dates.js";
 import { complianceTermsExpiryGsi } from "./keys.js";
 
 /** Replace the Compliance managers assigned to one Site. */
@@ -199,9 +205,11 @@ export const createSiteTerms = (event) =>
     const underEnhancedMonitoring = reasons.includes("6");
     const requiredChecksPerDay = Number(body.requiredChecksPerDay);
     const siteManagerUserId = String(body.siteManagerUserId || "").trim();
-    // Periods always begin when they are saved. Keep the effective date
-    // server-owned so API callers cannot create unsupported scheduled terms.
-    const effectiveStart = pacificToday();
+    const today = pacificToday();
+    const changing = body.replaceVersionId !== undefined;
+    const effectiveStart = changing ? isoDate(body.effectiveStart) : today;
+    if (!effectiveStart || (!changing && body.returnToPrevious))
+      return jsonResponse(400, { error: "invalid_terms_range" });
     const periodEnd = body.periodEnd ? isoDate(body.periodEnd) : "";
     const expiresOnExclusive = periodEnd ? nextIsoDate(periodEnd) : "";
     if (!reasons.length)
@@ -345,9 +353,25 @@ export const createSiteTerms = (event) =>
     if (!generatorDepartment) {
       return jsonResponse(409, { error: "generator_department_required" });
     }
-    const existing = (termsResult.Items ?? []).filter(
-      (item) => item.status !== "cancelled",
-    );
+    if (!changing && activeCompliancePeriod(termsResult.Items, today))
+      return jsonResponse(409, { error: "terms_write_conflict" });
+    const plan = changing
+      ? planChange(
+          termsResult.Items,
+          body,
+          today,
+          effectiveStart,
+          expiresOnExclusive,
+          site.latestComplianceTermsVersionId,
+        )
+      : null;
+    if (plan?.error)
+      return jsonResponse(plan.error === "terms_write_conflict" ? 409 : 400, {
+        error: plan.error,
+      });
+    const existing = (termsResult.Items ?? [])
+      .filter((item) => !plan?.future?.includes(item))
+      .filter((item) => item.status !== "cancelled");
     if (
       existing.some(
         (item) =>
@@ -367,16 +391,18 @@ export const createSiteTerms = (event) =>
     if (futureCollision) {
       return jsonResponse(409, { error: "terms_overlap" });
     }
-    const prior = existing
-      .filter(
-        (item) =>
-          String(item.effectiveStart) < effectiveStart &&
-          (!item.expiresOnExclusive ||
-            String(item.expiresOnExclusive) > effectiveStart),
-      )
-      .sort((a, b) =>
-        String(b.effectiveStart).localeCompare(String(a.effectiveStart)),
-      )[0];
+    const prior =
+      plan?.active ??
+      existing
+        .filter(
+          (item) =>
+            String(item.effectiveStart) < effectiveStart &&
+            (!item.expiresOnExclusive ||
+              String(item.expiresOnExclusive) > effectiveStart),
+        )
+        .sort((a, b) =>
+          String(b.effectiveStart).localeCompare(String(a.effectiveStart)),
+        )[0];
     const now = new Date().toISOString();
     const termsVersionId = randomUUID();
     const observedLatestVersion =
@@ -432,8 +458,23 @@ export const createSiteTerms = (event) =>
       createdAt: now,
       createdBy: actor,
       email,
+      ...(plan?.active
+        ? {
+            reviewRequired: true,
+            replaces: plan.active.termsVersionId,
+            ...(plan.resume
+              ? {
+                  resume: {
+                    effectiveStart: plan.resume,
+                    requiredChecksPerDay: plan.active.requiredChecksPerDay,
+                    periodEnd: plan.limit ? addDays(plan.limit, -1) : "",
+                  },
+                }
+              : {}),
+          }
+        : {}),
       letterInputs: {
-        confirmedOn: effectiveStart,
+        confirmedOn: today,
         siteName: String(site.name),
         leadProgramName: String(
           leadProgramResult.Item?.name || site.leadProgramName || "",
@@ -464,11 +505,14 @@ export const createSiteTerms = (event) =>
           UpdateExpression:
             "SET latestComplianceTermsVersionId = :version, complianceTermsUpdatedAt = :now, letterState = :dirty, compliance = :compliance, updatedAt = :now",
           ConditionExpression:
-            observedLatestVersion === undefined
-              ? "attribute_exists(pk) AND attribute_not_exists(latestComplianceTermsVersionId)"
-              : "attribute_exists(pk) AND latestComplianceTermsVersionId = :observedLatest",
+            "attribute_exists(pk) AND (attribute_not_exists(#status) OR #status <> :inactive) AND " +
+            (observedLatestVersion === undefined
+              ? "attribute_not_exists(latestComplianceTermsVersionId)"
+              : "latestComplianceTermsVersionId = :observedLatest"),
+          ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
             ":version": termsVersionId,
+            ":inactive": "inactive",
             ":now": now,
             ":dirty": "draft_pending",
             ":compliance": {
@@ -501,25 +545,47 @@ export const createSiteTerms = (event) =>
         pk: `SITE#${siteId}`,
         sk: `AUDIT#${now}#${termsVersionId}`,
         type: "siteAuditEvent",
-        eventType: "compliance_terms_created",
+        eventType: changing
+          ? "compliance_terms_changed"
+          : "compliance_terms_created",
         siteId,
         termsVersionId,
         actor,
         createdAt: now,
       }),
     ];
+    if (plan?.active) {
+      transaction.push(...cancelFuture(tableName, plan.future, now));
+      if (plan.resume)
+        transaction.push(
+          put(
+            resumedTerm(
+              plan.active,
+              terms,
+              randomUUID(),
+              plan.resume,
+              plan.limit,
+            ),
+          ),
+        );
+    }
     if (prior) {
       transaction.push({
         Update: {
           TableName: tableName,
           Key: { pk: String(prior.pk), sk: String(prior.sk) },
-          // The superseded version leaves the expiry index (GSI3): the sweep
-          // only closes a site's latest version, so it could never act on it.
           UpdateExpression:
-            "SET expiresOnExclusive = :expiry, updatedAt = :now REMOVE gsi3pk, gsi3sk",
+            "SET expiresOnExclusive = :expiry, periodEnd = :end, originalExpiryExclusive = :original, updatedAt = :now REMOVE gsi3pk, gsi3sk",
           ConditionExpression:
-            "attribute_not_exists(expiresOnExclusive) OR expiresOnExclusive > :expiry",
-          ExpressionAttributeValues: { ":expiry": effectiveStart, ":now": now },
+            "attribute_exists(pk) AND attribute_not_exists(endedAt) AND (attribute_not_exists(#status) OR #status <> :cancelled)",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":expiry": effectiveStart,
+            ":end": addDays(effectiveStart, -1),
+            ":now": now,
+            ":original": plan?.limit ?? prior.expiresOnExclusive ?? "",
+            ":cancelled": "cancelled",
+          },
         },
       });
     }
@@ -542,8 +608,50 @@ export const createSiteTerms = (event) =>
   });
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+export const cancelPendingSiteChange = (event) =>
+  siteAdminOnly(event, event.pathParameters?.siteId ?? "", async (body) => {
+    const siteId = event.pathParameters?.siteId ?? "";
+    const TableName = getDynamoTableName();
+    const [{ Item: site }, periods] = await Promise.all([
+      ddb.send(
+        new GetCommand({
+          TableName,
+          Key: { pk: `SITE#${siteId}`, sk: "#META" },
+          ConsistentRead: true,
+        }),
+      ),
+      readCompliancePeriods(siteId, TableName),
+    ]);
+    if (!site || site.status === "inactive")
+      return jsonResponse(404, { error: "site_not_found" });
+    const now = new Date();
+    const writes = cancelChangeWrites(
+      TableName,
+      site,
+      periods,
+      String(body.expectedLatestVersionId || ""),
+      pacificToday(now),
+      now.toISOString(),
+      adminPrincipal(event).subject,
+    );
+    if (writes) {
+      try {
+        await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
+        return jsonResponse(200, { cancelled: true });
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          error.name !== "TransactionCanceledException"
+        )
+          throw error;
+      }
+    }
+    return jsonResponse(409, { error: "terms_write_conflict" });
+  });
+
+/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const endSiteTerms = (event) =>
-  siteAdminOnly(event, event.pathParameters?.siteId ?? "", async () => {
+  siteAdminOnly(event, event.pathParameters?.siteId ?? "", async (body) => {
     const siteId = event.pathParameters?.siteId ?? "";
     const tableName = getDynamoTableName();
     const [siteResult, termsResult] = await Promise.all([
@@ -561,13 +669,34 @@ export const endSiteTerms = (event) =>
     const today = pacificToday();
     const active = activeCompliancePeriod(termsResult.Items ?? [], today);
     if (!active) return jsonResponse(409, { error: "no_active_checks_period" });
+    if (
+      (body.activeVersionId &&
+        body.activeVersionId !== active.termsVersionId) ||
+      ((body.expectedLatestVersionId ||
+        termsResult.Items.some(
+          (p) => p.status !== "cancelled" && p.effectiveStart > today,
+        )) &&
+        body.expectedLatestVersionId !==
+          siteResult.Item.latestComplianceTermsVersionId)
+    )
+      return jsonResponse(409, { error: "terms_close_conflict" });
     const now = new Date().toISOString();
     const actor = String(
       /** @type {any} */ (event.requestContext)?.authorizer?.jwt?.claims?.sub ??
         "central-admin",
     );
     try {
-      await closeComplianceTerms(siteResult.Item, active, today, now, actor);
+      await closeComplianceTerms(
+        siteResult.Item,
+        active,
+        today,
+        now,
+        actor,
+        termsResult.Items.filter(
+          (p) =>
+            p.effectiveStart > today && p.status !== "cancelled" && !p.endedAt,
+        ),
+      );
     } catch (error) {
       if (
         error instanceof Error &&
@@ -1107,7 +1236,22 @@ export const resendSiteLetter = (event) =>
         }),
       )
     ).Item;
-    if (!term || !activeCompliancePeriod([term]))
+    const today = pacificToday();
+    const scheduled =
+      term?.reviewRequired &&
+      !term.endedAt &&
+      term.status !== "cancelled" &&
+      (term.effectiveStart > today ||
+        (term.resume &&
+          (!term.resume.periodEnd || term.resume.periodEnd >= today)));
+    if (
+      !term ||
+      (body.termsVersionId && body.termsVersionId !== letter.termsVersionId) ||
+      (term.reviewRequired && body.termsVersionId !== term.termsVersionId) ||
+      (site?.latestComplianceTermsVersionId &&
+        site.latestComplianceTermsVersionId !== term.termsVersionId) ||
+      (!activeCompliancePeriod([term], today) && !scheduled)
+    )
       return jsonResponse(409, { error: "current_letter_required" });
     if (!term?.email)
       return jsonResponse(409, { error: "letter_email_unavailable" });
@@ -1133,9 +1277,13 @@ export const resendSiteLetter = (event) =>
               ConditionCheck: {
                 TableName,
                 Key: { pk: job.pk, sk: "#META" },
-                ConditionExpression: "complianceLetters.#current.s3Key = :key",
+                ConditionExpression:
+                  "complianceLetters.#current.s3Key = :key AND (attribute_not_exists(latestComplianceTermsVersionId) OR latestComplianceTermsVersionId = :version)",
                 ExpressionAttributeNames: { "#current": "current" },
-                ExpressionAttributeValues: { ":key": letter.s3Key },
+                ExpressionAttributeValues: {
+                  ":key": letter.s3Key,
+                  ":version": letter.termsVersionId,
+                },
               },
             },
             {

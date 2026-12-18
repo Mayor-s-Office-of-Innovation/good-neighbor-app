@@ -220,3 +220,46 @@ function event() {
     ],
   });
 }
+it("generates a future change for review without emailing the recipient", async () => {
+  const site = { Item: { latestComplianceTermsVersionId: "v1" } };
+  send
+    .mockResolvedValueOnce({ Item: { status: "dispatched", termsSk: "terms" } })
+    .mockResolvedValueOnce({
+      Item: {
+        ...term(),
+        effectiveStart: "2099-01-01",
+        periodEnd: "2099-01-07",
+        resume: { effectiveStart: "2099-01-08", requiredChecksPerDay: 2 },
+        reviewRequired: true,
+        email: { to: "test@example.org" },
+      },
+    })
+    .mockResolvedValueOnce(site)
+    .mockResolvedValueOnce(site)
+    .mockResolvedValue({});
+  await handler(event(), /** @type {any} */ ({}), () => {});
+  expect(putObject).toHaveBeenCalledTimes(2);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(
+    send.mock.calls.at(-1)?.[0].input.ExpressionAttributeValues[":completed"],
+  ).toBe("completed");
+});
+
+it("skips a queued review send after its pending change is cancelled", async () => {
+  send
+    .mockResolvedValueOnce({
+      Item: {
+        resend: true,
+        letter: { termsVersionId: "cancelled", reviewRequired: true },
+      },
+    })
+    .mockResolvedValueOnce({
+      Item: { latestComplianceTermsVersionId: "restored" },
+    })
+    .mockResolvedValueOnce({});
+  await handler(event(), /** @type {any} */ ({}), () => {});
+  expect(deliver).not.toHaveBeenCalled();
+  expect(
+    send.mock.calls[2][0].input.ExpressionAttributeValues[":superseded"],
+  ).toBe("superseded");
+});

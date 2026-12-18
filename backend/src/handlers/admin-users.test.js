@@ -1175,3 +1175,36 @@ describe("account filters", () => {
     expect(ddbSend).not.toHaveBeenCalled();
   });
 });
+
+it("defaults reminders on and stores only the caller’s account preference", async () => {
+  const { notifications } = await import("./admin-notifications.js");
+  const request = (method = "GET", body = {}) => {
+    const e = event(body);
+    return { ...e, requestContext: { ...e.requestContext, http: { method } } };
+  };
+  expect(
+    JSON.parse(String((await call(notifications, request())).body)),
+  ).toEqual({ expiryReminders: true });
+  expect(
+    (await call(notifications, request("PUT", { expiryReminders: false })))
+      .statusCode,
+  ).toBe(200);
+  expect(ddbSend.mock.calls.at(-1)?.[0].input.Item).toEqual({
+    pk: "ADMIN_NOTIFICATIONS#caller-sub",
+    sk: "#PREFERENCES",
+    expiryReminders: false,
+  });
+  expect(
+    (
+      await call(
+        notifications,
+        request("PUT", { expiryReminders: false, subject: "another" }),
+      )
+    ).statusCode,
+  ).toBe(400);
+  ddbSend.mockResolvedValueOnce({ Item: { expiryReminders: false } });
+  expect(
+    JSON.parse(String((await call(notifications, request())).body))
+      .expiryReminders,
+  ).toBe(false);
+});

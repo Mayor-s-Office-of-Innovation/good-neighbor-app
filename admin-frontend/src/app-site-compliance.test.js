@@ -141,6 +141,8 @@ describe("Site compliance", () => {
       "compliance-manager",
     );
     assert.equal($("[data-end-checks]").disabled, true);
+    assert.equal($("[data-change-checks]").disabled, true);
+    assert.equal($("[data-reuse-terms]").disabled, true);
     await click("[data-compliance-reason='3']");
     assert.equal($("#compliance-reasons-dialog").open, true);
   });
@@ -253,6 +255,67 @@ describe("Site compliance", () => {
     assert.deepEqual(errors, []);
   });
 
+  test("cancelling a pending change keeps the active requirement and never submits an end request", async () => {
+    const data = complianceData({ active: true });
+    Object.assign(data.terms[0], {
+      termsVersionId: "current",
+      periodEnd: "2026-10-15",
+      expiresOnExclusive: "2026-10-16",
+      originalExpiryExclusive: "2026-11-01",
+    });
+    data.sites[0].latestComplianceTermsVersionId = "next";
+    data.terms.unshift({
+      termsVersionId: "next",
+      siteId: "s1",
+      replaces: "current",
+      effectiveStart: "2026-10-16",
+      requiredChecksPerDay: 7,
+      createdAt: "2026-10-15T12:00:00Z",
+    });
+    const { api } = await openCompliance(data, (api) =>
+      api.on("POST", /^sites\/s1\/terms:cancel-change$/, () => {
+        data.terms.shift();
+        Object.assign(data.terms[0], {
+          periodEnd: "2026-10-31",
+          expiresOnExclusive: "2026-11-01",
+        });
+        data.sites[0].latestComplianceTermsVersionId = "current";
+        return { json: { cancelled: true } };
+      }),
+    );
+    const current = $("[data-change-checks]").closest("tr");
+    assert.ok(current.querySelector(".requirement-actions [data-end-checks]"));
+    assert.ok(!current.querySelector("[popovertarget]"));
+    for (const button of $$(".requirement-actions button")) {
+      assert.equal(button.textContent.trim(), "");
+      assert.ok(button.querySelector("wa-icon"));
+      const tip = $(`wa-tooltip[for="${button.id}"]`);
+      assert.ok(tip.textContent);
+      assert.equal(tip.textContent, button.getAttribute("aria-label"));
+    }
+    const upcoming = $("[data-cancel-pending-change]").closest("tr");
+    assert.ok(upcoming.textContent.includes("2026-10-16"));
+    assert.ok(!upcoming.querySelector("[data-end-checks]"));
+    await click("[data-end-checks]");
+    assert.equal(
+      $("#end-checks-period-copy").textContent,
+      t("admin.compliance.endWithChanges"),
+    );
+    await choose("cancel");
+    await click("[data-cancel-pending-change]");
+    assert.match($("#cancel-change-copy").textContent, /2026-10-31/);
+    await click('#cancel-change-dialog [value="cancel"]');
+    assert.equal(api.calls("POST", /terms:/).length, 0);
+    await click("[data-cancel-pending-change]");
+    await click('#cancel-change-dialog [value="confirm"]');
+    assert.deepEqual(api.calls("POST", /terms:cancel-change/)[0].body, {
+      expectedLatestVersionId: "next",
+    });
+    assert.equal(api.calls("POST", /terms:close/).length, 0);
+    assert.ok(missing("[data-cancel-pending-change]"));
+    assert.ok($("[data-end-checks]"));
+    assert.equal(toastCount(t("admin.toast.changeCancelled")), 1);
+  });
   test("ending the requirement asks first and reloads the Site", async () => {
     const data = complianceData({ active: true });
     const { api } = await openCompliance(data, (api) =>
@@ -286,6 +349,41 @@ describe("Site compliance", () => {
     assert.ok(!missing("[data-end-checks]"));
   });
 
+  test("changing a requirement previews its return and respects the original end date", async () => {
+    const data = complianceData({ active: true });
+    Object.assign(data.terms[0], {
+      termsVersionId: "active",
+      periodEnd: "2026-10-31",
+      expiresOnExclusive: "2026-11-01",
+    });
+    await openCompliance(data);
+    await click("[data-change-checks]");
+    assert.equal($("[name=terms-start]").value, "2026-10-16");
+    assert.equal($("[name=terms-checks-per-day]").value, "3");
+    assert.equal($(reason("3")).checked, true);
+    await fill("[name=terms-expiry]", "2026-10-20");
+    await click("[name=terms-return]");
+    assert.match($("[data-preview]").textContent, /2026-10-21/);
+    await fill("[name=terms-expiry]", "2026-11-15");
+    assert.equal($("[name=terms-return]").checked, false);
+    assert.equal($("[name=terms-return]").disabled, true);
+    await fill("[name=terms-start]", "2026-11-02");
+    assert.equal($(save).disabled, true);
+  });
+  test("reuses a legacy enhanced requirement without its dates", async () => {
+    await openCompliance(complianceData({ active: true }));
+    await click("[data-site-terms] summary");
+    for (const row of $$("[data-site-terms] tbody tr")) {
+      assert.ok(row.querySelector(".requirement-actions [data-reuse-terms]"));
+      assert.ok(
+        !row.querySelector(".requirement-actions .compliance-record-label"),
+      );
+    }
+    await click('[data-reuse-terms="2025-01-01"]');
+    assert.equal($(reason("6")).checked, true);
+    assert.equal($("[name=terms-checks-per-day]").value, "2");
+    assert.equal($("[name=terms-expiry]").value, "");
+  });
   test("period history lists past periods", async () => {
     await openCompliance(complianceData({ active: true }));
     const history = $("[data-site-terms]");
@@ -293,7 +391,7 @@ describe("Site compliance", () => {
       "Legacy period",
       t("admin.compliance.yes"),
       "2025-09-30",
-      "Until further notice",
+      "2025-06-01",
     ])
       assert.ok(history.textContent.includes(shown), shown);
   });
@@ -341,7 +439,10 @@ describe("Site compliance", () => {
       t("admin.fix.heading"),
     );
     assert.ok(warning.querySelector("wa-icon[slot=icon]"));
-    assert.equal(warning.nextElementSibling, $("[data-require-checks]"));
+    assert.equal(
+      warning.nextElementSibling.querySelector("[data-require-checks]"),
+      $("[data-require-checks]"),
+    );
     assert.equal(
       $("[data-require-checks]").getAttribute("aria-describedby"),
       warning.id,
@@ -385,6 +486,67 @@ describe("Site compliance", () => {
     assert.equal($(dialog).open, true);
     assert.equal($(reason("1")).checked, true);
   });
+
+  test.each([true, false])(
+    "clears the pending change and announces the review link once (immediate %s)",
+    async (immediate) => {
+      const data = complianceData({ active: true });
+      data.terms[0].termsVersionId = "old";
+      let ready = immediate;
+      await openCompliance(data, (api) => {
+        api.on("POST", /^sites\/s1\/terms$/, {
+          json: { terms: { termsVersionId: "new" }, jobId: "change" },
+        });
+        api.on("GET", /^sites\/s1\?view=status$/, () => ({
+          json: { items: [meta(data.sites[0], { letterState: "generated" })] },
+        }));
+        api.on("GET", /^sites\/s1\?view=letters$/, () => ({
+          json: {
+            items: [
+              meta(data.sites[0], {
+                letterState: ready ? "generated" : "draft_pending",
+                complianceLetters: {
+                  current: issuedLetters.current,
+                  ...(ready
+                    ? {
+                        upcoming: {
+                          termsVersionId: "new",
+                          reviewRequired: true,
+                          url: "https://example.org/new.pdf",
+                        },
+                      }
+                    : {}),
+                },
+              }),
+            ],
+          },
+        }));
+      });
+      await click("[data-change-checks]");
+      await click(save);
+      const toast = t("admin.toast.letterReadyForReview");
+      if (!immediate) {
+        assert.equal(
+          $("#compliance-save-status").textContent,
+          t("admin.compliance.pendingReview"),
+        );
+        assert.equal(toastCount(toast), 0);
+        ready = true;
+        await tick(1000);
+      }
+      assert.ok(missing("#compliance-save-status"));
+      assert.ok(
+        !$("admin-site-page").textContent.includes(
+          t("admin.compliance.pendingReview"),
+        ),
+      );
+      assert.equal(toastCount(toast), 1);
+      await openLetters();
+      await openLetters();
+      await tick(3000);
+      assert.equal(toastCount(toast), 1);
+    },
+  );
 
   test("saving a requirement polls until the letter is generated and emailed", async () => {
     const data = complianceData();
@@ -442,7 +604,13 @@ describe("Site compliance", () => {
       await tick(500);
     assert.ok($(letters).textContent.includes("Previous letter"));
     assert.ok(statusReads < 6);
+    assert.equal(
+      $("#compliance-save-status").textContent,
+      t("admin.letters.pending"),
+    );
     await untilToast(t("admin.letters.sent"));
+    assert.ok(missing("#compliance-save-status"));
+    assert.ok(!pageText().includes(t("admin.letters.pending")));
     assert.ok($(`${letters} tbody`).textContent.includes("site@example.org"));
     // Polling stops once the letter is sent, and the user hears about it once.
     const reads = statusReads;
@@ -504,6 +672,37 @@ describe("Site compliance", () => {
     await click("[data-resend-letter]");
     assert.match(api.calls("POST", /letter:resend/)[0].body.requestId, UUID);
     await untilToast(t("admin.toast.deliveryUncertain"));
+  });
+
+  test("an upcoming letter waits for an explicit send of the reviewed version", async () => {
+    const data = complianceData({ active: true });
+    data.sites[0].complianceLetters = {
+      current: issuedLetters.current,
+      upcoming: {
+        termsVersionId: "next",
+        reviewRequired: true,
+        url: "https://example.org/next.pdf",
+      },
+    };
+    const { api } = await openCompliance(data, (api) => {
+      api.on("GET", /^sites\/s1\?view=letters$/, {
+        json: { items: [meta(data.sites[0])] },
+      });
+      api.on("POST", /^sites\/s1\/letter:resend$/, {
+        json: { jobId: "reviewed" },
+      });
+    });
+    await openLetters();
+    assert.equal(
+      $(letters + " a").getAttribute("href"),
+      "https://example.org/next.pdf",
+    );
+    assert.equal(api.calls("POST", /letter:resend/).length, 0);
+    await click('[data-letter-version="next"]');
+    assert.equal(
+      api.calls("POST", /letter:resend/)[0].body.termsVersionId,
+      "next",
+    );
   });
 
   test("a refused resend can be retried with the same request ID", async () => {

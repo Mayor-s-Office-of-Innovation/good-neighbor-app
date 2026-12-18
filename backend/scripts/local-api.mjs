@@ -1,3 +1,4 @@
+import { notifications } from "../src/handlers/admin-notifications.js";
 import { trainingSession, trainingSessions } from "../src/handlers/training.js";
 import {
   getPolicyDraft,
@@ -222,6 +223,7 @@ import {
 import {
   assignSiteUser,
   createSiteTerms,
+  cancelPendingSiteChange,
   endSiteTerms,
   resendSiteLetter,
   getSitePerimeter,
@@ -495,6 +497,8 @@ const routes = [
     "/admin/v1/system-status/{siteId}/duplicates/{taskId}",
     getStatusDuplicate,
   ),
+  route("GET", "/admin/v1/notifications", notifications),
+  route("PUT", "/admin/v1/notifications", notifications),
   route("GET", "/admin/v1/profile", getMyProfile),
   route("PUT", "/admin/v1/profile", updateMyProfile),
   route("GET", "/admin/v1/policy/draft", getPolicyDraft),
@@ -584,6 +588,11 @@ const routes = [
   ),
   route("GET", "/admin/v1/sites/{siteId}/terms", listSiteTerms),
   route("POST", "/admin/v1/sites/{siteId}/terms", createSiteTerms),
+  route(
+    "POST",
+    "/admin/v1/sites/{siteId}/terms:cancel-change",
+    cancelPendingSiteChange,
+  ),
   route("POST", "/admin/v1/sites/{siteId}/terms:close", endSiteTerms),
   route("POST", "/admin/v1/sites/{siteId}/letter:resend", resendSiteLetter),
   route("GET", "/admin/v1/sites/{siteId}/perimeter", getSitePerimeter),

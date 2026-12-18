@@ -1,4 +1,5 @@
 import { deliverComplianceLetter } from "./deliver-compliance-letter.js";
+import { pacificToday } from "../lib/pacific-dates.js";
 import { activeCompliancePeriod } from "../lib/site-compliance.js";
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getComplianceLetterBucket, getConfig } from "../config.js";
@@ -26,6 +27,23 @@ export const handler = async (event) => {
       continue;
     }
     if (job.Item.resend) {
+      // A reviewed letter may have been queued just before its change was cancelled.
+      if (job.Item.letter?.reviewRequired && !job.Item.receipt) {
+        const { Item: site } = await ddb.send(
+          new GetCommand({
+            TableName: getConfig().dynamoTable,
+            Key: { pk: message.jobPk, sk: "#META" },
+            ConsistentRead: true,
+          }),
+        );
+        if (
+          site?.latestComplianceTermsVersionId !==
+          job.Item.letter.termsVersionId
+        ) {
+          await markJobSuperseded(message.jobPk, message.jobSk);
+          continue;
+        }
+      }
       await deliverComplianceLetter(job.Item, job.Item.email, job.Item.letter);
       continue;
     }
@@ -55,7 +73,7 @@ export const handler = async (event) => {
     }
     if (
       siteResult.Item?.latestComplianceTermsVersionId !== term.termsVersionId ||
-      !activeCompliancePeriod([term])
+      !canGenerate(term)
     ) {
       await ddb.send(
         new UpdateCommand({
@@ -99,13 +117,14 @@ export const handler = async (event) => {
       termsVersionId: term.termsVersionId,
       createdAt,
       status: "generated",
+      ...(term.reviewRequired ? { reviewRequired: true } : {}),
     };
     const saved = await saveCurrentLetter(message.siteId, term, letter);
     if (!saved) {
       await markJobSuperseded(message.jobPk, message.jobSk);
       continue;
     }
-    if (term.email) {
+    if (term.email && !term.reviewRequired) {
       await deliverComplianceLetter(job.Item, term.email, letter);
       continue;
     }
@@ -146,7 +165,7 @@ async function saveCurrentLetter(siteId, term, letter) {
     if (
       !site ||
       site.latestComplianceTermsVersionId !== term.termsVersionId ||
-      !activeCompliancePeriod([term])
+      !canGenerate(term)
     ) {
       return false;
     }
@@ -211,5 +230,16 @@ async function markJobSuperseded(jobPk, jobSk) {
         ":now": new Date().toISOString(),
       },
     }),
+  );
+}
+
+/** @param {Record<string,any>} term */
+function canGenerate(term) {
+  return (
+    !!activeCompliancePeriod([term]) ||
+    (term.reviewRequired &&
+      !term.endedAt &&
+      term.status !== "cancelled" &&
+      term.effectiveStart > pacificToday())
   );
 }

@@ -1,3 +1,10 @@
+import {
+  activeSiteTerms,
+  originalEnd,
+  schedulePreview,
+  shiftDay,
+  todayPacific,
+} from "./requirement-schedule.js";
 import { wrapPrerequisite } from "../../action-required.js";
 // Site compliance handlers, keyed by the control that starts each one.
 import { actionFeedback } from "../../action-feedback.js";
@@ -42,14 +49,16 @@ function syncPeriodFields(page) {
     .map((checkbox) => checkbox.value);
   const expiry = page.querySelector("[data-expiry-field]");
   const needsExpiry = selected.some((reason) => ["1", "6"].includes(reason));
-  expiry?.toggleAttribute("hidden", !needsExpiry);
+
   expiry?.toggleAttribute("required", needsExpiry);
   if (form instanceof HTMLFormElement) {
     const saveButton = /** @type {HTMLButtonElement | null} */ (
       form.querySelector("[data-save-button]")
     );
     if (saveButton) {
-      saveButton.disabled = Boolean(compliancePeriodValidationError(form));
+      saveButton.disabled =
+        !schedulePreview(form) ||
+        Boolean(compliancePeriodValidationError(form));
     }
     const error = /** @type {HTMLElement | null} */ (
       form.querySelector("[data-form-save-error]")
@@ -66,7 +75,7 @@ async function saveTerms(page, form, event) {
   event.preventDefault();
   const currentForm = asForm(form);
   const validationError = compliancePeriodValidationError(currentForm);
-  if (validationError) {
+  if (validationError || !schedulePreview(currentForm)) {
     return;
   }
   const saveButton = /** @type {HTMLButtonElement | null} */ (
@@ -180,9 +189,58 @@ async function saveTerms(page, form, event) {
     }
     if (saveButton) {
       saveButton.disabled = false;
-      saveButton.textContent = t("admin.letters.saveSend");
+      saveButton.textContent = t(
+        currentForm.dataset.replace
+          ? "admin.compliance.confirm"
+          : "admin.letters.saveSend",
+      );
     }
   }
+}
+
+/** @param {SitePageElement} page @param {string} [reuse] */
+function openPeriod(page, reuse) {
+  const dialog = page.querySelector("#new-checks-period-dialog");
+  const blocked = page.querySelector("#perimeter-checks-prerequisite-error");
+  if (blocked) {
+    blocked.scrollIntoView?.({ block: "center" });
+    blocked.querySelector("a")?.focus();
+    return;
+  }
+  const active = activeSiteTerms(page.state.siteTerms);
+  const source = reuse
+    ? page.state.siteTerms.find(
+        (term) =>
+          (term.termsVersionId || term.sk || term.effectiveStart) === reuse,
+      )
+    : active;
+  const field = (name) => dialog.querySelector('[name="' + name + '"]');
+  dialog.querySelector("[data-reuse-note]").hidden = !reuse;
+  const tomorrow = shiftDay(todayPacific(), 1);
+  if (field("terms-start")) field("terms-start").value = tomorrow;
+  if (field("terms-return")) field("terms-return").checked = false;
+  const end = active && !reuse ? originalEnd(active) : "";
+  field("terms-expiry").value = end && end >= tomorrow ? end : "";
+  field("terms-checks-per-day").value = String(
+    source?.requiredChecksPerDay ?? 3,
+  );
+  for (const check of dialog.querySelectorAll('[name="terms-reason"]')) {
+    check.checked = source
+      ? (source.reasons ?? []).map(String).includes(check.value) ||
+        (check.value === "6" && source.underEnhancedMonitoring === true)
+      : check.hasAttribute("checked");
+  }
+  const manager = field("terms-site-manager-id");
+  const recipient = source?.letterInputs?.siteManagerId;
+  const options = Array.from(manager.querySelectorAll("wa-option"));
+  manager.value = options.some((o) => o.value === recipient)
+    ? recipient
+    : options.length === 1
+      ? options[0].value
+      : "";
+  syncPeriodFields(page);
+  dialog.showModal();
+  dialog.querySelector("wa-checkbox")?.focus();
 }
 
 /** @type {Record<string, Record<string, SiteAction>>} */
@@ -195,10 +253,16 @@ export const siteComplianceEvents = {
         dialog.close();
       page.reasonsBackdropPressed = false;
     },
-    "[data-require-checks]": (page) => {
-      const dialog = page.querySelector("#new-checks-period-dialog");
-      dialog?.showModal();
-      dialog?.querySelector("wa-checkbox")?.focus();
+    "[data-require-checks]": (page) => openPeriod(page),
+    "[data-change-checks]": (page) => openPeriod(page),
+    "[data-reuse-terms]": (page, button) =>
+      openPeriod(page, button.dataset.reuseTerms),
+    "[data-cancel-pending-change]": (page, button) => {
+      const dialog = page.querySelector("#cancel-change-dialog");
+      dialog.dataset.version = button.dataset.cancelPendingChange;
+      dialog.returnValue = "";
+      dialog.showModal();
+      dialog.querySelector('[value="cancel"]')?.focus();
     },
     "[data-end-checks]": (page) => {
       const dialog = page.querySelector("#end-checks-period-dialog");
@@ -216,12 +280,17 @@ export const siteComplianceEvents = {
       button.dataset.requestId = requestId;
       const feedback = actionFeedback("admin.toast.letterResendQueued");
       try {
-        const queued = await adminApi.resendSiteLetter(siteId, requestId);
+        const queued = await adminApi.resendSiteLetter(
+          siteId,
+          requestId,
+          button.dataset.letterVersion,
+        );
         feedback.success("admin.toast.letterResendQueued", "info");
+        page.pendingDeliveryJob = queued.jobId;
         page.state.siteSaveMessage = t("admin.letters.resendQueued");
         page.letterResendPending = null;
         page.renderLetterStatus();
-        void page.refreshLetterEmails(siteId, queued.jobId);
+        void page.refreshLetterEmails(siteId, queued.jobId, feedback);
       } catch (error) {
         page.letterResendPending = null;
         feedback.failure(error);
@@ -268,6 +337,12 @@ export const siteComplianceEvents = {
   },
   input: { "#site-compliance-form": syncPeriodFields },
   close: {
+    "#cancel-change-dialog": (page, dialog) => {
+      if (dialog.returnValue === "confirm")
+        page
+          .cancelPendingSiteChange(dialog.dataset.version)
+          .catch((error) => page.reportError(error));
+    },
     "#end-checks-period-dialog": (page, dialog) => {
       if (dialog.returnValue === "confirm") {
         page.endSiteTerms().catch((error) => page.reportError(error));
@@ -289,6 +364,18 @@ export function prepareSiteCompliance(page) {
   syncPeriodFields(page);
   const session = page.session;
   const draft = session.complianceDraft;
+  if (
+    newPeriodDialog &&
+    !draft &&
+    new URLSearchParams(location.search).get("change") === "1"
+  ) {
+    const change = page.querySelector("[data-change-checks]");
+    if (change && !change.disabled)
+      requestAnimationFrame(() => {
+        if (change.isConnected && !change.disabled && !newPeriodDialog.open)
+          change.click();
+      });
+  }
   if (
     draft?.phase === "returning" &&
     page.state.site?.siteId === draft.siteId &&
@@ -316,6 +403,14 @@ export function prepareSiteCompliance(page) {
     }
     const form = page.querySelector("#site-compliance-form");
     if (form instanceof HTMLFormElement && newPeriodDialog) {
+      if (
+        form.dataset.replace !== draft.replaceVersionId ||
+        form.dataset.latest !== draft.latestVersionId
+      ) {
+        session.complianceDraft = null;
+        queueMicrotask(() => page.reportDraftRecovery());
+        return;
+      }
       restoreComplianceDraft(form, draft);
       // Web Awesome controls finish their internal render asynchronously.
       requestAnimationFrame(() => {

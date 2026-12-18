@@ -219,6 +219,12 @@ export const adminApi = {
       `/admin/v1/programs/${encodeURIComponent(programId)}/users/${encodeURIComponent(userId)}/devices:revoke`,
       { method: "POST", body: JSON.stringify({ confirmation }) },
     ),
+  getNotifications: () => adminFetch("/admin/v1/notifications"),
+  saveNotifications: (expiryReminders) =>
+    adminFetch("/admin/v1/notifications", {
+      method: "PUT",
+      body: JSON.stringify({ expiryReminders }),
+    }),
   getMyProfile: () => adminFetch("/admin/v1/profile"),
   updateMyProfile: (values) =>
     adminFetch("/admin/v1/profile", {
@@ -551,10 +557,10 @@ export const adminApi = {
       `/admin/v1/sites/${encodeURIComponent(siteId)}/users/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     ),
-  resendSiteLetter: (siteId, requestId) =>
+  resendSiteLetter: (siteId, requestId, termsVersionId = undefined) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/letter:resend`, {
       method: "POST",
-      body: JSON.stringify({ requestId }),
+      body: JSON.stringify({ requestId, termsVersionId }),
     }),
   listSiteTerms: (siteId) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/terms`),
@@ -563,8 +569,14 @@ export const adminApi = {
       method: "POST",
       body: JSON.stringify(values),
     }),
-  endSiteTerms: (siteId) =>
+  cancelPendingSiteChange: (siteId, expectedLatestVersionId) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/terms:cancel-change`,
+      { method: "POST", body: JSON.stringify({ expectedLatestVersionId }) },
+    ),
+  endSiteTerms: (siteId, expectedLatestVersionId, activeVersionId) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/terms:close`, {
+      body: JSON.stringify({ expectedLatestVersionId, activeVersionId }),
       method: "POST",
     }),
   replaceSiteComplianceManagers: (siteId, managerIds) =>

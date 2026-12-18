@@ -52,6 +52,7 @@ export function adminSettingsMenu(profileActive, account = null) {
     ${account ? `<span class="admin-nav__account-text"><strong>${escapeHtml(account.name)}</strong><span>${escapeHtml(account.role)}</span></span>` : ""}
     <div class="admin-settings-menu" id="admin-settings-menu" popover aria-label="${escapeHtml(t("admin.nav.account"))}">
       <a href="/profile" data-route ${profileActive ? 'aria-current="page"' : ""}><wa-icon name="user" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.profile.title"))}</span></a>
+      <a href="/notifications" data-route ${location.pathname === "/notifications" ? 'aria-current="page"' : ""}><wa-icon name="bell" aria-hidden="true"></wa-icon><span>${escapeHtml(t("admin.notifications.title"))}</span></a>
       <button id="clear-token" type="button"><wa-icon name="arrow-right-from-bracket" aria-hidden="true"></wa-icon><span>${escapeHtml(t("connection.accessDenied.signOut"))}</span></button>
     </div>
   </div>`;

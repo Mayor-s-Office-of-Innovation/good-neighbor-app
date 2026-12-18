@@ -506,3 +506,27 @@ test("a page clearing an error line that is already clear doesn't redraw <admin-
   $("admin-site-import-page").reportError(new Error(""));
   assert.equal(render.mock.calls.length, 0);
 });
+test("account notifications save immediately and restore the saved choice after a failure", async () => {
+  const { api } = await mountAdmin("/notifications", {
+    setup: (api) => {
+      api.on("GET", /^notifications$/, { json: { expiryReminders: true } });
+      api.on("PUT", /^notifications$/, { json: { expiryReminders: false } });
+    },
+  });
+  assert.equal($("#expiry-reminders").checked, true);
+  await click("#expiry-reminders");
+  assert.deepEqual(api.calls("PUT", /^notifications$/)[0].body, {
+    expiryReminders: false,
+  });
+  assert.equal(
+    $("#notification-status").textContent,
+    t("admin.notifications.saved"),
+  );
+  api.fail("PUT", /^notifications$/, 500, "failed");
+  await click("#expiry-reminders");
+  assert.equal($("#expiry-reminders").checked, false);
+  assert.equal(
+    $("#notification-status").textContent,
+    t("admin.notifications.failed"),
+  );
+});

@@ -87,7 +87,7 @@ export function projectSiteCompliance(site, periods, today = pacificToday()) {
       const term = letter.termsVersionId && byId.get(letter.termsVersionId);
       if (
         !term ||
-        term.effectiveStart > today ||
+        (term.effectiveStart > today && !term.reviewRequired) ||
         seen.has(letter.termsVersionId)
       )
         return [];
@@ -107,9 +107,23 @@ export function projectSiteCompliance(site, periods, today = pacificToday()) {
     });
   const current = active
     ? letters.find(
-        (letter) => letter.termsVersionId === active.termsVersionId,
+        (letter) =>
+          letter.termsVersionId ===
+          (active.scheduleVersionId ?? active.termsVersionId),
       ) || null
     : null;
+  const upcoming = letters.find(
+    (letter) =>
+      letter.effectiveStart > today &&
+      letter.termsVersionId === site.latestComplianceTermsVersionId,
+  );
+  const pending = valid.some(
+    (term) =>
+      term.reviewRequired &&
+      term.effectiveStart > today &&
+      term.termsVersionId === site.latestComplianceTermsVersionId &&
+      site.letterState === "draft_pending",
+  );
   return {
     compliance,
     compliancePeriods: valid
@@ -133,19 +147,24 @@ export function projectSiteCompliance(site, periods, today = pacificToday()) {
       .sort((a, b) => b.effectiveStart.localeCompare(a.effectiveStart)),
     complianceLetters: {
       current,
+      ...(upcoming ? { upcoming } : {}),
       past: letters
-        .filter((letter) => letter !== current)
+        .filter(
+          (letter) => letter !== current && letter.effectiveStart <= today,
+        )
         .sort((a, b) => b.effectiveStart.localeCompare(a.effectiveStart)),
     },
     // Do not describe an ended/superseded job as a current letter still being generated.
-    letterState: active
-      ? current
-        ? "generated"
-        : site.latestComplianceTermsVersionId === active.termsVersionId &&
-            site.letterState === "draft_pending"
-          ? "draft_pending"
-          : "none"
-      : "archived",
+    letterState: pending
+      ? "draft_pending"
+      : active
+        ? current
+          ? "generated"
+          : site.latestComplianceTermsVersionId === active.termsVersionId &&
+              site.letterState === "draft_pending"
+            ? "draft_pending"
+            : "none"
+        : "archived",
   };
 }
 

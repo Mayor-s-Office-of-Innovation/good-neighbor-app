@@ -365,6 +365,7 @@ resource "aws_lambda_function" "worker" {
 
   environment {
     variables = merge({
+      ADMIN_APP_URL               = var.cognito_admin_app_url
       DYNAMO_TABLE                = aws_dynamodb_table.app.name
       SQS_QUEUE_URL               = aws_sqs_queue.submissions.url
       S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket

@@ -14,6 +14,7 @@ const ROUTES = [
   ],
   ["provider-manager", /^\/provider-managers\/([^/]+)\/([^/]+)\/?$/],
   ["provider-managers", /^\/provider-managers\/?$/],
+  ["notifications", /^\/notifications\/?$/],
   ["profile", /^\/profile\/?$/],
   ["administrator-new", /^\/administrators\/new\/?$/],
   ["administrators", /^\/administrators\/?$/],

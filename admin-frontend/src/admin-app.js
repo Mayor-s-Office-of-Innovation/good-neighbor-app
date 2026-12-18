@@ -40,6 +40,7 @@ const ROUTE_PAGES = {
   training: "training-page",
   administrators: "admin-users-page",
   "administrator-new": "admin-users-page",
+  notifications: "admin-users-page",
   profile: "admin-users-page",
   policies: "policy-editor",
   "site-import": "admin-site-import-page",

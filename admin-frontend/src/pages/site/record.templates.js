@@ -64,7 +64,7 @@ export function siteSectionView(state, section, subview = "") {
   if (section === "oversight")
     return `${readOnly}${siteOversightView(state)}${state.siteSaveMessage ? `<p class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}`;
   if (section === "compliance") {
-    return `${readOnly}${siteComplianceSummaryView(state)}${state.siteSaveMessage ? `<p class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}${siteTermsView(state)}${siteLettersView(state)}${sitePerimeterView(state)}${complianceReasonsDialog()}`;
+    return `${readOnly}${siteComplianceSummaryView(state)}${state.siteSaveMessage ? `<p id="compliance-save-status" class="success" role="status">${escapeHtml(state.siteSaveMessage)}</p>` : ""}${siteTermsView(state)}${siteLettersView(state)}${sitePerimeterView(state)}${complianceReasonsDialog()}`;
   }
   if (section === "access") return readOnly + siteAccessView(state);
   if (section === "settings" && state.capabilities.createEntities === true)

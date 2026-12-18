@@ -808,6 +808,9 @@ export const getAdminSite = (event) =>
           ...item,
           complianceLetters: {
             current: await link(item.complianceLetters.current),
+            ...(item.complianceLetters.upcoming
+              ? { upcoming: await link(item.complianceLetters.upcoming) }
+              : {}),
             past: await Promise.all(
               (item.complianceLetters.past || []).map(link),
             ),

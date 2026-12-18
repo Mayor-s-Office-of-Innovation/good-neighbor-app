@@ -1,3 +1,4 @@
+import { cancelFuture } from "./requirement-schedule.js";
 import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
 import { ddb } from "../db.js";
@@ -10,13 +11,22 @@ import { complianceEmailClosing } from "./compliance-letter-email.js";
  * @param {string} today
  * @param {string} now
  * @param {string} actor
+ * @param {Record<string,any>[]} [future]
  */
-export async function closeComplianceTerms(site, term, today, now, actor) {
+export async function closeComplianceTerms(
+  site,
+  term,
+  today,
+  now,
+  actor,
+  future = [],
+) {
   const tableName = getDynamoTableName();
   const siteId = site.siteId;
   await ddb.send(
     new TransactWriteCommand({
       TransactItems: [
+        ...cancelFuture(tableName, future, now),
         ...(term.email?.to
           ? [
               {
@@ -78,7 +88,9 @@ export async function closeComplianceTerms(site, term, today, now, actor) {
                 ? { ":observedLetters": site.complianceLetters }
                 : {}),
               ":now": now,
-              ":version": term.termsVersionId,
+              ":version": future.length
+                ? site.latestComplianceTermsVersionId
+                : (term.scheduleVersionId ?? term.termsVersionId),
             },
           },
         },

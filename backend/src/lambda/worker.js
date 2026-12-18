@@ -1,3 +1,4 @@
+import { sendRequirementReminders } from "../workers/requirement-reminders.js";
 import { handler as updateMediaThumbnail } from "../workers/update-media-thumbnail.js";
 import { handler as sf311Job } from "../workers/sf311-job.js";
 import { expireComplianceTerms } from "../workers/expire-compliance-terms.js";
@@ -58,10 +59,14 @@ function pickHandler(body) {
 }
 
 /**
- * @param {import("aws-lambda").SQSEvent | import("aws-lambda").DynamoDBStreamEvent | { type: "expire_compliance_terms" }} event
+ * @param {import("aws-lambda").SQSEvent | import("aws-lambda").DynamoDBStreamEvent | { type: "expire_compliance_terms"|"requirement_reminders" }} event
  * @param {import("aws-lambda").Context} context
  */
 export const handler = async (event, context) => {
+  if ("type" in event && event.type === "requirement_reminders") {
+    await sendRequirementReminders();
+    return { batchItemFailures: [] };
+  }
   if ("type" in event && event.type === "expire_compliance_terms") {
     await expireComplianceTerms();
     return { batchItemFailures: [] };
