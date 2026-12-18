@@ -1748,6 +1748,7 @@
   "care.photo.expired": "Las fotos vencieron después de 30 días. El registro del trabajo sigue disponible.",
   "care.photo.limit": "Elige hasta 5 fotos JPEG, PNG o WebP, de un máximo de 10 MiB cada una y 25 MiB en total.",
   "care.photo.remove": "Eliminar foto {index}",
+  "care.photo.restoreError": "No pudimos recuperar tus fotos. Vuelve a agregarlas o guarda sin fotos.",
   "care.photo.unavailable": "No se pudieron cargar algunas fotos. Intenta abrir este registro de nuevo.",
   "care.queueLoadError": "Es posible que falten algunas subidas pendientes en esta lista. Vuelve a intentarlo.",
   "care.retry": "Intentar de nuevo",

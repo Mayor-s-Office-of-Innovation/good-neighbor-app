@@ -1748,6 +1748,7 @@
   "care.photo.expired": "照片已在 30 天後到期。工作紀錄仍可查看。",
   "care.photo.limit": "最多選擇 5 張 JPEG、PNG 或 WebP 照片，每張不超過 10 MiB，總共不超過 25 MiB。",
   "care.photo.remove": "移除照片 {index}",
+  "care.photo.restoreError": "無法還原您的照片。請重新加入照片，或直接儲存不含照片的紀錄。",
   "care.photo.unavailable": "部分照片無法載入。請重新開啟此紀錄。",
   "care.queueLoadError": "此清單可能缺少部分待上傳的項目。請重試。",
   "care.retry": "重試",

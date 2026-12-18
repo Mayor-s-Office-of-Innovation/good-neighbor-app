@@ -159,12 +159,13 @@ export class CareWorkView extends HTMLElement {
         )
           return;
         clearDraft();
+        const files = Array.isArray(record.files) ? record.files : null;
         draft = {
           ...record,
           editing: true,
-          error: "",
+          error: files ? "" : t("care.photo.restoreError"),
           payload: null,
-          files: record.files.map((entry) => ({
+          files: (files ?? []).map((entry) => ({
             ...entry,
             url: URL.createObjectURL(entry.file),
           })),
