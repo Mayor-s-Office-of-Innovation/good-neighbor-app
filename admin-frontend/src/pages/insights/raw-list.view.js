@@ -1,3 +1,5 @@
+import { bindDataNotes } from "./data-notes.js";
+import { bindFilterDrawer } from "./filter-drawer.js";
 // <insights-raw-list>: the Issues or Checks behind the numbers, filtered, grouped and exportable.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -93,6 +95,16 @@ class InsightsRawList extends HTMLElement {
         refreshFailed: "admin.insights.export.refreshFailed",
       },
     });
+    bindDataNotes(this);
+    bindFilterDrawer(
+      this,
+      () => ({ ...this.state.filters, siteIds: this.state.siteIds.join(",") }),
+      ({ siteIds, ...filters }) =>
+        this.refine((state) => {
+          state.siteIds = siteIds ? siteIds.split(",") : [];
+          Object.assign(state.filters, filters);
+        }),
+    );
     this.addEventListener("click", this.clicked);
     this.addEventListener("change", this.changed);
     this.jobSnapshotSynced = "";
@@ -173,6 +185,7 @@ class InsightsRawList extends HTMLElement {
       this.querySelector(`wa-select[data-filter="${name}"]`)
     );
     if (!select) return;
+    if (select.closest("dialog[open]")) value = select.value;
     select.innerHTML = optionsView(select.dataset.allLabel, options, value);
     select.value = value;
   }
@@ -509,22 +522,9 @@ class InsightsRawList extends HTMLElement {
     void this.load();
   }
 
-  /** Folded away on phones, so the list starts on the first screen. */
-  toggleFilters() {
-    const toggle = /** @type {HTMLElement} */ (
-      this.querySelector("#insights-filters-toggle")
-    );
-    const open = toggle.getAttribute("aria-expanded") !== "true";
-    toggle.setAttribute("aria-expanded", String(open));
-    this.querySelector("#insights-controls")?.toggleAttribute(
-      "data-open",
-      open,
-    );
-  }
-
   /** Clear filters changes state from outside the controls. */
   syncFilters() {
-    const toggle = this.querySelector("#insights-filters-toggle");
+    const toggle = this.querySelector("#insights-filters-toggle span");
     if (toggle) toggle.textContent = filtersToggleText(this.kind, this.state);
     for (const [name, value] of [
       ...Object.entries(this.state.filters),
@@ -545,14 +545,6 @@ class InsightsRawList extends HTMLElement {
       if (value !== this.state.group) this.refine((s) => (s.group = value));
       return;
     }
-    const filter = target.dataset?.filter;
-    if (filter === "siteIds") {
-      if (value !== this.state.siteIds.join(","))
-        this.refine((s) => (s.siteIds = value ? value.split(",") : []));
-      return;
-    }
-    if (filter && value !== this.state.filters[filter])
-      this.refine((s) => (s.filters[filter] = value));
   };
 
   /** @param {MouseEvent} event */
@@ -580,7 +572,6 @@ class InsightsRawList extends HTMLElement {
       return void this.loadMore();
     }
     if (control.id === "insights-retry") return void this.load();
-    if (control.id === "insights-filters-toggle") return this.toggleFilters();
     if (control.id === "insights-clear-filters")
       return this.refine((s) => {
         s.siteIds = [];

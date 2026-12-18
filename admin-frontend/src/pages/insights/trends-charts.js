@@ -21,6 +21,7 @@ const TOP = 16;
 
 /** @param {Point[]} points @param {Chart["kind"]} kind @param {string} metric */
 function plot(points, kind, metric) {
+  const source = t("admin.insights.origin.system");
   const categories = [
     ...new Set(
       points.flatMap(({ value }) => (Array.isArray(value) ? value : [])),
@@ -116,20 +117,22 @@ function plot(points, kind, metric) {
             ]
           : []),
       ];
-      const tooltipWidth = categorical ? 320 : endDay ? 220 : 150;
+      const tooltipWidth = categorical ? 320 : 220;
       const tooltipX = Math.max(
         8,
         Math.min(x(index) - tooltipWidth / 2, W - RIGHT - tooltipWidth),
       );
       return `<g class="trends__day-hover">
       <rect class="trends__day-target" role="img" tabindex="${index === 0 ? 0 : -1}"
-        aria-label="${escapeHtml([date, ...labels].join(" · "))}"
+        data-day="${escapeHtml(day)}" data-through="${escapeHtml(endDay ?? day)}" data-date="${escapeHtml(date)}"
+        aria-label="${escapeHtml([date, ...labels, source].join(" · "))}"
         x="${left + index * step}" y="${TOP}" width="${step}" height="${height - TOP}"/>
       <foreignObject class="trends__tooltip" aria-hidden="true" x="${tooltipX}" y="${TOP + 5}"
         width="${tooltipWidth}" height="${height}">
         <div class="trends__tooltip-content">
           <strong>${escapeHtml(date)}</strong>
           ${labels.map((label) => `<div>${escapeHtml(label)}</div>`).join("")}
+          <div class="trends__tooltip-source">${escapeHtml(source)}</div>
         </div>
       </foreignObject>
     </g>`;

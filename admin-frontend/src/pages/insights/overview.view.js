@@ -1,3 +1,5 @@
+import { bindDataNotes } from "./data-notes.js";
+import { bindFilterDrawer } from "./filter-drawer.js";
 // <insights-overview> draws its own parts, so typing in search keeps focus
 // while results update.
 import { t } from "../../../../frontend/src/i18n/i18n.js";
@@ -45,6 +47,7 @@ import {
 import {
   countText,
   filtersView,
+  overviewFiltersLabel,
   optionsView,
   overviewBarView,
   reportButtonText,
@@ -110,6 +113,12 @@ class InsightsOverview extends HTMLElement {
         refreshFailed: "admin.insights.report.refreshFailed",
       },
     });
+    bindDataNotes(this);
+    bindFilterDrawer(
+      this,
+      () => this.state,
+      (values) => this.refine(values),
+    );
     this.search = debounce(() => this.searchChanged(), 300);
     this.addEventListener("click", this.clicked);
     this.addEventListener("input", this.typed);
@@ -207,13 +216,16 @@ class InsightsOverview extends HTMLElement {
           this.querySelector(`wa-select[data-filter="${name}"]`)
         );
         if (!select) continue;
+        const selected = select.closest("dialog[open]")
+          ? select.value
+          : /** @type {any} */ (this.state)[name];
         select.innerHTML = optionsView(
           select.dataset.allLabel,
           options[/** @type {keyof typeof options} */ (name)],
-          /** @type {any} */ (this.state)[name],
+          selected,
           name === "managerId" ? this.me : "",
         );
-        select.value = /** @type {any} */ (this.state)[name];
+        select.value = selected;
       }
       /** @type {any} */ (this.closest("admin-app"))?.filters.validate(options);
       // Filled in place, so a user working in the table keeps their place.
@@ -434,6 +446,8 @@ class InsightsOverview extends HTMLElement {
 
   /** Clear filters and Show change state from outside the controls. */
   syncFilters() {
+    const toggle = this.querySelector("#insights-filters-toggle span");
+    if (toggle) toggle.textContent = overviewFiltersLabel(this.state);
     for (const button of this.querySelectorAll("[data-show]"))
       if (this.region("filters").contains(button))
         button.setAttribute(
@@ -444,6 +458,7 @@ class InsightsOverview extends HTMLElement {
     // The box the user is typing in already shows what they typed.
     if (search && document.activeElement !== search)
       search.value = this.state.q;
+    if (this.querySelector("#insights-filter-drawer[open]")) return;
     for (const name of OVERVIEW_FILTERS) {
       const select = /** @type {any} */ (
         this.querySelector(`wa-select[data-filter="${name}"]`)
@@ -469,13 +484,6 @@ class InsightsOverview extends HTMLElement {
     const target = /** @type {any} */ (event.target);
     // wa-input's clear button fires change without input.
     if (target.id === "insights-search") return this.search.schedule();
-    const filter = target.dataset?.filter;
-    if (filter) {
-      const value = String(target.value ?? "");
-      if (value === /** @type {any} */ (this.state)[filter]) return;
-      this.refine({ [filter]: value });
-      return;
-    }
     if (target.id === "insights-select-all")
       return this.selectAll(target.checked);
     const siteId = target.dataset?.selectSite;

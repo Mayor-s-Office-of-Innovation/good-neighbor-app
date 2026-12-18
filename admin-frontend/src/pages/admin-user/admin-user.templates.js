@@ -66,7 +66,7 @@ export function administratorView(users, state) {
     (user) =>
       statusFilter === "all" || adminUserLifecycleStatus(user) === statusFilter,
   );
-  return `<section class="panel" aria-labelledby="administrators-title">
+  return `<section class="panel admin-accounts" aria-labelledby="administrators-title">
     <a class="site-back-link" href="/sites" data-route><wa-icon name="chevron-left" aria-hidden="true"></wa-icon> ${escapeHtml(t("admin.breadcrumb.admin"))}</a>
     <div class="panel__head"><div><h1 id="administrators-title" tabindex="-1">Manage users</h1><p class="muted">Invite, suspend, reinstate, or manage user access.</p></div><button class="btn-primary" type="button" data-navigate="/administrators/new">${escapeHtml(t("admin.users.add"))}</button></div>
     ${directoryMode === "local" ? '<p class="admin-local-directory" role="note"><strong>Local test directory.</strong> Changes reset when the backend restarts, and no emails are sent.</p>' : ""}
@@ -79,7 +79,7 @@ export function administratorView(users, state) {
         <wa-option value="suspended">Suspended</wa-option>
       </wa-select>
     </div>
-    <div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
+    <div class="table-wrap"><table class="admin-accounts__table" role="table"><thead><tr>${accountColumns.map((key) => `<th scope="col">${escapeHtml(t(key))}</th>`).join("")}</tr></thead><tbody>
       ${filteredUsers.map(adminUserRow).join("")}
     </tbody></table></div>
     ${filteredUsers.length ? "" : '<p class="empty-state">No administrators match this status.</p>'}
@@ -135,23 +135,42 @@ export function adminInvitationError(error) {
   return t(key || "admin.users.failed");
 }
 
+const accountColumns = [
+  "admin.users.columnName",
+  "admin.users.columnEmail",
+  "admin.users.role",
+  "admin.users.columnStatus",
+  "admin.users.columnAction",
+];
+
 function adminUserRow(user) {
   const status = adminUserLifecycleStatus(user);
-  const statusLabel =
-    { active: "Active", invited: "Invited", suspended: "Suspended" }[status] ||
-    status;
+  const statusKey = {
+    active: "admin.users.statusActive",
+    invited: "admin.users.statusInvited",
+    suspended: "admin.users.statusSuspended",
+  }[status];
   const username = escapeHtml(user.username);
+  const account = user.email || user.username;
+  const action = (id, key) => {
+    const label = t(key);
+    return `<button class="${id === "suspend" ? "btn-danger" : "btn-secondary"}" type="button" data-admin-user-action="${id}" data-username="${username}" aria-label="${escapeHtml(t("admin.users.actionFor", { action: label, account }))}">${escapeHtml(label)}</button>`;
+  };
   const actions =
     status === "suspended"
-      ? `<button class="btn-secondary" type="button" data-admin-user-action="reinstate" data-username="${username}">${escapeHtml(t("admin.users.reinstate"))}</button>`
-      : `${
-          status === "invited"
-            ? `<button class="btn-secondary" type="button" data-admin-user-action="reinvite" data-username="${username}">Re-invite</button>`
-            : user.canResetPassword
-              ? `<button class="btn-secondary" type="button" data-admin-user-action="reset" data-username="${username}">Reset password</button>`
-              : ""
-        }<button class="btn-danger" type="button" data-admin-user-action="suspend" data-username="${username}">${escapeHtml(t("admin.users.suspend"))}</button>`;
-  return `<tr><td>${escapeHtml(user.name || "—")}</td><td>${escapeHtml(user.email)}</td><td class="admin-user-role"><wa-select aria-label="Role for ${escapeHtml(user.email)}" data-admin-role data-username="${username}" value="${escapeHtml(user.role)}"><wa-option value="compliance-manager">Manager</wa-option><wa-option value="compliance-supervisor">Supervisor</wa-option></wa-select></td><td>${escapeHtml(statusLabel)}</td><td><div class="admin-user-actions">${actions}</div></td></tr>`;
+      ? action("reinstate", "admin.users.reinstate")
+      : (status === "invited"
+          ? action("reinvite", "admin.users.reinvite")
+          : user.canResetPassword
+            ? action("reset", "admin.users.resetPassword")
+            : "") + action("suspend", "admin.users.suspend");
+  return `<tr>
+    <td>${escapeHtml(user.name || "—")}</td>
+    <td>${escapeHtml(account)}</td>
+    <td class="admin-user-role" data-label="${escapeHtml(t("admin.users.role"))}"><wa-select label="${escapeHtml(t("admin.users.roleFor", { account }))}" data-admin-role data-username="${username}" value="${escapeHtml(user.role)}"><wa-option value="compliance-manager">${escapeHtml(t("admin.users.managerRole"))}</wa-option><wa-option value="compliance-supervisor">${escapeHtml(t("admin.users.supervisorRole"))}</wa-option></wa-select></td>
+    <td data-label="${escapeHtml(t("admin.users.columnStatus"))}">${escapeHtml(statusKey ? t(statusKey) : status)}</td>
+    <td><div class="admin-user-actions">${actions}</div></td>
+  </tr>`;
 }
 
 function adminRoleHelpDialog() {

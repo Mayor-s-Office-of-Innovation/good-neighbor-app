@@ -1,3 +1,4 @@
+import { sectionStrip } from "../../section-strip.js";
 // HTML for the Site record page. siteSectionView picks which tab's template
 // to draw, and the new Site flow reuses siteTypeSelect.
 import { siteProviderPrograms } from "./site-program.js";
@@ -47,12 +48,14 @@ export function siteSectionNav(siteId, current, showAppSettings = false) {
     ["access", "App access"],
     ...(showAppSettings ? [["settings", t("admin.sites.appSettings")]] : []),
   ];
-  return `<nav class="entity-tabs" aria-label="Site sections">${sections
-    .map(
-      ([value, label]) =>
-        `<a href="/sites/${encodeURIComponent(siteId)}?section=${value}" data-route ${value === current ? 'aria-current="page"' : ""}>${label}</a>`,
-    )
-    .join("")}</nav>`;
+  return sectionStrip(
+    `<nav class="entity-tabs" aria-label="Site sections">${sections
+      .map(
+        ([value, label]) =>
+          `<a href="/sites/${encodeURIComponent(siteId)}?section=${value}" data-route ${value === current ? 'aria-current="page"' : ""}>${label}</a>`,
+      )
+      .join("")}</nav>`,
+  );
 }
 
 /** @param {AdminState} state @param {string} section @param {string} [subview] */

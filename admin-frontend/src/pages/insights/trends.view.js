@@ -1,11 +1,17 @@
 import { trendReportControl, trendReportButton } from "./trend-report.js";
 import { ACTIONS } from "../../../../frontend/src/domain/trend-series.js";
 import { savedTrend } from "../../filter-memory.js";
-import { severityGuide, sourceLabel } from "./issue-explanation.js";
+import { bindDataNotes } from "./data-notes.js";
+import { severityGuide } from "./issue-explanation.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
-import { periodApiParams, periodSearch, readPeriod } from "./insights-query.js";
+import {
+  periodApiParams,
+  periodOf,
+  periodSearch,
+  readPeriod,
+} from "./insights-query.js";
 import { reportSignInError, sessionOf } from "./insights-session.js";
 import {
   drawPeriodControl,
@@ -109,12 +115,14 @@ export class InsightsTrends extends HTMLElement {
       <div data-region="freshness">${freshnessView(null)}</div>
       ${periodAlertRow()}
       <section class="trends__scope" aria-label="${word("scope")}">
-        <div class="trends__scope-bar">
-          <span>${word("scope")}</span>
-          <strong data-region="count" aria-live="polite"></strong>
-          <div class="trends__pills" data-region="pills"></div>
-          <button type="button" id="trend-edit" class="btn-secondary" aria-haspopup="dialog"
-            aria-controls="trend-editor">${word("edit")}</button>
+        <div class="insights__crow trends__scope-bar">
+          <span class="insights__clabel">${word("scope")}</span>
+          <div class="insights__cbody">
+            <strong data-region="count" aria-live="polite"></strong>
+            <div class="trends__pills" data-region="pills"></div>
+            <button type="button" id="trend-edit" class="btn-secondary" aria-haspopup="dialog"
+              aria-controls="trend-editor">${word("edit")}</button>
+          </div>
         </div>
         <dialog id="trend-editor" class="trends__editor" aria-label="${word("scope")}">
           <div class="insights__ptabs" role="group" aria-label="${word("scope")}">
@@ -155,6 +163,7 @@ export class InsightsTrends extends HTMLElement {
       </section>
       ${trendReportButton()}
       <div data-region="results"></div>`;
+    bindDataNotes(this);
     this.report = trendReportControl(this);
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
@@ -164,6 +173,7 @@ export class InsightsTrends extends HTMLElement {
     this.addEventListener("change", this.changed);
     this.addEventListener("input", this.typed);
     this.addEventListener("keydown", this.chartKeydown);
+    this.addEventListener("focusin", this.selectPoint);
     drawPeriodControl(this, this.region("period"));
     this.drawScope();
     if (savedTrend(this)) {
@@ -183,6 +193,7 @@ export class InsightsTrends extends HTMLElement {
     this.removeEventListener("change", this.changed);
     this.removeEventListener("input", this.typed);
     this.removeEventListener("keydown", this.chartKeydown);
+    this.removeEventListener("focusin", this.selectPoint);
   }
 
   /** @param {string} name @returns {HTMLElement} */
@@ -503,6 +514,79 @@ export class InsightsTrends extends HTMLElement {
     add.disabled = !pending || pending + this.picks.siteIds.size > LIMIT;
   }
 
+  /** @param {import("../../../../frontend/src/domain/trend-series.js").Chart} chart */
+  chartView(chart) {
+    const { metric, points } = chart;
+    const plot = chartData(chart);
+    if (!this.reply || chart.unavailable || !points.length) return plot;
+    const method = ["actions", "resolution", "severity", "category"].includes(
+      metric,
+    )
+      ? `<details class="insights__explanation"><summary>${word("method")}</summary><p>${word(metric + "Method")}</p>${freshnessView(this.reply.meta, false)}</details>`
+      : "";
+    if (metric === "actions" || metric === "resolution") return plot + method;
+    const { siteIds, siteCount } = this.reply.scope ?? {};
+    if (!siteCount) return plot + method;
+    const scoped =
+      this.siteIds.size ||
+      Object.values(this.groups).some((values) => values.length);
+    const query = periodSearch(
+      this.period ?? periodOf(this.reply.meta.interval),
+    );
+    // A drilldown is temporary. Saved Raw filters must neither narrow it nor be overwritten.
+    query.set("fromTrend", "1");
+    if (scoped) {
+      if (siteIds?.length !== siteCount || siteCount > 100)
+        return plot + method + `<p>${word("narrow")}</p>`;
+      query.set("siteIds", siteIds.join(","));
+    }
+    const list =
+      metric === "checks"
+        ? "checks"
+        : metric === "care"
+          ? "proactive-care"
+          : metric.startsWith("complaints")
+            ? "complaints"
+            : "issues";
+    if (list === "checks") query.set("state", "completed");
+    if (list === "issues") query.set("group", "created");
+    if (list === "proactive-care" && this.careType)
+      query.set("activityType", this.careType);
+    if (query.toString().length > 4000)
+      return plot + method + `<p>${word("narrow")}</p>`;
+    return (
+      plot +
+      method +
+      `<div class="trends__records"><a data-route data-records href="/insights/raw/${list}?${h(query.toString())}">${word("records")}</a>
+    ${plot.includes("trends__day-target") ? `<span class="trends__muted" data-point-hint>${word("recordsHint")}</span><a data-route data-point-records hidden></a>` : ""}</div>`
+    );
+  }
+
+  /** @param {Event} event */
+  selectPoint = (event) => {
+    const point = event.target;
+    if (!(point instanceof Element) || !point.matches(".trends__day-target"))
+      return;
+    const region = point.closest("[data-trend-chart]");
+    const all = region?.querySelector("a[data-records]");
+    const link = region?.querySelector("a[data-point-records]");
+    if (
+      !(all instanceof HTMLAnchorElement) ||
+      !(link instanceof HTMLAnchorElement)
+    )
+      return;
+    const url = new URL(all.href);
+    url.searchParams.set("period", "custom");
+    url.searchParams.set("from", point.getAttribute("data-day") || "");
+    url.searchParams.set("to", point.getAttribute("data-through") || "");
+    link.href = url.pathname + url.search;
+    link.textContent = t("admin.insights.trend.recordsDate", {
+      date: point.getAttribute("data-date") || "",
+    });
+    region?.querySelector("[data-point-hint]")?.setAttribute("hidden", "");
+    link.hidden = false;
+  };
+
   drawCharts() {
     if (!this.reply) return;
     const { days, actionsAvailable } = this.reply;
@@ -520,7 +604,7 @@ export class InsightsTrends extends HTMLElement {
     );
     showLoaded(
       this.region("results"),
-      `<p class="trends__muted">${sourceLabel("system")} ${h(t("admin.insights.origin.metrics"))}</p><div class="trends__charts">${charts
+      `<div class="trends__charts">${charts
         .map((chart) => {
           const filter =
             chart.metric === "actions" || chart.metric === "resolution";
@@ -542,7 +626,7 @@ export class InsightsTrends extends HTMLElement {
             ? `<wa-select size="s" class="trends__chart-filter" data-trend-filter="care" label="${activityWord("activity.workType")}">${careOptions()}</wa-select>`
             : ""
         }
-        <div data-trend-chart="${chart.metric}">${chartData(chart)}</div>
+        <div data-trend-chart="${chart.metric}">${this.chartView(chart)}</div>
         </section>`;
         })
         .join("")}</div>`,
@@ -554,6 +638,19 @@ export class InsightsTrends extends HTMLElement {
           ? this.careType || "all"
           : (metric === "actions" ? this.action : this.resolutionAction) ||
             "all";
+    }
+    const { trendReturn, ...rest } = history.state ?? {};
+    if (trendReturn) {
+      history.replaceState(rest, "");
+      const chart = [...this.querySelectorAll("[data-trend-chart]")].find(
+        (el) => el.getAttribute("data-trend-chart") === trendReturn.metric,
+      );
+      const point = [
+        ...(chart?.querySelectorAll(".trends__day-target") ?? []),
+      ].find((el) => el.getAttribute("data-day") === trendReturn.day);
+      const target = point ?? chart?.querySelector("[data-records]");
+      if (target instanceof SVGElement || target instanceof HTMLElement)
+        target.focus();
     }
   }
 
@@ -612,6 +709,25 @@ export class InsightsTrends extends HTMLElement {
 
   /** @param {Event} event */
   clicked = (event) => {
+    this.selectPoint(event);
+    const records = /** @type {Element} */ (event.target).closest(
+      "[data-records],[data-point-records]",
+    );
+    if (records) {
+      const metric = records
+        .closest("[data-trend-chart]")
+        ?.getAttribute("data-trend-chart");
+      const day = records.hasAttribute("data-point-records")
+        ? new URL(
+            /** @type {HTMLAnchorElement} */ (records).href,
+          ).searchParams.get("from")
+        : null;
+      history.replaceState(
+        { ...history.state, trendReturn: { metric, day } },
+        "",
+      );
+      return;
+    }
     const button = /** @type {Element} */ (event.target).closest("button");
     if (!button) return;
     if (button.id === "trend-report") return this.report?.open();
@@ -708,7 +824,7 @@ export class InsightsTrends extends HTMLElement {
       );
       const region = this.querySelector('[data-trend-chart="care"]');
       this.remember();
-      if (region) region.innerHTML = chartData(chart);
+      if (region) region.innerHTML = this.chartView(chart);
       return;
     }
     if ((metric === "actions" || metric === "resolution") && this.reply) {
@@ -729,7 +845,7 @@ export class InsightsTrends extends HTMLElement {
           : '[data-trend-chart="resolution"]',
       );
       this.remember();
-      if (region && chart) region.innerHTML = chartData(chart);
+      if (region && chart) region.innerHTML = this.chartView(chart);
       return;
     }
     const group =

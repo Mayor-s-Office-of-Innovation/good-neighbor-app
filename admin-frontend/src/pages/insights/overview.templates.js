@@ -1,4 +1,6 @@
-import { severityGuide, sourceLabel } from "./issue-explanation.js";
+import { filterDrawer } from "./filter-drawer.js";
+import { sourceLabel } from "./issue-explanation.js";
+import { dataNotes } from "./data-notes.js";
 import {
   issuesWithDuePeriods,
   roundedOverduePercent,
@@ -69,7 +71,7 @@ export function optionsView(allLabel, options, selected, me = "") {
  * @param {{ label: string, me?: string }} named
  */
 export function select(name, allLabel, options, selected, { label, me = "" }) {
-  return `<wa-select data-filter="${name}" data-all-label="${escapeHtml(allLabel)}" aria-label="${escapeHtml(label)}" placeholder="${escapeHtml(allLabel)}" value="${escapeHtml(selected)}" size="s" pill>${optionsView(allLabel, options, selected, me)}</wa-select>`;
+  return `<wa-select data-filter="${name}" data-all-label="${escapeHtml(allLabel)}" label="${escapeHtml(label)}" placeholder="${escapeHtml(allLabel)}" value="${escapeHtml(selected)}" size="s">${optionsView(allLabel, options, selected, me)}</wa-select>`;
 }
 
 /** @param {string} key admin.insights.label.* @param {string} body @param {string} [help] */
@@ -110,15 +112,24 @@ export function filtersView(state, options, me = "") {
         ]
           .map((rule) => `<li>${escapeHtml(rule)}</li>`)
           .join("")}</ul>
+        ${sourceLabel("system")}
       </div>`,
     )}
-    ${controlRow(
-      "filter",
+    ${filterDrawer(
+      overviewFiltersLabel(state),
       `${select("managerId", t("admin.insights.filter.managerId"), options.managerId, state.managerId, { label: t("admin.insights.field.managerId"), me })}
       ${select("providerId", t("admin.insights.filter.providerId"), options.providerId, state.providerId, { label: t("admin.insights.field.providerId") })}
       ${select("department", t("admin.insights.filter.department"), options.department, state.department, { label: t("admin.insights.field.department") })}`,
     )}
   </div>`;
+}
+
+/** @param {OverviewState} state */
+export function overviewFiltersLabel(state) {
+  const count = OVERVIEW_FILTERS.filter((key) => state[key]).length;
+  return count
+    ? t("admin.insights.raw.filtersOn", { count })
+    : t("admin.insights.raw.filters");
 }
 
 /** @param {string} key */
@@ -208,7 +219,7 @@ function missingData(row) {
             fix && row.status !== "inactive"
               ? `<a href="${target}" data-route data-correction class="insights__chip" id="${id}" data-missing-reason="${reason}">${escapeHtml(t(key))}</a>`
               : `<span class="insights__chip" id="${id}" tabindex="0" data-missing-reason="${reason}">${escapeHtml(t(key))}</span>`;
-          return `${chip}<wa-tooltip for="${id}">${escapeHtml(t(`admin.insights.missingHelp.${reason}`))}</wa-tooltip>`;
+          return `${chip}<wa-tooltip for="${id}">${escapeHtml(t(`admin.insights.missingHelp.${reason}`))}${sourceLabel("system")}</wa-tooltip>`;
         })
         .join("")}</div>`
     : muted("admin.insights.none");
@@ -257,7 +268,10 @@ function siteRow(row, { selected, noData, siteHref, names }) {
 /** Outside the table, so a load leaves them in place. */
 export function overviewBarView() {
   return `<div class="insights__report-actions">
-    <p role="status" id="insights-count" class="visually-hidden"></p>
+    <div class="insights__result-context">
+      <p role="status" id="insights-count"></p>
+      ${dataNotes("overview")}
+    </div>
     ${jobButtonView("insights-report", t("admin.insights.report.button"))}
   </div>`;
 }
@@ -302,7 +316,8 @@ function columnHead(key, num, state) {
     ? helpTip(
         `insights-tip-col-${key}`,
         t(`admin.insights.col.${key}`),
-        t(`admin.insights.colHelp.${key}`),
+        t(`admin.insights.colHelp.${key}`) +
+          (key === "checks" ? " " + t("admin.insights.checkClosure") : ""),
         true,
       )
     : "";
@@ -343,9 +358,7 @@ export function resultsView({
   const selected = new Set(state.selected);
   const noData = noDataFor(reply.meta);
   if (!rows.length) return emptyView(reply, state);
-  return `<p class="muted" data-check-closure>${sourceLabel("system")} ${escapeHtml(t("admin.insights.checkClosure"))}</p>
-  ${severityGuide(true)}
-  <div class="table-wrap insights__table insights__table--overview" data-insights-table>
+  return `<div class="table-wrap insights__table insights__table--overview" data-insights-table>
     <table role="table">
       <caption class="visually-hidden">${escapeHtml(t("admin.insights.tableCaption", { period: periodLabel(interval) }))}</caption>
       <thead role="rowgroup"><tr role="row">

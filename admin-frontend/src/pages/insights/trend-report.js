@@ -1,3 +1,4 @@
+import { dataNotes } from "./data-notes.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml as h } from "../../dom.js";
 import { JobAction, jobButtonView } from "./job-action.js";
@@ -13,7 +14,7 @@ const buttonId = "trend-report";
  */
 const word = (key, values) => h(t("admin.insights.trend." + key, values));
 export const trendReportButton = () =>
-  `<div class="trends__report-actions">${jobButtonView(buttonId, t("admin.insights.report.button"))}</div>`;
+  `<div class="trends__report-actions">${dataNotes("trends")}${jobButtonView(buttonId, t("admin.insights.report.button"))}</div>`;
 
 /** Keep the report request independent of later edits to the page.
  * @param {import("./trends.view.js").InsightsTrends} view

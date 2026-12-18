@@ -399,11 +399,12 @@ function listView(list, reply, tile, issuesHref) {
  */
 export function siteTopView({ reply, details, hrefs }) {
   return `${concernsView(reply)}
-  <section class="insights__group" aria-labelledby="insights-contacts">
-    <h2 id="insights-contacts">${escapeHtml(t("admin.insights.contacts"))}${helpTip("insights-tip-contacts", t("admin.insights.contacts"), t("admin.insights.contactBasis"))}</h2>
+  <details class="insights__contact-details">
+    <summary id="insights-contacts">${escapeHtml(t("admin.insights.contacts"))}<span class="insights__warn">${escapeHtml(t("admin.insights.col.missingData"))}</span></summary>
+    <div class="insights__group">${helpTip("insights-tip-contacts", t("admin.insights.contacts"), t("admin.insights.contactBasis"), false, "staff")}
     <div class="insights__contacts" data-region="contacts">${contactsView({ reply, details })}</div>
     <p><a href="${escapeHtml(hrefs.contacts)}" target="_blank" rel="noopener" id="insights-edit-contacts">${escapeHtml(t("admin.insights.editContacts"))} <span aria-hidden="true">↗</span></a></p>
-  </section>`;
+  </div></details>`;
 }
 
 /**

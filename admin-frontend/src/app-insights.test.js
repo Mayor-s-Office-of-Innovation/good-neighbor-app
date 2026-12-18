@@ -144,7 +144,26 @@ test("Trend scope changes only apply on confirmation and Cancel preserves the sc
         const reply = api.reply(request);
         return {
           ...reply,
-          json: { ...reply.json, days: [], actionsAvailable: true },
+          json: {
+            ...reply.json,
+            scope: { siteCount: 1, siteIds: ["s1"] },
+            days: [
+              {
+                day: "2026-10-02",
+                checks: 1,
+                issues: 2,
+                severity: 3,
+                categories: [],
+                actions: {},
+                resolutionHours: null,
+                resolutionByAction: {},
+                care: {},
+                complaints: 0,
+              },
+            ],
+            actionsAvailable: true,
+            activityStart: "2026-10-01",
+          },
         };
       });
     },
@@ -166,6 +185,19 @@ test("Trend scope changes only apply on confirmation and Cancel preserves the sc
     neighborhood: ["Mission"],
   });
 
+  for (const metric of [
+    "checks",
+    "issues",
+    "category",
+    "severity",
+    "care",
+    "complaints",
+  ]) {
+    const link = $(`[data-trend-chart="${metric}"] [data-records]`);
+    const url = new URL(link.getAttribute("href"), window.location.href);
+    assert.equal(url.searchParams.get("siteIds"), "s1");
+    assert.equal(url.searchParams.get("period"), "2026-10");
+  }
   await click("#trend-edit");
   await fill(checkbox, false);
   await click("#trend-cancel");
@@ -663,7 +695,9 @@ test("account filters restore per page, remove independently and reset on return
     setup: rememberedFilters,
   });
   assert.equal(new URLSearchParams(location.search).get("show"), "all");
-  await click('[data-drop-filter="show"]');
+  assert.ok(missing('[data-drop-filter="show"]'));
+  assert.ok(missing('[data-drop-filter="period"]'));
+  await click('[data-show="top"]');
   assert.equal(url(), "/insights?period=2026-09");
   await routeTo("/insights/raw/issues");
   assert.equal(url(), "/insights/raw/issues?issueStatus=open");

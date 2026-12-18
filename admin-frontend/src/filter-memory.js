@@ -7,6 +7,9 @@ import {
   filterPages as pages,
   filterFields as fields,
 } from "../../frontend/src/domain/admin-filters.js";
+const isTrendLink = () =>
+  location.pathname.startsWith("/insights/raw/") &&
+  new URLSearchParams(location.search).get("fromTrend") === "1";
 const pageKey = () => {
   const { name, id } = currentRoute();
   if (name === "system-status" && id === "checks") return "status-checks";
@@ -95,7 +98,7 @@ export function filterMemory(app, session) {
   function save(trend) {
     const page = pageKey(),
       filters = session.filters;
-    if (!filters || !page) return;
+    if (!filters || !page || isTrendLink()) return;
     const query = params().toString();
     const value = { query, ...(trend ? { trend } : {}) };
     const previous = filters[page];
@@ -134,17 +137,30 @@ export function filterMemory(app, session) {
       ".admin-user-filter, #policy-search, #insights-history-type, .status-filters, [data-progress-search], #directory-search, #insights-page .insights__controls, #insights-page .trends__scope, #insights-page [data-region=period]",
     );
     if (!host) return;
+    const toolbar = app.querySelector(".insights__filter-toolbar");
     let bar = app.querySelector("[data-filter-memory]");
     if (!bar) {
       bar = document.createElement("div");
       bar.setAttribute("data-filter-memory", "");
       bar.setAttribute("role", "group");
       bar.setAttribute("aria-label", t("admin.filters.active"));
-      host.after(bar);
+      if (toolbar) toolbar.append(bar);
+      else host.after(bar);
     }
     const search = params();
     const chips = [];
     for (const [key, value] of search) {
+      // Primary controls already show their values. Only summarize hidden fields.
+      if (
+        toolbar &&
+        !app.querySelector(`#insights-filter-drawer [data-filter="${key}"]`)
+      )
+        continue;
+      if (
+        key === "period" &&
+        app.querySelector("#insights-page [data-region=period]")
+      )
+        continue;
       if (["from", "to"].includes(key) || (key === "dir" && search.has("sort")))
         continue;
       if (
@@ -195,29 +211,19 @@ export function filterMemory(app, session) {
                 value ||
                 t("admin.filters.allManagers"));
       chips.push(
-        `<button class="btn-secondary" type="button" data-drop-filter="${h(key)}" aria-label="${h(t("admin.filters.remove", { name }))}">${h(name)} <span aria-hidden="true">×</span></button>`,
+        `<button class="btn-secondary" type="button" data-drop-filter="${h(key)}" aria-label="${h(t("admin.filters.remove", { name }))}">${h(name)}<wa-icon name="xmark" aria-hidden="true"></wa-icon></button>`,
       );
     }
     const trend = page === "insights-trends" && savedTrend(app);
-    if (trend)
-      for (const k of ["action", "resolutionAction", "careType"])
-        if (trend[k]) {
-          const select = app.querySelector(
-            `[data-trend-filter="${k === "action" ? "actions" : k === "careType" ? "care" : "resolution"}"]`,
-          );
-          const name =
-            Array.from(select?.querySelectorAll("option,wa-option") ?? []).find(
-              (o) => o.getAttribute("value") === trend[k],
-            )?.textContent || trend[k];
-          chips.push(
-            `<button type="button" class="btn-secondary" data-drop-filter="${k}" aria-label="${h(t("admin.filters.remove", { name }))}">${h(name)} ×</button>`,
-          );
-        }
-    bar.innerHTML =
-      chips.length || trend
-        ? chips.join("") +
-          `<button type="button" class="btn-text" data-drop-filter="*">${h(t("admin.filters.reset"))}</button>`
+    const reset =
+      chips.length ||
+      trend ||
+      (app.querySelector("#insights-page") && search.size)
+        ? `<button type="button" class="btn-text" data-drop-filter="*" aria-label="${h(t("admin.filters.reset"))}">${h(t("admin.filters.resetShort"))}</button>`
         : "";
+    const periodReset = toolbar && app.querySelector("[data-period-reset]");
+    if (periodReset) periodReset.innerHTML = reset;
+    bar.innerHTML = chips.join("") + (periodReset ? "" : reset);
   }
   return {
     restore() {
@@ -225,7 +231,8 @@ export function filterMemory(app, session) {
       remembered = new URLSearchParams();
       const page = pageKey();
       const saved = session.filters?.[page]?.query;
-      if (!page || !saved || history.state?.filtersApplied) return;
+      if (!page || !saved || isTrendLink() || history.state?.filtersApplied)
+        return;
       const current = new URLSearchParams(location.search);
       if (
         [...current.keys()].some(

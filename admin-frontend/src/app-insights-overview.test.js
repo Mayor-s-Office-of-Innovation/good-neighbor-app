@@ -189,7 +189,10 @@ test("a column header's ? explains it", async () => {
   );
   assert.equal(
     text("#insights-tip-col-response"),
-    t("admin.insights.colHelp.response"),
+    [
+      t("admin.insights.colHelp.response"),
+      t("admin.insights.origin.system"),
+    ].join(" "),
   );
 });
 
@@ -227,7 +230,9 @@ test("a filter narrows the table, goes in the URL and clears the selection", asy
   await fill('[data-select-site="s4"]', true);
   // Picks stay out of the URL, so a 1,000-Site pick can't overflow a link.
   assert.equal(url(), "/insights?period=2026-10&show=all");
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="managerId"]', "pm2");
+  await click("#insights-filter-apply");
   assert.equal(url(), "/insights?period=2026-10&show=all&managerId=pm2");
   assert.equal(lastOverviewCall(api).managerId, "pm2");
   assert.notDeepEqual(rows(), before);
@@ -262,7 +267,9 @@ test("a compliance manager finds their own name first in the Manager filter", as
   );
   assert.ok(missing("#insights-mine"));
   // Picking it shows their own Sites and keeps the choice in the URL; s4 is pm2's.
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="managerId"]', "pm1");
+  await click("#insights-filter-apply");
   assert.equal(url(), "/insights?period=2026-10&show=all&managerId=pm1");
   assert.equal(lastOverviewCall(api).managerId, "pm1");
   assert.deepEqual(rows(), ["s1", "s3", "s2"]);
@@ -297,9 +304,9 @@ test("a filter list that fails for another reason leaves the error line empty", 
   assert.equal(pageError(), "");
 });
 
-test("Overview keeps the results count for announcements and omits the toolbar date range", async () => {
+test("Overview shows and announces the results count and omits the toolbar date range", async () => {
   await mountAdmin("/insights?period=2026-10", { insights: true });
-  assert.ok($("#insights-count").classList.contains("visually-hidden"));
+  assert.ok(!$("#insights-count").classList.contains("visually-hidden"));
   assert.ok(missing("[data-insights-interval]"));
   assert.doesNotMatch(text("insights-overview"), /version|rulebook/i);
 });
@@ -345,9 +352,7 @@ test("the controls read Search, Period, Site status, then Filter", async () => {
   await mountAdmin("/insights", { insights: true });
   assert.deepEqual(
     $$("[data-control-label]").map((l) => l.textContent),
-    ["search", "period", "status", "filter"].map((k) =>
-      t(`admin.insights.label.${k}`),
-    ),
+    ["search", "period", "status"].map((k) => t(`admin.insights.label.${k}`)),
   );
   assert.deepEqual(
     $$("[data-region='filters'] [data-show]").map((b) => b.dataset.show),
@@ -813,7 +818,9 @@ test("a refused custom period keeps the period shown for the next filter", async
   await fill("#insights-period-from", "2026-09-10");
   await fill("#insights-period-to", "2026-09-01");
   await click("#insights-period-apply");
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="managerId"]', "pm2");
+  await click("#insights-filter-apply");
   assert.equal(url(), "/insights?period=2026-08&managerId=pm2");
 });
 
@@ -1252,7 +1259,9 @@ test("changing a filter keeps the old rows until the new ones arrive, so the pag
   });
   const before = rows();
   hold = true;
+  await click("#insights-filters-toggle");
   await fill('wa-select[data-filter="managerId"]', "pm2");
+  await click("#insights-filter-apply");
   assert.deepEqual(rows(), before);
   assert.ok(missing('[role="status"] wa-spinner'));
   held.release();

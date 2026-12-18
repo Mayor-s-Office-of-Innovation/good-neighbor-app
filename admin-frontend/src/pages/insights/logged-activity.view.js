@@ -1,3 +1,5 @@
+import { bindDataNotes } from "./data-notes.js";
+import { bindFilterDrawer, filterDrawer } from "./filter-drawer.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { adminApi } from "../../services/admin-api.js";
@@ -62,15 +64,13 @@ class InsightsLoggedActivity extends HTMLElement {
       <div data-region="freshness">${freshnessView(null)}</div>
       <div data-region="tabs">${rawTabsView(this.kind, carriedQuery(location.search))}</div>
       <div class="insights__controls">${periodAlertRow()}
-        <div class="insights__crow">
-          <span class="insights__clabel">${activityWord("label.filter")}</span>
-          <div class="insights__cbody">
-            <wa-select size="s" pill id="activity-site" label="${activityWord("col.site")}"><wa-option value="all">${activityWord("activity.allSites")}</wa-option></wa-select>
-            ${this.kind === "proactive-care" ? `<wa-select size="s" pill id="activity-type" label="${activityWord("activity.workType")}">${careOptions()}</wa-select>` : ""}
-          </div>
-        </div>
+        ${filterDrawer(
+          this.filterLabel(),
+          `<wa-select size="s" data-filter="siteIds" data-empty="all" id="activity-site" label="${activityWord("col.site")}"><wa-option value="all">${activityWord("activity.allSites")}</wa-option></wa-select>
+            ${this.kind === "proactive-care" ? `<wa-select size="s" data-filter="activityType" data-empty="all" id="activity-type" label="${activityWord("activity.workType")}">${careOptions()}</wa-select>` : ""}`,
+        )}
       </div>
-      <div data-region="bar">${rawResultBarView()}</div>
+      <div data-region="bar">${rawResultBarView(this.kind)}</div>
       <div data-region="results"></div>
       <dialog id="activity-detail" class="places-modal" aria-labelledby="activity-detail-title">
         <div class="places-modal__card">
@@ -82,6 +82,7 @@ class InsightsLoggedActivity extends HTMLElement {
           <div data-complaint-content tabindex="0" aria-live="polite"></div>
         </div>
       </dialog>`;
+    bindDataNotes(this);
     const detail = /** @type {HTMLDialogElement} */ (
       this.querySelector("#activity-detail")
     );
@@ -101,7 +102,19 @@ class InsightsLoggedActivity extends HTMLElement {
     });
     this.unsubscribe = this.jobs.subscribe(() => this.drawExport());
     this.addEventListener("click", this.clicked);
-    this.addEventListener("change", this.changed);
+    bindFilterDrawer(
+      this,
+      () => Object.fromEntries(this.filters),
+      (values) => {
+        for (const [key, value] of Object.entries(values)) {
+          if (value) this.filters.set(key, value);
+          else this.filters.delete(key);
+        }
+        const label = this.querySelector("#insights-filters-toggle span");
+        if (label) label.textContent = this.filterLabel();
+        this.refresh();
+      },
+    );
     drawPeriodControl(this, this.region("period"));
     void this.load();
     void this.loadSites();
@@ -113,7 +126,6 @@ class InsightsLoggedActivity extends HTMLElement {
     this.unsubscribe?.();
     this.export?.destroy();
     this.removeEventListener("click", this.clicked);
-    this.removeEventListener("change", this.changed);
   }
 
   /** @param {string} id */
@@ -144,7 +156,13 @@ class InsightsLoggedActivity extends HTMLElement {
           )
           .join(""),
       );
-      site.value = this.filters.get("siteIds") ?? "all";
+      const selected = this.filters.get("siteIds") ?? "all";
+      if (selected.includes(","))
+        site.insertAdjacentHTML(
+          "beforeend",
+          `<wa-option value="${escapeHtml(selected)}">${escapeHtml(t("admin.insights.raw.siteCount", { count: selected.split(",").length }))}</wa-option>`,
+        );
+      if (!site.closest("dialog[open]")) site.value = selected;
       /** @type {any} */ (this.closest("admin-app"))?.filters.validate({
         siteIds: (reply.sites ?? []).map((/** @type {Row} */ row) => ({
           value: row.siteId,
@@ -443,23 +461,15 @@ class InsightsLoggedActivity extends HTMLElement {
     });
   };
 
-  /** @param {Event} event */
-  changed = (event) => {
-    const control = /** @type {{id: string, value: string}} */ (
-      /** @type {unknown} */ (event.target)
-    );
-    const key =
-      control.id === "activity-site"
-        ? "siteIds"
-        : control.id === "activity-type"
-          ? "activityType"
-          : "";
-    if (!key) return;
-    if (control.value && control.value !== "all")
-      this.filters.set(key, control.value);
-    else this.filters.delete(key);
-    this.refresh();
-  };
+  filterLabel() {
+    const count = [
+      "siteIds",
+      ...(this.kind === "proactive-care" ? ["activityType"] : []),
+    ].filter((key) => this.filters.get(key)).length;
+    return count
+      ? t("admin.insights.raw.filtersOn", { count })
+      : t("admin.insights.raw.filters");
+  }
 }
 
 if (!customElements.get("insights-logged-activity"))

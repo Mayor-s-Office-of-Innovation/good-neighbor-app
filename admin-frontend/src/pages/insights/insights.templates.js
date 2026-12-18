@@ -1,4 +1,5 @@
 // Shared, so Overview and Site insights show periods and data times alike.
+import { sourceLabel } from "./issue-explanation.js";
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
 import {
   formatDateTime,
@@ -173,8 +174,9 @@ export function contactWord(contact) {
  * @param {string} topic what it explains, for its button's name
  * @param {string | { title: string, body: string | string[], note?: string }[]} text already translated
  * @param {boolean} [compact] use the dashboard info icon
+ * @param {"staff" | "ai" | "system"} [source]
  */
-export function helpTip(id, topic, text, compact = false) {
+export function helpTip(id, topic, text, compact = false, source = "system") {
   const content =
     typeof text === "string"
       ? escapeHtml(text)
@@ -189,7 +191,7 @@ export function helpTip(id, topic, text, compact = false) {
           )
           .join("");
   // Anchor positioning keeps the bubble by its "?"; elsewhere it centres.
-  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><div id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}</div>`;
+  return `<button type="button" class="btn-plain insights__tip${compact ? " insights__tip--compact" : ""}" popovertarget="${id}" aria-label="${escapeHtml(t("admin.insights.helpFor", { topic }))}" style="anchor-name:--${id}">${compact ? '<wa-icon name="circle-info" aria-hidden="true"></wa-icon>' : "?"}</button><div id="${id}" popover class="insights__tip-body" data-help="${id}" style="position-anchor:--${id}">${content}\n${sourceLabel(source)}</div>`;
 }
 
 /** Says how old the data is and why counts may be short, so no one reads a gap as zero. @param {ReplyMeta | null} meta @param {boolean} [showQuality] */
@@ -224,7 +226,7 @@ export function dataQualityView(meta) {
       t("admin.insights.quality.undated"),
   ].filter((note) => typeof note === "string");
   return notes.length
-    ? `<p class="insights__quality" data-insights-quality role="note"><strong>${escapeHtml(t("admin.insights.quality.label"))}</strong> ${notes
+    ? `<p class="insights__quality" data-insights-quality role="note">${notes
         .map((note) => `<span>${escapeHtml(note)}</span>`)
         .join(" · ")}</p>`
     : "";
@@ -418,7 +420,7 @@ export function periodAlertRow() {
         <span class="insights__clabel" id="insights-label-period" data-control-label="period">${escapeHtml(t("admin.insights.label.period"))}</span>
         <button type="button" class="btn-plain insights__period-warning" id="insights-period-warning" aria-label="${escapeHtml(t("admin.insights.period.alerts"))}" aria-expanded="false" aria-controls="insights-period-alerts" hidden><wa-icon name="triangle-exclamation" aria-hidden="true"></wa-icon></button>
       </div>
-      <div class="insights__cbody"><div data-region="period"></div></div>
+      <div class="insights__cbody"><div data-region="period"></div><div data-period-reset></div></div>
       <div class="insights__period-alerts" id="insights-period-alerts" hidden></div>
     </div>`;
 }

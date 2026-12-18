@@ -6,21 +6,24 @@ const origin = (key) => h(t(`admin.insights.origin.${key}`));
 
 /** @param {"staff" | "ai" | "system"} kind */
 export const sourceLabel = (kind) =>
-  `<span class="insights__source" data-source-label="${kind}">${origin(kind)}</span>`;
+  `<span data-source-label="${kind}">${origin(kind)}</span>`;
 
-export function severityGuide(overview = false) {
+export function severityGuide() {
   return `<details class="insights__explanation" data-severity-guide>
     <summary>${h(t("admin.insights.guide.title"))}</summary>
-    ${overview ? `<p>${origin("ratings")}</p>` : ""}
-    <p>${h(t("admin.insights.guide.intro"))}</p>
+    ${severityExplanation()}
+  </details>`;
+}
+
+export function severityExplanation() {
+  return `<p>${h(t("admin.insights.guide.intro"))}</p>
     <ul>${["minor", "moderate", "severe"]
       .map(
         (band) =>
           `<li><strong>${h(t(`admin.insights.severityHelp.${band}`))}</strong> ${h(t(`admin.insights.guide.${band}`))}</li>`,
       )
       .join("")}</ul>
-    <p>${h(t("admin.insights.guide.note"))}</p>
-  </details>`;
+    <p>${h(t("admin.insights.guide.note"))}</p>`;
 }
 
 /** @param {Record<string, any>} issue */

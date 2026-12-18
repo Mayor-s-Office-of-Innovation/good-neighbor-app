@@ -238,12 +238,12 @@ test("each filter is named for what it filters, whatever value it shows", () => 
     assert.match(
       html,
       new RegExp(
-        `data-filter="${name}"[^>]*aria-label="${t(`admin.insights.field.${name}`)}"`,
+        `data-filter="${name}"[^>]*label="${t(`admin.insights.field.${name}`)}"`,
       ),
     );
   assert.ok(
     select("managerId", "All", [], "", { label: "Manager" }).includes(
-      'aria-label="Manager" placeholder="All"',
+      'label="Manager" placeholder="All"',
     ),
   );
 });
@@ -337,7 +337,7 @@ test("an Issue's Response heading has its ? and names each response fact", () =>
   assert.match(
     html,
     new RegExp(
-      `id="x-tip-response"[^>]*>${t("admin.insights.record.responseHelp")}<`,
+      `id="x-tip-response"[^>]*>${t("admin.insights.record.responseHelp")}\n<`,
     ),
   );
   for (const key of [

@@ -877,7 +877,10 @@ test("the Checks help names the Site's own number a day", async () => {
   // s1 owes 4 a day.
   assert.equal(
     checksHelp(),
-    t("admin.insights.activityHelp.completedPerimeterChecks", { min: 4 }),
+    [
+      t("admin.insights.activityHelp.completedPerimeterChecks", { min: 4 }),
+      t("admin.insights.origin.system"),
+    ].join(" "),
   );
 });
 
@@ -912,7 +915,10 @@ test("the Checks help names no number for a Site that owed no Checks", async () 
   });
   assert.equal(
     checksHelp(),
-    t("admin.insights.activityHelp.completedPerimeterChecksNoneOwed"),
+    [
+      t("admin.insights.activityHelp.completedPerimeterChecksNoneOwed"),
+      t("admin.insights.origin.system"),
+    ].join(" "),
   );
   assert.ok(!checksHelp().includes("null"));
   assert.ok(
