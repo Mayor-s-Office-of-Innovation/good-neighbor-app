@@ -201,6 +201,17 @@ export const adminApi = {
     }),
   getSystemStatus: (signal) =>
     adminFetch("/admin/v1/system-status", { signal }),
+  recover311: (body, signal) =>
+    adminFetch("/admin/v1/system-status/recovery", {
+      signal,
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  get311Recovery: (cursor, signal) =>
+    adminFetch(
+      `/admin/v1/system-status/recovery${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+      { cache: "no-store", signal },
+    ),
   getStatusEntries: (site, kind, cursor) =>
     adminFetch(
       `/admin/v1/system-status/${encodeURIComponent(site)}/${kind}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,

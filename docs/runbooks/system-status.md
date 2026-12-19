@@ -6,9 +6,91 @@ All sites, including inactive sites and sites without a check requirement, are
 included. The page refreshes on entry, when the tab becomes visible, and every
 60 seconds while visible. Counts are operational observations, not uptime probes.
 
+## 311 recovery
+
+Open **System status → 311 Recovery** to review stored 311 failures. The view
+loads on entry and manual refresh. Search by site, category, task or job ID,
+service code, City SR number or source request ID. Expand a case for saved
+references, the current task state, suggested checks and a history of affected
+jobs. Original submissions load on request using the supervisor media endpoint.
+
+The supervisor-only `GET /admin/v1/system-status/recovery` reads five directory
+sites per page, including inactive sites. Each site query follows every page of
+`SF311_JOB#` rows across all dates. A case groups one site's jobs for one task.
+**Unresolved** includes failed, deferred, queued, running and unconfirmed work.
+**Resolved** distinguishes a successful retry from a decision recorded in the app.
+A later failure puts the task back in Unresolved and preserves prior outcomes.
+A linked SR awaiting a closure decision remains unresolved. Search filters both
+tabs. Job totals include archived attempts shown in case details.
+
+Expand a case to see the original failure and subsequent attempts. Authorized
+operators also see **Recovery decisions** for that site and task, including the
+action, operator ID, decision time, affected jobs and recorded worker result.
+The site's task status is independent of whether the recovery was resolved.
+
+The full-read timestamp records when the browser finished all pages. Individual
+reads are consistent but the directory can change during pagination. Missing
+tasks remain visible. Ordinary pending jobs and inline failures without a saved
+job are outside this view. A saved retry alone cannot establish queue membership
+or City status. See the [311 runbook](sf311.md) before reconciliation.
+
+### Following a retry
+
+The visible inbox checks active recovery jobs in batches of up to 25 every
+10 seconds. Only those jobs are polled. Use refresh for newly reported cases.
+On a read failure, the last known status stays visible with a warning.
+
+| Row status | Persisted evidence |
+| --- | --- |
+| Awaiting recovery | A failed or retrying job without an active dashboard retry. |
+| Retry queued | The new recovery job was committed. Dispatch alone does not confirm delivery. |
+| Retrying | The worker reserved its attempt and has no terminal result yet. |
+| Resolved by retry | The worker completed with a submitted result for the approved target. The row shows the specific outcome, SR and result time in Pacific time. |
+| Resolved in the app | A verified local decision finished the affected jobs without another City request. |
+| Retry failed | The worker recorded a failure. Review the reason before choosing another action. An unconfirmed send requires City verification. |
+| Outcome unavailable | A completed job lacks matching evidence. Check the underlying records before taking action. |
+
+### Review and confirm a decision
+
+Reading the inbox requires supervisor access. Decisions and decision history
+also require the `sf311-recovery` group and an authenticated subject. Deploy
+the updated worker and API before granting either environment's recovery
+group to approved supervisors. Terraform creates the group without members.
+The loopback debug supervisor includes both permissions.
+
+1. Expand the case, inspect the original evidence and look up both open and
+   closed City records by SR, source request ID, time, location and category.
+   A missing feed entry or address match alone cannot establish absence.
+2. Choose **Recover** in the case header. If it is absent, expand the case for the reason. The server checks current task, job, lease and filing
+   evidence. A busy case must be refreshed later. Mixed, manual, simulated
+   or uncertain recovery attempts may have no available actions. Close the dialog
+   to leave a case unresolved. Closing records no decision and existing retries
+   can continue.
+3. Choose the action supported by the evidence. Review the target and effect, then confirm once.
+   The app checks the current version before applying the decision. A changed case blocks the write. If the response is lost, check
+   **Recovery decisions** in the case details and refresh the list before taking another action.
+4. Verify any queued operation separately against job checkpoints and the City.
+   History shows the decision and the latest recorded worker outcome separately. Investigate
+   `recovery_unconfirmed` with 311 before any further attempt.
+
+| Decision | When to use it |
+| --- | --- |
+| Retire | Confirmed absent and completed or deleted. A rejected open test filing can also be retired after verifying the test site. Future silent filing is suppressed for that task. |
+| Link | The original unconfirmed creation has a verified SR. Completed or deleted tasks need a separate closure review. |
+| Retry filing | The issue is active, the cause has been addressed and 311 confirms absence. Reuses the original service code and source ID. Original photos may be sent. |
+| Retry photo | One missing photo is verified absent on an active SR. Only that photo is eligible. |
+| Resolve or cancel | An agency-owned SR is verified open and the issue was completed (reason 1) or deleted (reason 3). |
+| Record already closed | The City confirms the SR is closed. Preserves earlier attachment outcomes. |
+
+The recovery POST endpoint supports supervisor-only `status` reads.
+`options`, `preview`, `apply` and `history` require recovery permission. The confirmation button runs preview and apply automatically. Only apply writes. Queued actions require submission
+and silent filing to be enabled for the task's creation date. The worker
+reserves one attempt and checks the approved task snapshot before dispatch.
+There is no note replay, bulk redrive, or deletion of SQS messages.
+
 ## Global silent filing control
 
-System status has Status and Control tabs. Status retains the reporting views.
+System status has Status, Control and 311 Recovery tabs. Status retains the reporting views.
 Control lets Compliance supervisors enable or disable silent 311 filing for all
 Sites. The default is Enabled. Both changes require confirmation; disabling uses
 a destructive confirmation. Changes use an optimistic revision to prevent stale
@@ -34,6 +116,7 @@ is not automatically refreshed, so background reporting cannot discard edits.
 
 | View | Source and population | Window |
 | --- | --- | --- |
+| 311 recovery | Unresolved and resolved site/task groups, including archived jobs. Expand rows to inspect job IDs. | All retained dates, active recovery checks every 10 seconds |
 | Network activity | Distinct sites with at least one registered check photo or description, divided by all sites | Since Pacific midnight |
 | Analysis health | Final `analyzed` outcomes divided by `analyzed` plus `failed` outcomes for registered submissions; missing results are pending and excluded from the denominator | Submissions received since Pacific midnight |
 | Submissions | One registered artifact per photo or description; server `receivedAt`, never client capture time | Since Pacific midnight |
@@ -163,3 +246,13 @@ so activity arriving between views can change a total.
 | 5 | Capture time and device timezone could move activity into the wrong day. Submission time is server receipt, with Pacific day boundaries. | Recency | High | Resolved |
 | 6 | A new reporting installation or disabled duplicate matcher could appear to report trustworthy zeroes. Initialization gates and unavailable messages distinguish those states. | Headline fidelity | High | Resolved |
 | 7 | Independently scaled percentage charts or filled-in missing samples could mislead. Analysis charts use 0–100; missing samples remain gaps; submission charts share one scale. Color indicators also have text labels and hourly charts expose their values to assistive technology. | Visual clarity | Medium | Resolved |
+
+### Recovery review
+
+| # | Finding | Dimension | Severity | Status |
+| --- | --- | --- | --- | --- |
+| 1 | The inbox can contain several jobs per task. Separate case and job counts tie back to the [grouping logic](../../backend/src/handlers/system-status.js) and expandable job history. | Population integrity | High | Verified with multi-page fixtures |
+| 2 | Retry status alone cannot identify a dead-lettered message. The runbook explains queue and City uncertainty. [Recommendations](../../backend/src/domain/sf311-inbox.js) require verification. | Accuracy | High | Verified |
+| 3 | Reading only part of the directory could undercount failures. The view withholds counts on error and shows when the full read finished. | Recency | Medium | Verified in [browser tests](../../e2e/status-tests/system-status.spec.js) |
+| 4 | Completing an archived job could imply success. [Outcome checks](../../backend/src/domain/sf311-inbox.js) require a matching worker checkpoint and exclude superseded attempts. | Accuracy | High | Verified with handler and domain tests |
+| 5 | A queued decision can precede delivery or fail. Per-case decision and worker states and last-known status warnings preserve visibility. | Recency | High | Verified with browser tests |

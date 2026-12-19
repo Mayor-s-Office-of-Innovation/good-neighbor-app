@@ -231,7 +231,7 @@ test("local debug access works without Cognito tokens", async () => {
   assert.equal(f.redirects.length, 0);
   assert.equal(
     f.calls[0].init.headers["x-debug-groups"],
-    "compliance-supervisor",
+    "compliance-supervisor,sf311-recovery",
   );
 });
 

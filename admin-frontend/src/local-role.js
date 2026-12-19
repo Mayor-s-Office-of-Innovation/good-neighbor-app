@@ -37,7 +37,7 @@ export function localRoleHeaders(config) {
       "x-debug-last-name": "Manager",
     };
   return {
-    "x-debug-groups": "compliance-supervisor",
+    "x-debug-groups": "compliance-supervisor,sf311-recovery",
     "x-debug-sub": "local-admin",
   };
 }

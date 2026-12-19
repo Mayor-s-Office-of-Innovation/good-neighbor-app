@@ -21,7 +21,9 @@ import {
   putSystemControls,
 } from "../handlers/system-controls.js";
 import { listPendingGuidance } from "../handlers/pending-guidance.js";
+import { recover311 } from "../handlers/sf311-recovery.js";
 import {
+  get311Recovery,
   getSystemStatus,
   getStatusEntries,
   getStatusMedia,
@@ -354,6 +356,8 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "GET /admin/v1/providers": listProviders,
   "GET /admin/v1/system-controls": getSystemControls,
   "PUT /admin/v1/system-controls": putSystemControls,
+  "POST /admin/v1/system-status/recovery": recover311,
+  "GET /admin/v1/system-status/recovery": get311Recovery,
   "GET /admin/v1/system-status": getSystemStatus,
   "GET /admin/v1/system-status/{siteId}/{kind}": getStatusEntries,
   "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}":

@@ -1142,3 +1142,20 @@ describe("queued City notes (trigger: city_note)", () => {
     expect(jobStatus()).toEqual({ ":status": "abandoned" });
   });
 });
+
+it("flags an interrupted recovery for reconciliation without sending it again", async () => {
+  job.recoveryAction = "retry";
+  job.recoveryStartedAt = "2026-01-01T00:00:00Z";
+  await runJob(message);
+  expect(execute).not.toHaveBeenCalled();
+  expect(
+    send.mock.calls.some(([command]) =>
+      command.input.TransactItems?.some(
+        (/** @type {any} */ entry) =>
+          entry.Update?.ExpressionAttributeValues?.[":why"] ===
+          "recovery_unconfirmed",
+      ),
+    ),
+  ).toBe(true);
+  expect(lock.sf311Lease).toBeUndefined();
+});

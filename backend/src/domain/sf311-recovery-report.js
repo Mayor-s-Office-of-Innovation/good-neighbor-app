@@ -29,7 +29,11 @@ export function summarize311Recovery(items) {
     // equal timestamp prefer the task, which is written after checkpoints.
     const retained = [
       ...jobs
-        .filter((job) => (job.taskId || job.sk.split("#")[1]) === task.taskId)
+        .filter(
+          (job) =>
+            !job.recoveryDisposition &&
+            (job.taskId || job.sk.split("#")[1]) === task.taskId,
+        )
         .flatMap((job) => job.results || []),
       ...(task.appActionResults || []),
     ].sort((a, b) =>

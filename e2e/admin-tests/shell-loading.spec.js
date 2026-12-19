@@ -82,5 +82,5 @@ test("the local role switch reloads as the chosen role", async ({ page }) => {
       .map((request) => request.headers["x-debug-groups"]);
   // The reloaded page's session read can reach the mock after the load event.
   await expect.poll(() => roles().at(-1)).toBe("compliance-manager");
-  expect(roles()[0]).toBe("compliance-supervisor");
+  expect(roles()[0]).toBe("compliance-supervisor,sf311-recovery");
 });

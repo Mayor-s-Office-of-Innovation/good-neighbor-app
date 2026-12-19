@@ -10,7 +10,7 @@ const ROUTES = [
   ANALYTICS_ROUTE,
   [
     "system-status",
-    /^\/system-status(?:\/(network|analysis|submissions|checks|issues|actions|deletions|duplicates))?\/?$/,
+    /^\/system-status(?:\/(network|analysis|submissions|checks|issues|actions|deletions|duplicates|recovery))?\/?$/,
   ],
   ["provider-manager", /^\/provider-managers\/([^/]+)\/([^/]+)\/?$/],
   ["provider-managers", /^\/provider-managers\/?$/],

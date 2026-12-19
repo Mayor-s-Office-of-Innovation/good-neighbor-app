@@ -401,3 +401,36 @@ it("removes a code-21 failure after a confirmed submission of the same action", 
   expect(report.code21Failures).toEqual([]);
   expect(report.excludedCode21Results).toBe(0);
 });
+
+it("keeps retired jobs in counts without reopening their pending evidence", () => {
+  const action = {
+    code: "create_311_ticket",
+    payload: { executionTrigger: "task_created", serviceCodeOrAction: "1.2.3" },
+  };
+  const report = summarize311Recovery([
+    {
+      sk: "TASK#one",
+      taskId: "one",
+      status: "completed",
+      appActions: [action],
+    },
+    {
+      sk: "SF311_JOB#one#created",
+      taskId: "one",
+      status: "complete",
+      recoveryDisposition: "retire",
+      results: [
+        {
+          ...action,
+          status: "partial",
+          payload: {
+            ...action.payload,
+            tickets: [{ serviceCode: "1.2.3", creationState: "pending" }],
+          },
+        },
+      ],
+    },
+  ]);
+  expect(report.jobsRead).toBe(1);
+  expect(report.failures).toEqual([]);
+});
