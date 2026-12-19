@@ -79,6 +79,7 @@ const reasons = new Set([
   "sf311_creation_uncertain_requires_reconciliation",
   "sf311_attachment_uncertain_requires_reconciliation",
   "recovery_changed",
+  "recovery_exhausted",
   "recovery_unconfirmed",
   "note_delivery_unknown",
   "missing_location",

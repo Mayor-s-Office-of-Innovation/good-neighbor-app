@@ -314,7 +314,11 @@
 .recovery-progress:is([data-outcome="recovered"], [data-outcome="recorded"]) {
   color: #116637;
 }
-.recovery-progress:is([data-outcome="failed"], [data-outcome="unknown"]) {
+.recovery-progress:is(
+    [data-outcome="failed"],
+    [data-outcome="unknown"],
+    [data-outcome="stalled"]
+  ) {
   color: #a02121;
 }
 .recovery-result {

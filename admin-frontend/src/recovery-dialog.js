@@ -51,6 +51,10 @@ export async function openRecovery(inbox, item) {
       if (dialog.isConnected) done(data);
     } catch (err) {
       if (!dialog.isConnected) return;
+      if (err.message === "sr_identity_unconfirmed")
+        return error("linkMismatch");
+      if (err.message === "sr_lookup_unavailable")
+        return error("linkUnavailable");
       if (body.confirmation || err.status === 409) {
         render("review", "");
         error(err.status === 409 ? "changed" : "uncertain");
@@ -60,13 +64,15 @@ export async function openRecovery(inbox, item) {
       dialog.removeAttribute("aria-busy");
     }
   };
+  const actionLabel = (action) =>
+    action === "photo" && options.reconcilePhoto ? "checkPhoto" : action;
   function choose() {
     const actions = options.actions.filter((action) => action !== "defer");
     const choices = actions
       .map((action) =>
         button(
           "choose-" + action,
-          "decision." + action,
+          "decision." + actionLabel(action),
           action === "photo" ? "danger" : "secondary",
         ),
       )
@@ -80,11 +86,11 @@ export async function openRecovery(inbox, item) {
   function edit(action) {
     render(
       "confirmTitle",
-      `<p>${label("effect." + action)}</p>
+      `<p>${label("effect." + actionLabel(action))}</p>
       ${target(options)}
       ${action === "link" ? `<wa-input id="decision-sr" label="${label("sr")}" required></wa-input>` : ""}
-      <div class="recovery-actions"><button type="button" class="btn-secondary" data-step="cancel">${e(t("common.cancel"))}</button>${button("apply", "confirm." + action, "danger")}</div>`,
-      { action: t("admin.status.recovery.decision." + action) },
+      <div class="recovery-actions"><button type="button" class="btn-secondary" data-step="cancel">${e(t("common.cancel"))}</button>${button("apply", "confirm." + actionLabel(action), "danger")}</div>`,
+      { action: t("admin.status.recovery.decision." + actionLabel(action)) },
     );
     draft = { action, version: options.version };
   }

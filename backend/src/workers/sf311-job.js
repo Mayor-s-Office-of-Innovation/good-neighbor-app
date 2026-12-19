@@ -115,6 +115,44 @@ export const handler = async (event) => {
           taskId: message?.taskId,
         });
       }
+      // A preflight error on the last receive would otherwise leave the
+      // outbox dispatched forever. Never overwrite a reservation or a result.
+      if (
+        attempt >= MAX_FILING_ATTEMPTS &&
+        message?.jobPk === `SITE#${message?.siteId}` &&
+        typeof message?.jobSk === "string" &&
+        message.jobSk.startsWith(`SF311_JOB#${message.taskId}#recovery-`)
+      ) {
+        try {
+          await ddb.send(
+            new UpdateCommand({
+              TableName: getConfig().dynamoTable,
+              Key: { pk: message.jobPk, sk: message.jobSk },
+              ConditionExpression:
+                "attribute_exists(recoveryAction) AND attribute_not_exists(recoveryStartedAt) AND #s IN (:pending,:dispatched,:retry)",
+              UpdateExpression:
+                "SET #s = :failed, failureReason = :reason, recoveryFinishedAt = :now",
+              ExpressionAttributeNames: { "#s": "status" },
+              ExpressionAttributeValues: {
+                ":pending": "pending",
+                ":dispatched": "dispatched",
+                ":retry": "retry",
+                ":failed": "failed",
+                ":reason": "recovery_exhausted",
+                ":now": new Date().toISOString(),
+              },
+            }),
+          );
+        } catch (writeError) {
+          if (
+            !(
+              writeError instanceof Error &&
+              writeError.name === "ConditionalCheckFailedException"
+            )
+          )
+            console.error("Could not record exhausted 311 recovery");
+        }
+      }
       // The dispatcher invokes us with one record and reports this rejection as
       // a partial batch failure. Never acknowledge a failed visibility update.
       const config = getConfig();
@@ -320,8 +358,15 @@ export async function runJob(message, delivery = {}) {
                 TableName: tableName,
                 Key: jobKey,
                 UpdateExpression: "SET recoveryStartedAt = :now",
-                ConditionExpression: "attribute_not_exists(recoveryStartedAt)",
-                ExpressionAttributeValues: { ":now": now.toISOString() },
+                ConditionExpression:
+                  "attribute_not_exists(recoveryStartedAt) AND #s IN (:pending,:dispatched,:retry)",
+                ExpressionAttributeNames: { "#s": "status" },
+                ExpressionAttributeValues: {
+                  ":now": now.toISOString(),
+                  ":pending": "pending",
+                  ":dispatched": "dispatched",
+                  ":retry": "retry",
+                },
               },
             },
           ],

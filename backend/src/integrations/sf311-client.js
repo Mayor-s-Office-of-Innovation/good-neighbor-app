@@ -620,6 +620,9 @@ function serviceRequestRecord(data, srNum) {
     throw new Sf311Error("Invalid ticket result", { code: "invalid_response" });
   return {
     SRNum: srNum,
+    SourceRequestID: ticket.SourceRequestID,
+    SourceAgency: ticket.SourceAgency,
+    NatureofRequest: ticket.NatureofRequest,
     Current_Status: ticket.Current_Status,
     Status: ticket.Status,
     ResponsibleAgency:

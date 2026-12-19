@@ -207,6 +207,11 @@ export const adminApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  get311RecoveryCase: (siteId, taskId, signal) =>
+    adminFetch(
+      `/admin/v1/system-status/recovery?${new URLSearchParams({ siteId, taskId })}`,
+      { cache: "no-store", signal },
+    ),
   get311Recovery: (cursor, signal) =>
     adminFetch(
       `/admin/v1/system-status/recovery${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,

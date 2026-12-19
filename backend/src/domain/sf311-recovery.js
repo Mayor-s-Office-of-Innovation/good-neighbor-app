@@ -25,12 +25,19 @@ export function recoveryVersion(data) {
     .digest("hex");
 }
 
+/** Abandoned note and user-filing jobs have finished without delivery.
+ * Unknown states still block a new operation.
+ * @param {Row} job */
+export function blocksRecovery(job) {
+  return !["retry", "failed", "complete", "abandoned"].includes(job.status);
+}
+
 export const queuedDecisions = ["retry", "photo", "resolve", "cancel"];
 
 /** Only one unambiguous silent filing may be changed at a time. Retain
  * unrelated or conflicting checkpoints for investigation instead of guessing.
  * @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock */
-export function recoveryOptions(task, jobs, lock) {
+export function recoveryOptions(task, jobs, lock, testSite = false) {
   const actions = ["defer"];
   const review = {
     actions,
@@ -113,10 +120,12 @@ export function recoveryOptions(task, jobs, lock) {
     if (!["pending", "rejected"].includes(ticket.creationState)) return review;
     if (ticket.creationState === "pending") actions.push("link");
     if (ended || deleted) actions.push("retire");
-    if (open && ticket.creationState === "rejected") actions.push("retireTest");
+    if (testSite && open && ticket.creationState === "rejected")
+      actions.push("retireTest");
     const current = task.silent311Snapshot || task;
     if (
       open &&
+      ticket.creationState === "rejected" &&
       !task.actionOverride &&
       current.appActions?.some((/** @type {any} */ action) =>
         sameAppAction(action, filing),
@@ -188,10 +197,11 @@ export function revisedResults(task, action, srNum, now) {
       filing.externalId = srNum;
       filing.status = "submitted";
     } else {
-      ticket.creationState = "rejected";
+      if (action === "retry" && ticket.creationState !== "rejected")
+        throw new Error("recovery_changed");
       filing.status = action === "retry" ? "failed" : "skipped";
       filing.reason =
-        action === "retry" ? "verified_absent" : "retired_without_filing";
+        action === "retry" ? "creation_rejected" : "retired_without_filing";
     }
   }
   return results;

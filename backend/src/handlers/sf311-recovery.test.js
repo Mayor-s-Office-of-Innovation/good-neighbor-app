@@ -9,6 +9,11 @@ vi.mock("../config.js", () => ({
   getDynamoTableName: () => "local",
   getConfig: () => ({ dynamoTable: "local" }),
 }));
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("../integrations/sf311-client.js", async (original) => ({
+  ...(await original()),
+  createSf311Client: () => ({ getServiceRequest: lookup }),
+}));
 const subject = "example-operator";
 const role = "compliance-supervisor,sf311-recovery";
 const scope = { siteId: "example", taskId: "task" };
@@ -37,6 +42,14 @@ const writes = () =>
   send.mock.calls.filter(([c]) => c instanceof TransactWriteCommand);
 beforeEach(() => {
   vi.stubEnv("GNP_311_SUBMISSION_ENABLED", "true");
+  vi.stubEnv("SF311_TEST_SITE_IDS", "");
+  lookup.mockReset().mockResolvedValue({
+    SRNum: "1234567890",
+    SourceRequestID: ref,
+    NatureofRequest: serviceCode,
+    SourceAgency: 76,
+    ResponsibleAgency: "76",
+  });
   ticket = {
     serviceCode,
     sourceRequestId: ref,
@@ -142,7 +155,82 @@ it("associates an existing SR without sending a closure and preserves a separate
     failureReason: "linked_review_closure",
   });
 });
-it("queues one new job on verified absence, retaining the source ID", async () => {
+it("never offers or accepts a new filing for a pending creation", async () => {
+  task.status = "open";
+  const options = await call({ mode: "options" });
+  expect(options.actions).toEqual(["defer", "link"]);
+  for (const mode of ["preview", "apply"])
+    expect(
+      (await call({ mode, action: "retry", version: options.version })).status,
+    ).toBe(409);
+  expect(writes()).toHaveLength(0);
+});
+it("permits test retirement only on explicitly configured sites", async () => {
+  task.status = "open";
+  ticket.creationState = "rejected";
+  vi.stubEnv("SF311_TEST_SITE_IDS", "example-other");
+  const options = await call({ mode: "options" });
+  expect(options.actions).not.toContain("retireTest");
+  expect(
+    (
+      await call({
+        mode: "preview",
+        version: options.version,
+        action: "retireTest",
+      })
+    ).status,
+  ).toBe(409);
+  vi.stubEnv("SF311_TEST_SITE_IDS", "test,example");
+  const decision = await prepare("retireTest");
+  vi.stubEnv("SF311_TEST_SITE_IDS", "");
+  expect((await call(decision)).status).toBe(409);
+  expect(writes()).toHaveLength(0);
+});
+it.each([
+  null,
+  {},
+  { SourceRequestID: "other-task" },
+  { SourceAgency: "30" },
+  { ResponsibleAgency: "30" },
+  { NatureofRequest: "2.3.4" },
+  { SRNum: "1234567891" },
+])("rejects missing or conflicting HUB identity %j", async (change) => {
+  const input = await prepare("link", "1234567890");
+  lookup.mockResolvedValueOnce(
+    change && Object.keys(change).length
+      ? {
+          SRNum: input.srNum,
+          SourceRequestID: ref,
+          NatureofRequest: serviceCode,
+          SourceAgency: 76,
+          ResponsibleAgency: "76",
+          ...change,
+        }
+      : change,
+  );
+  expect((await call(input)).status).toBe(422);
+  expect(writes()).toHaveLength(0);
+});
+it("fails closed on a City lookup outage", async () => {
+  const input = await prepare("link", "1234567890");
+  lookup.mockRejectedValueOnce(new Error("offline"));
+  expect((await call(input)).status).toBe(503);
+  expect(writes()).toHaveLength(0);
+});
+it("ignores abandoned siblings but refuses a live dispatch", async () => {
+  jobs.push({
+    sk: "SF311_JOB#task#note-a",
+    status: "abandoned",
+    trigger: "city_note",
+  });
+  const options = await call({ mode: "options" });
+  expect(options.actions).toContain("retire");
+  expect(options.jobIds).toHaveLength(2);
+  jobs[2].status = "dispatched";
+  expect((await call({ mode: "options" })).status).toBe(409);
+});
+it("queues one new job on a definitive rejection, retaining the source ID", async () => {
+  ticket.creationState = "rejected";
   task.status = "open";
   const input = await prepare("retry");
   expect((await call(input)).queued).toBe(true);
@@ -162,6 +250,20 @@ it("limits mixed evidence to deferral without changing any job", async () => {
   await call(await prepare("defer"));
   expect(writes()[0][0].input.TransactItems).toHaveLength(2);
 });
+it("records a pending photo as a delivery check in the audit and job", async () => {
+  delete ticket.creationState;
+  ticket.srNum = "1234567890";
+  task.status = "open";
+  task.checkId = "c";
+  task.sourceArtifactIds = ["a"];
+  ticket.attachments = [{ artifactId: "a", status: "pending" }];
+  const applied = await call(await prepare("photo"));
+  expect(applied.reconcilePhoto).toBe(true);
+  const items = writes()[0][0].input.TransactItems;
+  expect(items[0].Put.Item.reconcilePhoto).toBe(true);
+  expect(items.at(-1).Put.Item.reconcilePhoto).toBe(true);
+});
+
 it("permits only appropriate dispositions for confirmed tickets", () => {
   delete ticket.creationState;
   ticket.srNum = "1234567890";

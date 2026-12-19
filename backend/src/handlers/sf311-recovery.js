@@ -6,7 +6,11 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { getDynamoTableName } from "../config.js";
+import {
+  createSf311Client,
+  GOOD_NEIGHBOR_AGENCY,
+} from "../integrations/sf311-client.js";
+import { getConfig, getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
 import { jsonResponse } from "../http.js";
 import { adminPrincipal, supervisorOnly } from "../lib/admin-auth.js";
@@ -18,6 +22,7 @@ import {
 } from "../analysis/guidance/app-actions.js";
 import { readSilent311Control } from "../domain/silent-311.js";
 import {
+  blocksRecovery,
   recoveryOptions,
   recoveryVersion,
   revisedResults,
@@ -35,9 +40,12 @@ export function canRecover(event) {
   );
 }
 
-/** @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock @param {Row} control */
-export function recoveryEligibility(task, jobs, lock, control) {
-  const { ticket, actions } = recoveryOptions(task, jobs, lock);
+/** @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock @param {Row} control @param {string} siteId */
+export function recoveryEligibility(task, jobs, lock, control, siteId) {
+  const testSite = (process.env.SF311_TEST_SITE_IDS || "")
+    .split(",")
+    .includes(siteId);
+  const { ticket, actions } = recoveryOptions(task, jobs, lock, testSite);
   const enabled =
     is311SubmissionEnabled() &&
     control.enabled &&
@@ -222,13 +230,7 @@ export const recover311 = (event) =>
     );
     const now = new Date().toISOString();
     const lease = inactiveSf311Lease(lock, now);
-    if (
-      !jobs.length ||
-      !lease ||
-      rows.Items.some(
-        (j) => !["retry", "failed", "complete"].includes(j.status),
-      )
-    )
+    if (!jobs.length || !lease || rows.Items.some(blocksRecovery))
       return conflict();
     if (task && task.taskId !== taskId) return conflict();
     const control = await readSilent311Control();
@@ -237,6 +239,7 @@ export const recover311 = (event) =>
       jobs,
       lock,
       control,
+      siteId,
     );
     const version = recoveryVersion([
       actor,
@@ -259,6 +262,9 @@ export const recover311 = (event) =>
       sourceRequestId: ticket?.sourceRequestId,
       serviceCode: ticket?.serviceCode,
       srNum: ticket?.srNum,
+      reconcilePhoto: ticket?.attachments?.some(
+        (/** @type {Row} */ a) => a.status === "pending",
+      ),
       artifactId: ticket?.attachments?.find(
         (/** @type {Row} */ a) => a.status !== "submitted",
       )?.artifactId,
@@ -289,8 +295,32 @@ export const recover311 = (event) =>
       });
     if (mode !== "apply" || body.confirmation !== confirmation)
       return conflict();
+    if (action === "link") {
+      // Ordinary and legacy filings predate the manual link registry.
+      // Require positive identity evidence from HUB, never the display cache.
+      let record;
+      try {
+        record = await createSf311Client({
+          config: getConfig(),
+        }).getServiceRequest(srNum);
+      } catch {
+        return jsonResponse(503, { error: "sr_lookup_unavailable" });
+      }
+      if (
+        !record ||
+        !ticket ||
+        record.SRNum !== srNum ||
+        record.SourceRequestID !== ticket.sourceRequestId ||
+        record.NatureofRequest !== ticket.serviceCode ||
+        String(record.SourceAgency) !== GOOD_NEIGHBOR_AGENCY ||
+        String(record.ResponsibleAgency) !== GOOD_NEIGHBOR_AGENCY
+      )
+        return jsonResponse(422, { error: "sr_identity_unconfirmed" });
+    }
     const id = randomUUID();
     const recoveryJobId = `SF311_JOB#${taskId}#recovery-${id}`;
+    const reconcilePhoto =
+      action === "photo" && summary.reconcilePhoto === true;
     const audit = {
       pk: "SF311_RECOVERY",
       sk: now + "#" + id,
@@ -301,6 +331,7 @@ export const recover311 = (event) =>
       action,
       confirmed: true,
       jobIds: summary.jobIds,
+      reconcilePhoto,
       recoveryJobId: queued ? recoveryJobId : undefined,
       artifactId: action === "photo" ? summary.artifactId : undefined,
       sourceRequestId: ticket?.sourceRequestId,
@@ -427,6 +458,7 @@ export const recover311 = (event) =>
               createdAt: now,
               recoveryId: id,
               recoveryAction: action,
+              reconcilePhoto,
               expectedState: task.status,
               expectedResults: recoveryVersion(results),
               expectedTask: recoveryVersion({
@@ -460,6 +492,7 @@ export const recover311 = (event) =>
       id,
       queued,
       action,
+      reconcilePhoto,
       recoveryJobId: queued ? recoveryJobId : undefined,
       queuedAt: queued ? now : undefined,
     });

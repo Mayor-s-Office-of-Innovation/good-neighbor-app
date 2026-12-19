@@ -1,5 +1,6 @@
 import "@awesome.me/webawesome/dist/components/badge/badge.js";
 import {
+  decisionLabel,
   outcomeStatus,
   outcomeText,
   pendingOutcome,
@@ -32,7 +33,7 @@ function decisions(item) {
         !pendingOutcome(item.outcome)
           ? item.outcome
           : entry.outcome;
-      return `<li><strong>${label("decision." + entry.action)}</strong> · ${e(date(entry.at))}
+      return `<li><strong>${label("decision." + decisionLabel(entry))}</strong> · ${e(date(entry.at))}
     ${entry.queued ? outcomeText(result || { status: "unknown" }) : `<p>${label("recorded")}</p>`}
     <dl>${field("operator", entry.actor)}${field("sr", entry.srNum)}${field("artifact", entry.artifactId)}${field("jobsAffected", entry.jobIds.join(", "))}</dl>
     ${entry.justification ? `<p>${e(entry.justification)}</p>` : ""}</li>`;
@@ -60,11 +61,13 @@ function caseRow(item, index, canRecover) {
   const busy = pendingOutcome(outcome);
   const blocked = !canRecover
     ? "permission"
-    : busy
-      ? "busy"
-      : outcome?.status === "unknown"
-        ? "unconfirmed"
-        : item.unavailableReason;
+    : outcome?.status === "stalled"
+      ? "stalled"
+      : busy
+        ? "busy"
+        : outcome?.status === "unknown"
+          ? "unconfirmed"
+          : item.unavailableReason;
   const button =
     !done && !blocked
       ? `<button type="button" class="btn-primary" aria-describedby="case-title-${index}" data-review="${index}">${label("recover")}</button>`
@@ -115,7 +118,7 @@ function caseRow(item, index, canRecover) {
       .map(
         (job) => `<li>${
           job.outcome || outcome?.jobId === job.id
-            ? `<strong>${label("decision." + (job.outcome || outcome).action)}</strong>${outcomeText(outcome?.jobId === job.id ? outcome : job.outcome)}`
+            ? `<strong>${label("decision." + decisionLabel(job.outcome || outcome))}</strong>${outcomeText(outcome?.jobId === job.id ? outcome : job.outcome)}`
             : `<strong>${label("phase." + job.phase)}</strong> · ${label("job." + job.status)} · ${label("failure." + job.failure)}
     <div>${job.createdAt ? label("queued", { date: date(job.createdAt) }) : ""} ${job.recordedAt ? label("result", { date: date(job.recordedAt) }) : ""}</div>`
         }
@@ -383,6 +386,7 @@ class RecoveryInbox extends HTMLElement {
     item.outcome = {
       jobId: decision.recoveryJobId,
       action: decision.action,
+      reconcilePhoto: decision.reconcilePhoto,
       status: "queued",
       at: decision.queuedAt,
     };
@@ -438,29 +442,30 @@ class RecoveryInbox extends HTMLElement {
         for (const [j, { item, index }] of batch.entries()) {
           const next = outcomes[j];
           if (next.status === item.outcome.status) continue;
-          if (next.status === "failed" && this.canRecover) {
-            try {
-              const options = await adminApi.recover311(
-                { mode: "options", siteId: item.siteId, taskId: item.taskId },
-                signal,
-              );
-              item.unavailableReason = options.actions.some(
-                (a) => a !== "defer",
-              )
-                ? undefined
-                : options.unavailableReason || "records";
-              item.activeJobIds = options.jobIds;
-            } catch {
-              item.unavailableReason = "refresh";
-            }
+          if (!pendingOutcome(next)) {
+            const page = await adminApi.get311RecoveryCase(
+              item.siteId,
+              item.taskId,
+              signal,
+            );
             if (signal.aborted) return;
+            const fresh = page.cases.find(
+              (c) => c.siteId === item.siteId && c.taskId === item.taskId,
+            );
+            if (!fresh || !fresh.timeline.some((job) => job.id === next.jobId))
+              throw new Error("incomplete_case");
+            if (this.canRecover && !page.canRecover) return this.load();
+            this.entries[index] = fresh;
+            if (resolved(fresh)) this.markResolved();
+            this.updateRow(fresh, index);
+            this.filterRows();
+            continue;
           }
           item.outcome = next;
           const job = item.timeline.find((j) => j.id === next.jobId);
           if (job) job.outcome = next;
           for (const entry of item.decisions || [])
             if (entry.outcome?.jobId === next.jobId) entry.outcome = next;
-          if (resolved(item)) this.markResolved();
           this.updateRow(item, index);
         }
         this.filterRows();

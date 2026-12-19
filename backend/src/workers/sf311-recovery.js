@@ -150,6 +150,7 @@ export async function executeRecovery({
   });
   if (
     missing.length !== 1 ||
+    !["failed", "pending"].includes(missing[0].status) ||
     missing[0].artifactId !== job.expectedArtifact ||
     !artifact?.s3Key ||
     artifact.s3Key !== missing[0].s3Key ||
@@ -174,7 +175,9 @@ export async function executeRecovery({
       srNum: ticket.srNum,
       nowDate: now,
       artifacts: [{ artifactId: job.expectedArtifact, s3Key: artifact.s3Key }],
-      priorAttachments: prior.filter((a) => a.status === "submitted"),
+      // A pending intent may already have reached HUB. The shared helper
+      // reconciles its original URL hash and never resends on a lookup miss.
+      priorAttachments: prior,
       onCheckpoint: (a) => checkpoint(update(a)),
     }),
   );

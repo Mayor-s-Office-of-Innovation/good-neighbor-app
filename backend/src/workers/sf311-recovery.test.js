@@ -100,18 +100,33 @@ it("pins a retry to the saved code and restores classifier identity", async () =
   );
   expect(result.payload?.serviceCodeOrAction).toBe("run graffiti analysis");
 });
-it("only attaches the verified missing photo and never creates an SR", async () => {
-  const ctx = fixture("photo");
-  ctx.read
-    .mockResolvedValueOnce(undefined)
-    .mockResolvedValueOnce({ s3Key: "example", contentType: "image/jpeg" });
-  expect((await executeRecovery(ctx)).status).toBe("submitted");
-  expect(attach.mock.calls[0][0]).toMatchObject({
-    srNum: "1234567890",
-    artifacts: [{ artifactId: "photo", s3Key: "example" }],
-  });
-  expect(execute).not.toHaveBeenCalled();
-});
+it.each(["failed", "pending"])(
+  "retains the %s photo checkpoint and never creates an SR",
+  async (status) => {
+    const ctx = fixture("photo");
+    const attachment = {
+      artifactId: "photo",
+      s3Key: "example",
+      status,
+      ...(status === "pending" ? { urlHash: "sample" } : {}),
+    };
+    const ticket = ctx.results[0].payload.tickets[0];
+    if (!("attachments" in ticket)) throw new Error("Missing photo fixture");
+    Object.assign(ticket.attachments[0], attachment);
+    ctx.job.expectedResults = recoveryVersion(ctx.results);
+    ctx.job.expectedTask = recoveryVersion(ctx.task);
+    ctx.read
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ s3Key: "example", contentType: "image/jpeg" });
+    expect((await executeRecovery(ctx)).status).toBe("submitted");
+    expect(attach.mock.calls[0][0]).toMatchObject({
+      srNum: "1234567890",
+      artifacts: [{ artifactId: "photo", s3Key: "example" }],
+      priorAttachments: [attachment],
+    });
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
 it("stops stale, deleted or changed work before a City call", async () => {
   const stale = fixture();
   stale.task.status = "completed";

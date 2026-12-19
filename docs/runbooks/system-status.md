@@ -37,7 +37,9 @@ or City status. See the [311 runbook](sf311.md) before reconciliation.
 ### Following a retry
 
 The visible inbox checks active recovery jobs in batches of up to 25 every
-10 seconds. Only those jobs are polled. Use refresh for newly reported cases.
+10 seconds. When a retry finishes, the dashboard rechecks the task and its
+other jobs before moving the case to Resolved. A separate failure keeps the
+case unresolved. Abandoned jobs no longer block recovery. Use refresh for newly reported cases.
 On a read failure, the last known status stays visible with a warning.
 
 | Row status | Persisted evidence |
@@ -45,8 +47,9 @@ On a read failure, the last known status stays visible with a warning.
 | Awaiting recovery | A failed or retrying job without an active dashboard retry. |
 | Retry queued | The new recovery job was committed. Dispatch alone does not confirm delivery. |
 | Retrying | The worker reserved its attempt and has no terminal result yet. |
-| Resolved by retry | The worker completed with a submitted result for the approved target. The row shows the specific outcome, SR and result time in Pacific time. |
+| Resolved by retry | The worker completed with a submitted result for the approved target. Expand the row for the specific outcome, SR and result time in Pacific time. |
 | Resolved in the app | A verified local decision finished the affected jobs without another City request. |
+| Needs investigation | A job has waited 30 minutes for a reservation or 6 minutes since reservation. Check worker logs and the dead-letter queue. Polling continues because a late result may still arrive. |
 | Retry failed | The worker recorded a failure. Review the reason before choosing another action. An unconfirmed send requires City verification. |
 | Outcome unavailable | A completed job lacks matching evidence. Check the underlying records before taking action. |
 
@@ -72,13 +75,17 @@ The loopback debug supervisor includes both permissions.
 4. Verify any queued operation separately against job checkpoints and the City.
    History shows the decision and the latest recorded worker outcome separately. Investigate
    `recovery_unconfirmed` with 311 before any further attempt.
+   If the final delivery fails before reservation, the worker attempts to
+   record `recovery_exhausted` and still allows dead-lettering. Check the
+   queue and correct the preflight failure before considering another action.
 
 | Decision | When to use it |
 | --- | --- |
-| Retire | Confirmed absent and completed or deleted. A rejected open test filing can also be retired after verifying the test site. Future silent filing is suppressed for that task. |
-| Link | The original unconfirmed creation has a verified SR. Completed or deleted tasks need a separate closure review. |
-| Retry filing | The issue is active, the cause has been addressed and 311 confirms absence. Reuses the original service code and source ID. Original photos may be sent. |
-| Retry photo | One missing photo is verified absent on an active SR. Only that photo is eligible. |
+| Retire | Confirmed absent and completed or deleted. A rejected open test filing can also be retired only for site IDs explicitly listed in the app module’s `sf311_test_site_ids` (empty by default). Future silent filing is suppressed for that task. |
+| Link | HUB must return a unique match for the SR, original source request ID, service code and both Good Neighbor agency fields. If the record is missing or ambiguous, contact 311. Completed or deleted tasks need a separate closure review. |
+| Retry filing | The issue is active and the original creation was explicitly rejected. Pending creations cannot be retried. Reuses the original service code and source ID. Original photos may be sent. |
+| Check photo delivery | A photo submission is pending. Check the original attachment against HUB without resending it. An inconclusive lookup leaves the case unresolved. |
+| Retry photo | One photo failed on an active SR and you verified it is missing. Only that photo is eligible. |
 | Resolve or cancel | An agency-owned SR is verified open and the issue was completed (reason 1) or deleted (reason 3). |
 | Record already closed | The City confirms the SR is closed. Preserves earlier attachment outcomes. |
 

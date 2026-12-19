@@ -1159,3 +1159,38 @@ it("flags an interrupted recovery for reconciliation without sending it again", 
   ).toBe(true);
   expect(lock.sf311Lease).toBeUndefined();
 });
+
+it.each(["4", "5"])(
+  "conditionally records preflight exhaustion only on the final recovery delivery (%s)",
+  async (count) => {
+    vi.stubEnv("GNP_311_SUBMISSION_ENABLED", "false");
+    const recovery = { ...message, jobSk: "SF311_JOB#task#recovery-example" };
+    await expect(
+      handler(
+        /** @type {any} */ ({
+          Records: [
+            {
+              body: JSON.stringify(recovery),
+              receiptHandle: "receipt",
+              attributes: { ApproximateReceiveCount: count },
+            },
+          ],
+        }),
+        /** @type {any} */ ({}),
+        () => {},
+      ),
+    ).rejects.toThrow("disabled");
+    const updates = send.mock.calls.filter(([c]) => c instanceof UpdateCommand);
+    expect(updates).toHaveLength(count === "5" ? 1 : 0);
+    if (count === "5") {
+      const input = updates[0][0].input;
+      expect(input.ConditionExpression).toContain(
+        "attribute_not_exists(recoveryStartedAt)",
+      );
+      expect(input.ExpressionAttributeValues[":reason"]).toBe(
+        "recovery_exhausted",
+      );
+    }
+    expect(execute).not.toHaveBeenCalled();
+  },
+);

@@ -7,6 +7,7 @@ import { GOOD_NEIGHBOR_AGENCY } from "../integrations/sf311-client.js";
 // or the contents of notes. A job checkpoint can predate a later task result.
 /** @param {Row} job */
 function failure(job) {
+  if (job.failureReason === "recovery_exhausted") return "exhausted";
   if (job.failureReason === "linked_review_closure") return "linked";
   if (["recovery_unconfirmed", "recovery_changed"].includes(job.failureReason))
     return "review";
@@ -147,7 +148,12 @@ export function recoveryCase(site, taskId, jobs, task) {
         action: latest.recoveryDisposition,
         at: latest.recoveryDecidedAt,
       }
-    : outcomes.find((o) => o?.status === "queued" || o?.status === "running") ||
+    : outcomes.find(
+        (o) =>
+          o?.status === "queued" ||
+          o?.status === "running" ||
+          o?.status === "stalled",
+      ) ||
       outcomes.find((o) => o?.status === "unknown") ||
       outcomes.sort((a, b) =>
         String(b?.at || "").localeCompare(String(a?.at || "")),
@@ -215,11 +221,21 @@ export function recoveryOutcome(job) {
   const action = job.recoveryAction;
   if (!["retry", "photo", "resolve", "cancel"].includes(action))
     return undefined;
-  const base = { jobId: job.sk, action };
+  const base = {
+    jobId: job.sk,
+    action,
+    ...(job.reconcilePhoto ? { reconcilePhoto: true } : {}),
+  };
   if (
     !job.recoveryDisposition &&
     ["pending", "dispatched", "retry"].includes(job.status)
   ) {
+    // The 311 worker has five minutes to run. A late delivery can still
+    // arrive, so aging alone must never authorize a second attempt.
+    const at = job.recoveryStartedAt || job.createdAt;
+    const limit = job.recoveryStartedAt ? 6 : 30;
+    if (Date.now() - Date.parse(at) >= limit * 60_000)
+      return { ...base, status: "stalled", at, reason: "stalled" };
     return {
       ...base,
       status: job.recoveryStartedAt ? "running" : "queued",

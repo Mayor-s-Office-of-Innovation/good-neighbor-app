@@ -26,9 +26,13 @@ it("distinguishes dispatch, start, and the exact confirmed photo", () => {
     recoveryOutcome({ ...job, status: "pending", recoveryStartedAt: undefined })
       ?.status,
   ).toBe("queued");
-  expect(recoveryOutcome({ ...job, status: "dispatched" })?.status).toBe(
-    "running",
-  );
+  expect(
+    recoveryOutcome({
+      ...job,
+      status: "dispatched",
+      recoveryStartedAt: new Date().toISOString(),
+    })?.status,
+  ).toBe("running");
   expect(recoveryOutcome(job)).toMatchObject({
     status: "recovered",
     at: base.recoveryFinishedAt,
@@ -138,4 +142,24 @@ it("distinguishes local retirement from confirmed retries and leaves closure rev
   );
   expect(pending.outcome).toBeUndefined();
   expect(pending.failures).toEqual(["linked"]);
+});
+
+it("flags stale dispatches and stalled reservations without inferring delivery", () => {
+  for (const recoveryStartedAt of [undefined, base.recoveryStartedAt]) {
+    expect(
+      recoveryOutcome({
+        ...base,
+        status: "dispatched",
+        createdAt: "2001-01-01T00:00:00Z",
+        recoveryStartedAt,
+      }),
+    ).toMatchObject({ status: "stalled", reason: "stalled" });
+  }
+  expect(
+    recoveryOutcome({
+      ...base,
+      status: "failed",
+      failureReason: "recovery_exhausted",
+    }),
+  ).toMatchObject({ status: "failed", reason: "exhausted" });
 });

@@ -7,6 +7,7 @@
 # cannot drift apart.
 locals {
   sf311_lambda_environment = {
+    SF311_TEST_SITE_IDS               = join(",", sort(tolist(var.sf311_test_site_ids)))
     SF311_QUEUE_URL                   = aws_sqs_queue.sf311.url
     SF311_MEDIA_BASE_URL              = "https://${var.sf311_media_domain_name}"
     GNP_311_SUBMISSION_ENABLED        = tostring(var.enable_311_submission)

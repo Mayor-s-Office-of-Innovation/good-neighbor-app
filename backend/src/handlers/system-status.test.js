@@ -249,6 +249,41 @@ describe("supervisor system status", () => {
 });
 
 describe("311 recovery", () => {
+  it("refreshes only the requested task and includes failures from other jobs", async () => {
+    send.mockImplementation(async ({ input }) => {
+      if (input.Key?.pk === "SYSTEM#STATUS") return { Item: { ready: true } };
+      if (input.Key?.pk === "STATUS_SITES")
+        return { Item: { siteId: "one", name: "Sample" } };
+      if (input.RequestItems) return { Responses: { table: [] } };
+      expect(input.ExpressionAttributeValues[":prefix"]).toBe(
+        "SF311_JOB#task#",
+      );
+      return {
+        Items: [
+          {
+            sk: "SF311_JOB#task#recovery-a",
+            recoveryAction: "photo",
+            status: "complete",
+          },
+          {
+            sk: "SF311_JOB#task#note-id",
+            status: "failed",
+            trigger: "city_note",
+          },
+        ],
+      };
+    });
+    const response = await invoke(
+      get311Recovery,
+      event(undefined, {
+        queryStringParameters: { siteId: "one", taskId: "task" },
+      }),
+    );
+    expect(JSON.parse(response.body).cases[0]).toMatchObject({
+      activeJobIds: ["SF311_JOB#task#note-id"],
+      failures: ["noteUnknown"],
+    });
+  });
   it("reports blocked cases without listing ordinary pending jobs or disclosing locks", async () => {
     const request = event("compliance-supervisor,sf311-recovery");
     request.requestContext.authorizer.jwt.claims.sub = "sample";
@@ -273,6 +308,7 @@ describe("311 recovery", () => {
             status: "failed",
           })),
           { sk: "SF311_JOB#busy#closed", status: "pending" },
+          { sk: "SF311_JOB#old#note-id", status: "abandoned" },
           { sk: "SF311_JOB#other#created", status: "pending" },
         ],
       };

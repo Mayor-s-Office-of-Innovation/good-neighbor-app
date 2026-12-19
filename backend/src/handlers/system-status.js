@@ -4,6 +4,7 @@ import { getConfig, getDynamoTableName } from "../config.js";
 import { supervisorOnly } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { pacificToday, pacificDayStartIso } from "../lib/pacific-dates.js";
+import { blocksRecovery } from "../domain/sf311-recovery.js";
 import { inactiveSf311Lease } from "../domain/sf311-lease.js";
 import { readSilent311Control } from "../domain/silent-311.js";
 import { canRecover, recoveryEligibility } from "./sf311-recovery.js";
@@ -348,7 +349,7 @@ export const getStatusDuplicate = (event) =>
   });
 
 /** @param {Record<string, any>} site @param {Record<string,any> | undefined} control */
-async function siteRecovery(site, control) {
+async function siteRecovery(site, control, taskId = "") {
   const pk = `SITE#${site.siteId}`;
   const { Items } = await queryAllItems({
     TableName: getDynamoTableName(),
@@ -363,11 +364,11 @@ async function siteRecovery(site, control) {
     },
     ExpressionAttributeValues: {
       ":pk": pk,
-      ":prefix": "SF311_JOB#",
+      ":prefix": taskId ? `SF311_JOB#${taskId}#` : "SF311_JOB#",
       ":complete": "complete",
     },
     ProjectionExpression:
-      "sk, #status, createdAt, #results, failureReason, #trigger, recoveryAction, recoveryStartedAt, recoveryFinishedAt, expectedService, expectedSource, expectedSr, expectedArtifact, suppressionReason, recoveryDisposition, recoveryDecidedAt, recoveryId",
+      "sk, #status, createdAt, #results, failureReason, #trigger, recoveryAction, reconcilePhoto, recoveryStartedAt, recoveryFinishedAt, expectedService, expectedSource, expectedSr, expectedArtifact, suppressionReason, recoveryDisposition, recoveryDecidedAt, recoveryId",
   });
   /** @type {Map<string, Record<string, any>[]>} */
   const grouped = new Map();
@@ -404,12 +405,12 @@ async function siteRecovery(site, control) {
     const lock = byKey.get(`SF311_LOCK#${id}`) || {};
     const active = jobs.filter((j) => ["retry", "failed"].includes(j.status));
     const unavailableReason =
-      !inactiveSf311Lease(lock, now) ||
-      rows.some((j) => !["retry", "failed", "complete"].includes(j.status))
+      !inactiveSf311Lease(lock, now) || rows.some(blocksRecovery)
         ? "busy"
         : task && task.taskId !== id
           ? "records"
-          : recoveryEligibility(task, active, lock, control).unavailableReason;
+          : recoveryEligibility(task, active, lock, control, site.siteId)
+              .unavailableReason;
     return { ...item, unavailableReason };
   });
 }
@@ -424,6 +425,29 @@ export const get311Recovery = (event) =>
       return jsonResponse(400, { error: "invalid_cursor" });
     if (!(await get({ pk: "SYSTEM#STATUS", sk: "#META" }))?.ready)
       return jsonResponse(503, { error: "status_not_initialized" });
+    const { siteId, taskId } = event.queryStringParameters || {};
+    const permitted = canRecover(event);
+    // A successful delivery only resolves its own job. Re-read siblings
+    // through the same projection as the inbox before moving the case.
+    if (siteId !== undefined || taskId !== undefined) {
+      if (
+        cursor ||
+        !siteId ||
+        !taskId ||
+        ![siteId, taskId].every((id) => /^[a-zA-Z0-9_-]{1,256}$/.test(id))
+      )
+        return jsonResponse(400, { error: "invalid_case" });
+      const site = await get({ pk: "STATUS_SITES", sk: siteId });
+      if (site?.siteId !== siteId)
+        return jsonResponse(404, { error: "missing_site" });
+      const control = permitted ? await readSilent311Control() : undefined;
+      return jsonResponse(200, {
+        canRecover: permitted,
+        cases: await siteRecovery(site, control, taskId),
+        sitesRead: 1,
+        cursor: null,
+      });
+    }
     const page = await ddb.send(
       new QueryCommand({
         TableName: getDynamoTableName(),
@@ -437,7 +461,6 @@ export const get311Recovery = (event) =>
       }),
     );
     const sites = page.Items || [];
-    const permitted = canRecover(event);
     const control = permitted ? await readSilent311Control() : undefined;
     return jsonResponse(200, {
       canRecover: permitted,

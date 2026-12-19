@@ -907,7 +907,23 @@ test("recovery keeps the last status on a read error and restores review on fail
     const req = route.request();
     if (req.method() === "GET")
       return route.fulfill({
-        json: { cases: [item], sitesRead: 1, canRecover: true },
+        json: {
+          cases: [
+            checks >= 2
+              ? {
+                  ...item,
+                  outcome: {
+                    ...outcome,
+                    status: "failed",
+                    reason: "attachment",
+                  },
+                  activeJobIds: [jobId],
+                }
+              : item,
+          ],
+          sitesRead: 1,
+          canRecover: true,
+        },
       });
     if (req.postDataJSON().mode === "history")
       return route.fulfill({
@@ -925,8 +941,6 @@ test("recovery keeps the last status on a read error and restores review on fail
           ],
         },
       });
-    if (req.postDataJSON().mode === "options")
-      return route.fulfill({ json: { actions: ["photo"], jobIds: [jobId] } });
     if (++checks === 1) return route.fulfill({ status: 503, json: {} });
     return route.fulfill({
       json: {
@@ -986,6 +1000,28 @@ test("confirming a photo retry immediately tracks the new job on the same case",
   await page.route("**/admin/v1/system-status/recovery*", (route) => {
     const req = route.request();
     if (req.method() === "GET") {
+      if (new URL(req.url()).searchParams.get("taskId") === "sample") {
+        const outcome = {
+          jobId: recoveryJobId,
+          status: "recovered",
+          action: "photo",
+          srNum: "1234567890",
+          at: summary.now,
+        };
+        return route.fulfill({
+          json: {
+            cases: [
+              {
+                ...item,
+                outcome,
+                timeline: [...item.timeline, { id: recoveryJobId, outcome }],
+              },
+            ],
+            sitesRead: 1,
+            canRecover: true,
+          },
+        });
+      }
       loads++;
       return route.fulfill({
         json: { cases: [item], sitesRead: 1, canRecover: true },
@@ -1050,4 +1086,81 @@ test("confirming a photo retry immediately tracks the new job on the same case",
   await page.locator("#recovery-resolved").click();
   await expect(row.locator("summary [data-outcome=recovered]")).toBeVisible();
   expect(loads).toBe(1);
+});
+
+test("recovery rechecks sibling jobs before resolving a successful retry", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.clock.install();
+  const jobId =
+    "SF311_JOB#sample#recovery-00000000-0000-4000-8000-000000000004";
+  const outcome = { jobId, status: "queued", action: "photo" };
+  const item = {
+    siteId: "one",
+    siteName: "Sample",
+    taskId: "sample",
+    state: "open",
+    references: [],
+    timeline: [{ id: jobId, outcome }],
+    failures: [],
+    outcome,
+  };
+  let polls = 0;
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      const fresh = new URL(req.url()).searchParams.get("taskId") === "sample";
+      return route.fulfill({
+        json: {
+          canRecover: true,
+          sitesRead: 1,
+          cases: [
+            fresh
+              ? {
+                  ...item,
+                  outcome: undefined,
+                  unavailableReason: "manual",
+                  failures: ["noteUnknown"],
+                  timeline: [
+                    { id: jobId, outcome: { ...outcome, status: "recovered" } },
+                    {
+                      id: "note",
+                      phase: "note",
+                      status: "failed",
+                      failure: "noteUnknown",
+                    },
+                  ],
+                }
+              : item,
+          ],
+        },
+      });
+    }
+    if (req.postDataJSON().mode === "history")
+      return route.fulfill({ json: { entries: [] } });
+    return route.fulfill({
+      json: {
+        outcomes: [
+          { ...outcome, status: ++polls === 1 ? "stalled" : "recovered" },
+        ],
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const row = page.locator("#cases-unresolved .recovery-case");
+  await expect(row.locator("summary [data-outcome=queued]")).toBeVisible();
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary [data-outcome=stalled]")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary")).toContainText(
+    t("admin.status.recovery.failure.noteUnknown"),
+  );
+  await expect(page.locator("#cases-resolved .recovery-case")).toHaveCount(0);
+  await expect(page.locator("#resolved-notice")).toBeEmpty();
+  await row.locator("summary").click();
+  await expect(
+    row.locator(".recovery-body [data-outcome=recovered]"),
+  ).toBeVisible();
 });
