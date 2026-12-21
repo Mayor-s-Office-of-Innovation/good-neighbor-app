@@ -402,35 +402,50 @@ it("removes a code-21 failure after a confirmed submission of the same action", 
   expect(report.excludedCode21Results).toBe(0);
 });
 
-it("keeps retired jobs in counts without reopening their pending evidence", () => {
+it("counts the archived job without reopening the pending filing retained on the task", () => {
   const action = {
     code: "create_311_ticket",
     payload: { executionTrigger: "task_created", serviceCodeOrAction: "1.2.3" },
   };
-  const report = summarize311Recovery([
-    {
-      sk: "TASK#one",
-      taskId: "one",
-      status: "completed",
-      appActions: [action],
+  const pending = {
+    ...action,
+    status: "partial",
+    reason: "creation_pending",
+    payload: {
+      ...action.payload,
+      tickets: [{ serviceCode: "1.2.3", creationState: "pending" }],
     },
-    {
-      sk: "SF311_JOB#one#created",
-      taskId: "one",
-      status: "complete",
-      recoveryDisposition: "retire",
-      results: [
-        {
-          ...action,
-          status: "partial",
-          payload: {
-            ...action.payload,
-            tickets: [{ serviceCode: "1.2.3", creationState: "pending" }],
-          },
-        },
-      ],
-    },
+  };
+  const task = {
+    sk: "TASK#one",
+    taskId: "one",
+    status: "completed",
+    appActions: [action],
+    appActionResults: [
+      { ...pending, status: "skipped", reason: "retired_without_filing" },
+    ],
+  };
+  const job = {
+    sk: "SF311_JOB#one#created",
+    taskId: "one",
+    status: "complete",
+    recoveryDisposition: "retire",
+    results: [pending],
+  };
+  expect(summarize311Recovery([task, job])).toMatchObject({
+    jobsRead: 1,
+    jobStatuses: { complete: 1 },
+    tasksWithCurrentFailures: 0,
+    tasksWithHistoricalFailures: 0,
+    failures: [],
+  });
+  // An independent, unarchived checkpoint must still be investigated.
+  const active = {
+    sk: "SF311_JOB#one#other",
+    status: "retry",
+    results: [pending],
+  };
+  expect(summarize311Recovery([task, job, active]).failures).toMatchObject([
+    { uncertainCreation: true },
   ]);
-  expect(report.jobsRead).toBe(1);
-  expect(report.failures).toEqual([]);
 });

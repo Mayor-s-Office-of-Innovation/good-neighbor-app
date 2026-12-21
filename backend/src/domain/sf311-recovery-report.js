@@ -35,7 +35,15 @@ export function summarize311Recovery(items) {
             (job.taskId || job.sk.split("#")[1]) === task.taskId,
         )
         .flatMap((job) => job.results || []),
-      ...(task.appActionResults || []),
+      // Retirement preserves the original pending ticket for audit only.
+      ...(task.appActionResults || []).filter(
+        (/** @type {Record<string, any>} */ result) =>
+          !(
+            result.code === "create_311_ticket" &&
+            result.status === "skipped" &&
+            result.reason === "retired_without_filing"
+          ),
+      ),
     ].sort((a, b) =>
       String(a.recordedAt || "").localeCompare(String(b.recordedAt || "")),
     );
