@@ -255,3 +255,256 @@
   max-width: 24rem;
   margin-block: 1.5rem;
 }
+
+.recovery {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 30rem) {
+  .status-tabs button {
+    padding-inline: 0.35rem;
+    font-size: 0.875rem;
+  }
+}
+.recovery-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.125rem 1rem;
+  margin-block-start: 1.5rem;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 1rem;
+}
+.recovery-sections > .status-tabs {
+  margin-block-start: 0.5rem;
+}
+#recovery-read {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+#resolved-notice:empty {
+  display: none;
+}
+#resolved-notice wa-badge {
+  font-size: 0.75rem;
+  margin-inline-start: 0.25rem;
+}
+.recovery-sections > section {
+  margin-block-start: 1.5rem;
+}
+.recovery-sections > section[hidden] {
+  display: none;
+}
+.decision-log li {
+  padding-inline-start: 0.3rem;
+}
+.decision-log dl {
+  margin-block: 0.5rem;
+}
+.recovery-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+.recovery-progress:is([data-outcome="queued"], [data-outcome="running"]) {
+  color: #164e99;
+}
+.recovery-progress:is([data-outcome="recovered"], [data-outcome="recorded"]) {
+  color: #116637;
+}
+.recovery-progress:is(
+    [data-outcome="failed"],
+    [data-outcome="unknown"],
+    [data-outcome="stalled"]
+  ) {
+  color: #a02121;
+}
+.recovery-result {
+  display: block;
+  font-size: 0.9375rem;
+}
+.recovery-sections {
+  container-type: inline-size;
+  --action-space: 3rem;
+}
+.recovery-sections:has([data-review]) {
+  --action-space: 9.75rem;
+}
+.recovery-columns:not([hidden]),
+.recovery-case details > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.25fr) minmax(
+      0,
+      1.15fr
+    );
+  gap: 0.875rem;
+  padding-inline: 1rem var(--action-space);
+  align-items: center;
+}
+.recovery-columns {
+  border-inline: 1px solid transparent;
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--muted);
+  margin-block: 1rem 0.5rem;
+}
+.recovery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.recovery-case > details {
+  margin-block: 0;
+}
+.recovery-case {
+  position: relative;
+}
+.recovery-case > [data-review] {
+  position: absolute;
+  position-anchor: --recovery-title;
+  inset-block-start: calc(2.5rem + 1px);
+  inset-block-start: anchor(center);
+  translate: 0 -50%;
+  inset-inline-end: 2.75rem;
+  width: 6rem;
+}
+.recovery-case details > summary {
+  cursor: pointer;
+  position: relative;
+  min-height: 5rem;
+  padding-block: 1rem;
+}
+.recovery-case details > summary::after {
+  position: absolute;
+  inset-inline-end: 1rem;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+}
+.recovery-case summary > span:first-child {
+  anchor-name: --recovery-title;
+}
+.recovery-task-state {
+  display: block;
+  font-size: 0.875rem;
+}
+.recovery-cell-label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+@container (width > 43rem) {
+  .recovery-cell-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.recovery-body {
+  border-block-start: 1px solid
+    color-mix(in srgb, var(--line), var(--muted) 20%);
+  padding: 1rem 1.4rem;
+}
+.recovery-body > :first-child {
+  margin-block-start: 0;
+}
+.recovery-blocked {
+  margin-block-end: 1rem;
+}
+.recovery-body h3 {
+  font-size: 1rem;
+}
+.recovery-body dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.recovery-body dd {
+  margin: 0;
+  user-select: all;
+}
+.recovery-body li {
+  margin-block: 1rem;
+}
+.recovery-body [data-evidence] {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+}
+.recovery-body img {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  margin-block-start: 1rem;
+}
+@container (width <= 43rem) {
+  .recovery-columns:not([hidden]) {
+    display: none;
+  }
+  .recovery-case details > summary {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    padding-inline-end: 1rem;
+  }
+  .recovery-case details > summary > span:first-child {
+    grid-column: 1/-1;
+    padding-inline-end: calc(var(--action-space) - 1rem);
+  }
+  .recovery-case details > summary > span:last-child {
+    grid-column: 1/-1;
+  }
+  .recovery-case details > summary::after {
+    position-anchor: --recovery-title;
+    inset-block-start: 2.5rem;
+    inset-block-start: anchor(center);
+  }
+}
+@container (width <= 23rem) {
+  .recovery-case details > summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.recovery-dialog {
+  width: min(36rem, 94vw);
+  overflow-wrap: anywhere;
+  padding: 1.5rem;
+}
+.recovery-dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+.recovery-heading {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.recovery-heading .btn-icon {
+  flex: none;
+}
+.recovery-dialog h2 {
+  margin: 0;
+}
+.recovery-dialog dd {
+  margin: 0 0 0.6rem;
+}
+.recovery-dialog wa-input,
+.recovery-dialog details {
+  margin-block: 1rem;
+}
+.recovery-dialog [role="alert"] {
+  font-weight: 650;
+}
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+.recovery-dialog[aria-busy="true"] {
+  cursor: progress;
+}

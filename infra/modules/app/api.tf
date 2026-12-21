@@ -98,6 +98,8 @@ locals {
     "GET /admin/v1/system-controls",
     "PUT /admin/v1/system-controls",
     "GET /admin/v1/system-status",
+    "POST /admin/v1/system-status/recovery",
+    "GET /admin/v1/system-status/recovery",
     "GET /admin/v1/system-status/{siteId}/{kind}",
     "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}",
     "GET /admin/v1/system-status/{siteId}/duplicates/{taskId}",

@@ -35,6 +35,16 @@ variable "analyzer_base_url" {
   default     = ""
 }
 
+variable "sf311_test_site_ids" {
+  description = "Explicit test sites eligible for retirement of rejected open 311 filings."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = alltrue([for id in var.sf311_test_site_ids : can(regex("^[a-zA-Z0-9_-]{1,256}$", id))])
+    error_message = "Provide individual site IDs without separators."
+  }
+}
+
 variable "enable_311_submission" {
   description = "Enable backend CreateSR submissions to SF311 HUB when task app actions run."
   type        = bool

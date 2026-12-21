@@ -10,6 +10,7 @@ vi.mock("../s3.js", () => ({
 }));
 import { presignGet } from "../s3.js";
 import {
+  get311Recovery,
   getSystemStatus,
   getStatusEntries,
   getStatusMedia,
@@ -30,6 +31,7 @@ beforeEach(() => {
 });
 describe("supervisor system status", () => {
   it.each([
+    get311Recovery,
     getSystemStatus,
     getStatusEntries,
     getStatusMedia,
@@ -244,4 +246,254 @@ describe("supervisor system status", () => {
     );
     expect(result.statusCode).toBe(400);
   });
+});
+
+describe("311 recovery", () => {
+  it("refreshes only the requested task and includes failures from other jobs", async () => {
+    send.mockImplementation(async ({ input }) => {
+      if (input.Key?.pk === "SYSTEM#STATUS") return { Item: { ready: true } };
+      if (input.Key?.pk === "STATUS_SITES")
+        return { Item: { siteId: "one", name: "Sample" } };
+      if (input.RequestItems) return { Responses: { table: [] } };
+      expect(input.ExpressionAttributeValues[":prefix"]).toBe(
+        "SF311_JOB#task#",
+      );
+      return {
+        Items: [
+          {
+            sk: "SF311_JOB#task#recovery-a",
+            recoveryAction: "photo",
+            status: "complete",
+          },
+          {
+            sk: "SF311_JOB#task#note-id",
+            status: "failed",
+            trigger: "city_note",
+          },
+        ],
+      };
+    });
+    const response = await invoke(
+      get311Recovery,
+      event(undefined, {
+        queryStringParameters: { siteId: "one", taskId: "task" },
+      }),
+    );
+    expect(JSON.parse(response.body).cases[0]).toMatchObject({
+      activeJobIds: ["SF311_JOB#task#note-id"],
+      failures: ["noteUnknown"],
+    });
+  });
+  it("reports blocked cases without listing ordinary pending jobs or disclosing locks", async () => {
+    const request = event("compliance-supervisor,sf311-recovery");
+    request.requestContext.authorizer.jwt.claims.sub = "sample";
+    send.mockImplementation(async ({ input }) => {
+      if (input.Key) return { Item: { ready: true } };
+      if (input.RequestItems)
+        return {
+          Responses: {
+            table: [
+              { sk: "TASK#old", taskId: "old", status: "superseded" },
+              { sk: "TASK#leased", taskId: "leased", status: "open" },
+              { sk: "SF311_LOCK#leased", sf311Lease: "private-lock" },
+            ],
+          },
+        };
+      if (input.ExpressionAttributeValues[":pk"] === "STATUS_SITES")
+        return { Items: [{ siteId: "one", name: "Sample" }] };
+      return {
+        Items: [
+          ...["old", "leased", "busy", "missing"].map((id) => ({
+            sk: `SF311_JOB#${id}#created`,
+            status: "failed",
+          })),
+          { sk: "SF311_JOB#busy#closed", status: "pending" },
+          { sk: "SF311_JOB#old#note-id", status: "abandoned" },
+          { sk: "SF311_JOB#other#created", status: "pending" },
+        ],
+      };
+    });
+    const result = await invoke(get311Recovery, request);
+    expect(result.body).not.toContain("private-lock");
+    expect(
+      JSON.parse(result.body).cases.map((/** @type {any} */ item) => [
+        item.taskId,
+        item.unavailableReason,
+        item.timeline.length,
+      ]),
+    ).toEqual([
+      ["old", "superseded", 1],
+      ["leased", "busy", 1],
+      ["busy", "busy", 1],
+      ["missing", "missing", 1],
+    ]);
+  });
+
+  it("groups 19 saved jobs into 11 cases across job pages without exposing diagnostics", async () => {
+    const samples = [
+      ["location", "open"],
+      ["location", "open"],
+      ["creation", "completed"],
+      ["creation", "deleted"],
+      ["creation", "completed"],
+      ["creation", "open"],
+      ["creation", "deleted"],
+      ["storage", "deleted"],
+      ["storage", "deleted"],
+      ["attachmentUnknown", "completed"],
+      ["creation", "completed"],
+    ];
+    const jobs = samples.flatMap(([kind, state], index) => {
+      const ticket =
+        kind === "location"
+          ? { creationState: "rejected" }
+          : kind === "creation"
+            ? { creationState: "pending" }
+            : {
+                srNum: "sample-" + index,
+                responsibleAgency: "76",
+                attachments: [
+                  kind === "storage"
+                    ? { status: "failed", reason: "private s3:ListBucket" }
+                    : { status: "pending" },
+                ],
+              };
+      return (
+        state === "open"
+          ? ["created"]
+          : ["created", state === "deleted" ? "deleted" : "resolved"]
+      ).map((phase) => ({
+        sk: `SF311_JOB#task${index}#${phase}`,
+        status: "retry",
+        results: [
+          {
+            status: "failed",
+            reason: kind === "location" ? "22" : "private",
+            diagnostics: { body: "private" },
+            payload: {
+              tickets: [{ ...ticket, sourceRequestId: "ref" + index }],
+            },
+          },
+        ],
+      }));
+    });
+    const tasks = samples.map(([, state], index) => ({
+      sk: "TASK#task" + index,
+      status: state === "deleted" ? "superseded" : state,
+      supersessionReason: state === "deleted" ? "issue_deleted" : undefined,
+      description: "private",
+    }));
+    send.mockImplementation(async (command) => {
+      const input = command.input;
+      if (input.Key) return { Item: { ready: true } };
+      if (input.RequestItems) {
+        expect(input.RequestItems.table.Keys).toHaveLength(11);
+        return { Responses: { table: tasks } };
+      }
+      if (input.ExpressionAttributeValues[":pk"] === "STATUS_SITES") {
+        expect(input.ExclusiveStartKey).toEqual({
+          pk: "STATUS_SITES",
+          sk: "previous",
+        });
+        return {
+          Items: [{ siteId: "one", name: "Example" }],
+          LastEvaluatedKey: { sk: "one" },
+        };
+      }
+      expect(input.ConsistentRead).toBe(true);
+      expect(input.ExpressionAttributeValues[":prefix"]).toBe("SF311_JOB#");
+      return input.ExclusiveStartKey
+        ? { Items: jobs.slice(3) }
+        : { Items: jobs.slice(0, 3), LastEvaluatedKey: { sk: "next" } };
+    });
+    const response = await invoke(
+      get311Recovery,
+      event(undefined, { queryStringParameters: { cursor: "previous" } }),
+    );
+    expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain("private");
+    const { cases, cursor } = JSON.parse(response.body);
+    expect(cursor).toBe("one");
+    expect(cases).toHaveLength(11);
+    expect(cases.flatMap((/** @type {any} */ c) => c.timeline)).toHaveLength(
+      19,
+    );
+    expect(cases.map((/** @type {any} */ c) => c.recommendation)).toEqual([
+      "location",
+      "location",
+      "verifyEnded",
+      "verifyEnded",
+      "verifyEnded",
+      "verifyOpen",
+      "verifyEnded",
+      "cancel",
+      "cancel",
+      "resolve",
+      "verifyEnded",
+    ]);
+    expect(cases[7].failures).toEqual(["storage"]);
+    expect(cases[9].failures).toEqual(["attachmentUnknown"]);
+    expect(cases[2].references).toEqual([{ sourceRequestId: "ref2" }]);
+  });
+  it("rejects malformed directory cursors before reading data", async () => {
+    const response = await invoke(
+      get311Recovery,
+      event(undefined, { queryStringParameters: { cursor: "SITE#other" } }),
+    );
+    expect(response.statusCode).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps missing tasks and rejected notes visible and avoids inferring ownership from another SR", async () => {
+  send
+    .mockResolvedValueOnce({ Item: { ready: true } })
+    .mockResolvedValueOnce({ Items: [{ siteId: "sample" }] })
+    .mockResolvedValueOnce({
+      Items: [
+        { sk: "SF311_JOB#lost#created", status: "retry" },
+        {
+          sk: "SF311_JOB#note#note-id",
+          status: "failed",
+          failureReason: "note_rejected",
+        },
+        {
+          sk: "SF311_JOB#photo#deleted",
+          status: "retry",
+          results: [
+            {
+              status: "failed",
+              reason: "attachment_submission_failed",
+              payload: {
+                tickets: [{ srNum: "example", responsibleAgency: "other" }],
+              },
+            },
+          ],
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      Responses: {
+        table: [
+          {
+            sk: "TASK#note",
+            status: "completed",
+            appActionResults: [
+              { payload: { tickets: [{ srNum: "SIM-sample" }] } },
+            ],
+          },
+          {
+            sk: "TASK#photo",
+            status: "superseded",
+            supersessionReason: "issue_deleted",
+          },
+        ],
+      },
+    });
+  const response = await invoke(get311Recovery, event());
+  expect(JSON.parse(response.body).cases).toMatchObject([
+    { state: "missing", recommendation: "review" },
+    { failures: ["noteRejected"], references: [], recommendation: "update" },
+    { state: "deleted", recommendation: "inspect" },
+  ]);
 });

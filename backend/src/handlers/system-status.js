@@ -1,13 +1,15 @@
-import {
-  GetCommand,
-  QueryCommand,
-  BatchGetCommand,
-} from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig, getDynamoTableName } from "../config.js";
 import { supervisorOnly } from "../lib/admin-auth.js";
 import { queryAllItems } from "../lib/query-all-items.js";
 import { pacificToday, pacificDayStartIso } from "../lib/pacific-dates.js";
+import { blocksRecovery } from "../domain/sf311-recovery.js";
+import { inactiveSf311Lease } from "../domain/sf311-lease.js";
+import { readSilent311Control } from "../domain/silent-311.js";
+import { canRecover, recoveryEligibility } from "./sf311-recovery.js";
+import { batchGet } from "../lib/status-batch-get.js";
+import { recoveryCase } from "../domain/sf311-inbox.js";
 import { health } from "../domain/system-status.js";
 import { displayKeyFor } from "../lib/media-display.js";
 import { presignGet } from "../s3.js";
@@ -24,27 +26,6 @@ async function get(key) {
       }),
     )
   ).Item;
-}
-/** @param {Record<string, any>[]} keys */
-async function batchGet(keys) {
-  const table = getDynamoTableName();
-  const rows = [];
-  for (let offset = 0; offset < keys.length; offset += 100) {
-    let pending = keys.slice(offset, offset + 100);
-    for (let attempt = 0; pending.length && attempt < 6; attempt++) {
-      const result = await ddb.send(
-        new BatchGetCommand({
-          RequestItems: { [table]: { Keys: pending, ConsistentRead: true } },
-        }),
-      );
-      rows.push(...(result.Responses?.[table] || []));
-      pending = result.UnprocessedKeys?.[table]?.Keys || [];
-      if (pending.length)
-        await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
-    }
-    if (pending.length) throw new Error("status_read_incomplete");
-  }
-  return rows;
 }
 /** @param {string} siteId @param {string} from @param {string} to */
 async function events(siteId, from, to) {
@@ -365,4 +346,128 @@ export const getStatusDuplicate = (event) =>
       ),
     );
     return jsonResponse(200, { pair, separated });
+  });
+
+/** @param {Record<string, any>} site @param {Record<string,any> | undefined} control */
+async function siteRecovery(site, control, taskId = "") {
+  const pk = `SITE#${site.siteId}`;
+  const { Items } = await queryAllItems({
+    TableName: getDynamoTableName(),
+    ConsistentRead: true,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    FilterExpression:
+      "attribute_not_exists(#status) OR #status <> :complete OR attribute_exists(recoveryAction) OR attribute_exists(recoveryDisposition)",
+    ExpressionAttributeNames: {
+      "#status": "status",
+      "#results": "results",
+      "#trigger": "trigger",
+    },
+    ExpressionAttributeValues: {
+      ":pk": pk,
+      ":prefix": taskId ? `SF311_JOB#${taskId}#` : "SF311_JOB#",
+      ":complete": "complete",
+    },
+    ProjectionExpression:
+      "sk, #status, createdAt, #results, failureReason, #trigger, recoveryAction, reconcilePhoto, recoveryStartedAt, recoveryFinishedAt, expectedService, expectedSource, expectedSr, expectedArtifact, suppressionReason, recoveryDisposition, recoveryDecidedAt, recoveryId",
+  });
+  /** @type {Map<string, Record<string, any>[]>} */
+  const grouped = new Map();
+  for (const job of Items) {
+    const id = job.sk.split("#")[1];
+    if (!grouped.has(id)) grouped.set(id, []);
+    grouped.get(id)?.push(job);
+  }
+  // Include in-flight siblings for eligibility only. They are not failures.
+  const cases = [...grouped]
+    .map(([id, rows]) => ({
+      id,
+      rows,
+      jobs: rows.filter(
+        (j) =>
+          ["retry", "failed"].includes(j.status) ||
+          j.recoveryAction ||
+          j.recoveryDisposition,
+      ),
+    }))
+    .filter((c) => c.jobs.length);
+  const records = await batchGet(
+    cases.flatMap(({ id }) => [
+      { pk, sk: `TASK#${id}` },
+      ...(control ? [{ pk, sk: `SF311_LOCK#${id}` }] : []),
+    ]),
+  );
+  const byKey = new Map(records.map((row) => [row.sk, row]));
+  const now = new Date().toISOString();
+  return cases.map(({ id, rows, jobs }) => {
+    const task = byKey.get(`TASK#${id}`);
+    const item = recoveryCase(site, id, jobs, task);
+    if (!control) return item;
+    const lock = byKey.get(`SF311_LOCK#${id}`) || {};
+    const active = jobs.filter((j) => ["retry", "failed"].includes(j.status));
+    const unavailableReason =
+      !inactiveSf311Lease(lock, now) || rows.some(blocksRecovery)
+        ? "busy"
+        : task && task.taskId !== id
+          ? "records"
+          : recoveryEligibility(task, active, lock, control, site.siteId)
+              .unavailableReason;
+    return { ...item, unavailableReason };
+  });
+}
+
+// Page the directory, keeping a task and all its failed jobs together. Never
+// receive queue messages or infer queue membership from saved retry state.
+/** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
+export const get311Recovery = (event) =>
+  supervisorOnly(event, async () => {
+    const cursor = event.queryStringParameters?.cursor;
+    if (cursor && !/^[a-zA-Z0-9_-]{1,256}$/.test(cursor))
+      return jsonResponse(400, { error: "invalid_cursor" });
+    if (!(await get({ pk: "SYSTEM#STATUS", sk: "#META" }))?.ready)
+      return jsonResponse(503, { error: "status_not_initialized" });
+    const { siteId, taskId } = event.queryStringParameters || {};
+    const permitted = canRecover(event);
+    // A successful delivery only resolves its own job. Re-read siblings
+    // through the same projection as the inbox before moving the case.
+    if (siteId !== undefined || taskId !== undefined) {
+      if (
+        cursor ||
+        !siteId ||
+        !taskId ||
+        ![siteId, taskId].every((id) => /^[a-zA-Z0-9_-]{1,256}$/.test(id))
+      )
+        return jsonResponse(400, { error: "invalid_case" });
+      const site = await get({ pk: "STATUS_SITES", sk: siteId });
+      if (site?.siteId !== siteId)
+        return jsonResponse(404, { error: "missing_site" });
+      const control = permitted ? await readSilent311Control() : undefined;
+      return jsonResponse(200, {
+        canRecover: permitted,
+        cases: await siteRecovery(site, control, taskId),
+        sitesRead: 1,
+        cursor: null,
+      });
+    }
+    const page = await ddb.send(
+      new QueryCommand({
+        TableName: getDynamoTableName(),
+        ConsistentRead: true,
+        Limit: 5,
+        KeyConditionExpression: "pk = :pk",
+        ExpressionAttributeValues: { ":pk": "STATUS_SITES" },
+        ...(cursor
+          ? { ExclusiveStartKey: { pk: "STATUS_SITES", sk: cursor } }
+          : {}),
+      }),
+    );
+    const sites = page.Items || [];
+    const control = permitted ? await readSilent311Control() : undefined;
+    return jsonResponse(200, {
+      canRecover: permitted,
+      cases: (
+        await Promise.all(sites.map((site) => siteRecovery(site, control)))
+      ).flat(),
+      cursor: page.LastEvaluatedKey?.sk || null,
+      sitesRead: sites.length,
+    });
   });

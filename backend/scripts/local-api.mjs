@@ -263,7 +263,9 @@ import {
   listSiteImports,
   previewSiteImport,
 } from "../src/handlers/admin-site-imports.js";
+import { recover311 } from "../src/handlers/sf311-recovery.js";
 import {
+  get311Recovery,
   getSystemStatus,
   getStatusEntries,
   getStatusMedia,
@@ -480,6 +482,8 @@ const routes = [
   route("GET", "/admin/v1/system-controls", getSystemControls),
   route("PUT", "/admin/v1/system-controls", putSystemControls),
   route("GET", "/admin/v1/system-status", getSystemStatus),
+  route("POST", "/admin/v1/system-status/recovery", recover311),
+  route("GET", "/admin/v1/system-status/recovery", get311Recovery),
   route("GET", "/admin/v1/system-status/{siteId}/{kind}", getStatusEntries),
   route(
     "GET",
