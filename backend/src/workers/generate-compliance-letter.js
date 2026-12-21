@@ -1,4 +1,5 @@
 import { deliverComplianceLetter } from "./deliver-compliance-letter.js";
+import { pacificToday } from "../lib/pacific-dates.js";
 import { activeCompliancePeriod } from "../lib/site-compliance.js";
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getComplianceLetterBucket, getConfig } from "../config.js";
@@ -20,12 +21,30 @@ export const handler = async (event) => {
         ConsistentRead: true,
       }),
     );
-    if (!job.Item || job.Item.status === "completed") continue;
+    if (!job.Item || ["completed", "superseded"].includes(job.Item.status))
+      continue;
     if (job.Item.noticeOnly) {
       await deliverComplianceLetter(job.Item, job.Item.email, {});
       continue;
     }
     if (job.Item.resend) {
+      // A reviewed letter may have been queued just before its change was cancelled.
+      if (job.Item.letter?.reviewRequired && !job.Item.receipt) {
+        const { Item: site } = await ddb.send(
+          new GetCommand({
+            TableName: getConfig().dynamoTable,
+            Key: { pk: message.jobPk, sk: "#META" },
+            ConsistentRead: true,
+          }),
+        );
+        if (
+          site?.latestComplianceTermsVersionId !==
+          job.Item.letter.termsVersionId
+        ) {
+          await markJobSuperseded(message.jobPk, message.jobSk);
+          continue;
+        }
+      }
       await deliverComplianceLetter(job.Item, job.Item.email, job.Item.letter);
       continue;
     }
@@ -55,7 +74,9 @@ export const handler = async (event) => {
     }
     if (
       siteResult.Item?.latestComplianceTermsVersionId !== term.termsVersionId ||
-      !activeCompliancePeriod([term])
+      (siteResult.Item?.letterJobId &&
+        siteResult.Item.letterJobId !== job.Item.letterJobId) ||
+      !canGenerate(term)
     ) {
       await ddb.send(
         new UpdateCommand({
@@ -99,13 +120,19 @@ export const handler = async (event) => {
       termsVersionId: term.termsVersionId,
       createdAt,
       status: "generated",
+      ...(term.reviewRequired ? { reviewRequired: true } : {}),
     };
-    const saved = await saveCurrentLetter(message.siteId, term, letter);
+    const saved = await saveCurrentLetter(
+      message.siteId,
+      term,
+      letter,
+      job.Item.letterJobId,
+    );
     if (!saved) {
       await markJobSuperseded(message.jobPk, message.jobSk);
       continue;
     }
-    if (term.email) {
+    if (term.email && !term.reviewRequired) {
       await deliverComplianceLetter(job.Item, term.email, letter);
       continue;
     }
@@ -132,8 +159,9 @@ export const handler = async (event) => {
  * @param {string} siteId
  * @param {Record<string, any>} term
  * @param {Record<string, any>} letter
+ * @param {string} jobId
  */
-async function saveCurrentLetter(siteId, term, letter) {
+async function saveCurrentLetter(siteId, term, letter, jobId) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const result = await ddb.send(
       new GetCommand({
@@ -146,7 +174,8 @@ async function saveCurrentLetter(siteId, term, letter) {
     if (
       !site ||
       site.latestComplianceTermsVersionId !== term.termsVersionId ||
-      !activeCompliancePeriod([term])
+      (site.letterJobId && site.letterJobId !== jobId) ||
+      !canGenerate(term)
     ) {
       return false;
     }
@@ -162,14 +191,21 @@ async function saveCurrentLetter(siteId, term, letter) {
           Key: { pk: `SITE#${siteId}`, sk: "#META" },
           UpdateExpression:
             "SET complianceLetters = :letters, letterState = :ready, updatedAt = :now",
-          ConditionExpression: observedLetters
-            ? "latestComplianceTermsVersionId = :version AND complianceLetters = :observedLetters"
-            : "latestComplianceTermsVersionId = :version AND attribute_not_exists(complianceLetters)",
+          ConditionExpression:
+            "latestComplianceTermsVersionId = :version AND " +
+            (site.letterJobId
+              ? "letterJobId = :job"
+              : "attribute_not_exists(letterJobId)") +
+            " AND " +
+            (observedLetters
+              ? "complianceLetters = :observedLetters"
+              : "attribute_not_exists(complianceLetters)"),
           ExpressionAttributeValues: {
             ":letters": { current: letter, past },
             ":ready": "generated",
             ":now": letter.createdAt,
             ":version": term.termsVersionId,
+            ...(site.letterJobId ? { ":job": jobId } : {}),
             ...(observedLetters ? { ":observedLetters": observedLetters } : {}),
           },
         }),
@@ -211,5 +247,19 @@ async function markJobSuperseded(jobPk, jobSk) {
         ":now": new Date().toISOString(),
       },
     }),
+  );
+}
+
+/** @param {Record<string,any>} term */
+function canGenerate(term) {
+  const today = pacificToday();
+  return (
+    !!activeCompliancePeriod([term], today) ||
+    (term.reviewRequired &&
+      !term.endedAt &&
+      term.status !== "cancelled" &&
+      (term.effectiveStart > today ||
+        (term.resume &&
+          (!term.resume.periodEnd || term.resume.periodEnd >= today))))
   );
 }

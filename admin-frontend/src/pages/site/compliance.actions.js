@@ -14,7 +14,17 @@ export const siteComplianceActions = {
       const reasons = selectedComplianceReasons(form);
       const siteId = this.state.site.siteId;
       const visit = this.visit;
+      const changing = !!form.dataset.replace;
       const queued = await adminApi.createSiteTerms(siteId, {
+        ...(changing
+          ? {
+              replaceVersionId: form.dataset.replace,
+              expectedLatestVersionId: form.dataset.latest,
+              effectiveStart: controlValue(form, "terms-start"),
+              returnToPrevious: form.querySelector('[name="terms-return"]')
+                .checked,
+            }
+          : {}),
         reasons,
         siteManagerUserId: controlValue(form, "terms-site-manager-id"),
         requiredChecksPerDay: Number(
@@ -22,7 +32,12 @@ export const siteComplianceActions = {
         ),
         periodEnd: controlValue(form, "terms-expiry"),
       });
-      feedback.success("admin.toast.letterQueued", "info");
+      feedback.success(
+        changing
+          ? "admin.compliance.pendingReview"
+          : "admin.toast.letterQueued",
+        "info",
+      );
       // The letter is queued; the page the user went to keeps its own URL and reads.
       if (visit !== this.visit) return true;
       window.history.replaceState(
@@ -31,12 +46,19 @@ export const siteComplianceActions = {
         `/sites/${encodeURIComponent(siteId)}?section=compliance`,
       );
       if (!(await this.reloadSite(siteId, visit, false))) return true;
+      this.pendingDeliveryJob = changing ? null : queued.jobId;
+      this.pendingLetterReview = changing
+        ? { visit, version: queued.terms.termsVersionId, feedback }
+        : null;
       this.state.expandedLettersSiteId = siteId;
-      this.state.siteSaveMessage = t("admin.letters.pending");
+      this.state.siteSaveMessage = t(
+        changing ? "admin.compliance.pendingReview" : "admin.letters.pending",
+      );
       this.render();
       void this.loadSiteLetters(siteId);
       void this.refreshPendingComplianceLetter(siteId);
-      void this.refreshLetterEmails(siteId, queued.jobId);
+      if (!changing)
+        void this.refreshLetterEmails(siteId, queued.jobId, feedback);
       return true;
     } catch (error) {
       feedback.failure(error);
@@ -90,7 +112,36 @@ export const siteComplianceActions = {
         ...result.items.filter((item) => item.type !== "complianceLetterEmail"),
       ].some((item) => item.deliveryState === "uncertain");
       this.state.letterHistoryCursor = result.nextCursor;
+      // History can confirm delivery before the next poll or after polling times out.
+      if (this.pendingDeliveryJob) {
+        const progress = letterEmailProgress(
+          result.items,
+          this.pendingDeliveryJob,
+        );
+        if (progress.sent || progress.currentUncertain)
+          this.clearDeliveryStatus(this.pendingDeliveryJob);
+      }
       this.renderLetterStatus();
+      // The initial read can already contain the PDF. Only announce the saved
+      // version, once its signed review link is available.
+      const pending = this.pendingLetterReview;
+      const letters = latest?.complianceLetters;
+      if (
+        pending?.visit === visit &&
+        latest?.letterState !== "draft_pending" &&
+        [letters?.upcoming, letters?.current].some(
+          (letter) => letter?.url && letter.termsVersionId === pending.version,
+        )
+      ) {
+        this.pendingLetterReview = null;
+        if (
+          this.state.siteSaveMessage === t("admin.compliance.pendingReview")
+        ) {
+          this.state.siteSaveMessage = "";
+          this.querySelector("#compliance-save-status")?.remove();
+        }
+        pending.feedback.success("admin.toast.letterReadyForReview");
+      }
     } catch (error) {
       if (isCurrent()) actionFeedback("admin.toast.failed").failure(error);
     } finally {
@@ -124,34 +175,49 @@ export const siteComplianceActions = {
   },
   async refreshPendingComplianceLetter(siteId) {
     const visit = this.visit;
-    for (let attempt = 0; attempt < 12; attempt++) {
+    const pending = this.pendingLetterReview;
+    for (let attempt = 0; attempt < 12; ) {
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(1000 * (attempt + 1), 5000)),
       );
       if (visit !== this.visit || this.state.site?.siteId !== siteId) return;
+      if (pending !== this.pendingLetterReview) return;
       if (document.hidden) continue;
+      attempt++;
       try {
         const result = await this.readLetterStatus(siteId);
         if (visit !== this.visit) return;
         const latest = result.items?.find((item) => item.sk === "#META");
         if (!latest || latest.letterState === "draft_pending") continue;
         this.state.site = { ...this.state.site, ...latest };
-        if (this.state.expandedLettersSiteId === siteId)
+        if (pending || this.state.expandedLettersSiteId === siteId)
           await this.loadSiteLetters(siteId);
-        return;
+        if (!pending || this.pendingLetterReview !== pending) return;
       } catch {
         /* Retry reads, never repeat the write. */
       }
     }
   },
-  async refreshLetterEmails(siteId, jobId) {
+  clearDeliveryStatus(jobId) {
+    if (this.pendingDeliveryJob !== jobId) return;
+    this.pendingDeliveryJob = null;
+    if (
+      ![t("admin.letters.pending"), t("admin.letters.resendQueued")].includes(
+        this.state.siteSaveMessage,
+      )
+    )
+      return;
+    this.state.siteSaveMessage = "";
+    this.querySelector("#compliance-save-status")?.remove();
+  },
+  async refreshLetterEmails(siteId, jobId, feedback) {
     this.activeLetterJobs ||= new Set();
     this.notifiedLetterJobs ||= new Set();
     if (this.activeLetterJobs.has(jobId) || this.notifiedLetterJobs.has(jobId))
       return;
     this.activeLetterJobs.add(jobId);
     let elapsed = 0;
-    const deadline = Date.now() + 60000;
+    let deadline = Date.now() + 60000;
     try {
       while (elapsed < 60000 && Date.now() < deadline) {
         const delay = Math.min(
@@ -161,7 +227,12 @@ export const siteComplianceActions = {
           60000 - elapsed,
           Math.max(0, deadline - Date.now()),
         );
+        const started = Date.now();
         await new Promise((resolve) => setTimeout(resolve, delay));
+        if (document.hidden && this.pendingDeliveryJob === jobId) {
+          deadline += Date.now() - started;
+          continue;
+        }
         elapsed += delay;
         if (document.hidden) continue;
         try {
@@ -175,19 +246,14 @@ export const siteComplianceActions = {
           if (isCurrentSite) {
             // Status reads omit document links; retain the rendered history.
             this.state.letterEmailUncertain = progress.uncertain;
-            if (progress.sent) {
-              this.state.siteSaveMessage = t(
-                progress.sent.provider === "local-preview"
-                  ? "admin.letters.previewSent"
-                  : "admin.letters.sent",
-              );
-            }
+            if (progress.sent || progress.currentUncertain)
+              this.clearDeliveryStatus(jobId);
           }
           if (progress.sent || progress.currentUncertain) {
             this.notifiedLetterJobs ||= new Set();
             if (!this.notifiedLetterJobs.has(jobId)) {
               this.notifiedLetterJobs.add(jobId);
-              notifyAdmin(
+              feedback.success(
                 progress.sent
                   ? progress.sent.provider === "local-preview"
                     ? "admin.letters.previewSent"
@@ -214,15 +280,57 @@ export const siteComplianceActions = {
       this.activeLetterJobs.delete(jobId);
     }
   },
+  async cancelPendingSiteChange(version) {
+    const { siteId } = this.state.site;
+    const visit = this.visit;
+    const feedback = actionFeedback("admin.toast.changeCancelled");
+    try {
+      const restored = await adminApi.cancelPendingSiteChange(siteId, version);
+      feedback.success();
+      if (visit !== this.visit) return;
+      this.pendingLetterReview = null;
+      this.letterStatusReads?.delete(siteId);
+      this.state.siteSaveMessage = "";
+      if (
+        !(await this.reloadSite(siteId, visit)) ||
+        !restored?.jobId ||
+        visit !== this.visit
+      )
+        return;
+      const original = this.state.siteTerms.find(
+        (term) => term.termsVersionId === restored.termsVersionId,
+      );
+      if (original?.reviewRequired)
+        this.pendingLetterReview = {
+          visit,
+          version: restored.termsVersionId,
+          feedback,
+        };
+      else {
+        this.pendingDeliveryJob = restored.jobId;
+        void this.refreshLetterEmails(siteId, restored.jobId, feedback);
+      }
+      void this.loadSiteLetters(siteId);
+      void this.refreshPendingComplianceLetter(siteId);
+    } catch (error) {
+      feedback.failure(error);
+      throw error;
+    }
+  },
   async endSiteTerms() {
     const feedback = actionFeedback("admin.toast.requirementEnded");
     try {
       if (!this.state.site) return;
       const siteId = this.state.site.siteId;
       const visit = this.visit;
-      await adminApi.endSiteTerms(siteId);
+      await adminApi.endSiteTerms(
+        siteId,
+        this.state.site.latestComplianceTermsVersionId,
+        this.querySelector("#site-compliance-form")?.dataset.replace,
+      );
       feedback.success();
       if (!(await this.reloadSite(siteId, visit, false))) return;
+      this.pendingLetterReview = null;
       this.state.expandedTermsSiteId = siteId;
       this.state.siteSaveMessage = "";
       this.render();

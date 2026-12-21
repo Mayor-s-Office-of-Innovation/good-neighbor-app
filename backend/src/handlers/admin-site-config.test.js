@@ -39,6 +39,7 @@ vi.mock("./admin-users.js", () => ({
 const {
   assignSiteUser,
   createSiteTerms,
+  cancelPendingSiteChange,
   endSiteTerms,
   resendSiteLetter,
   getSitePerimeter,
@@ -148,6 +149,8 @@ describe("effective-dated Site terms", () => {
               pk: "SITE#site-1",
               sk: "COMPLIANCE_TERMS#2026-01-01#old",
               termsVersionId: "old",
+              requiredChecksPerDay: 2,
+              reasons: ["3"],
               effectiveStart: "2026-01-01",
             },
           ],
@@ -192,7 +195,10 @@ describe("effective-dated Site terms", () => {
             siteManagerUserId: "contact-1",
             underEnhancedMonitoring: true,
             requiredChecksPerDay: 3,
-            effectiveStart: "2026-11-01",
+            effectiveStart: "2026-12-01",
+            replaceVersionId: "old",
+            expectedLatestVersionId: "old",
+            returnToPrevious: membershipOnly,
             periodEnd: "2026-12-01",
           },
           { siteId: "site-1" },
@@ -210,7 +216,19 @@ describe("effective-dated Site terms", () => {
       );
       expect(transaction).toBeInstanceOf(TransactWriteCommand);
       if (!transaction) throw new Error("Missing transaction");
-      expect(transaction.input.TransactItems).toHaveLength(5);
+      const writes = transaction.input.TransactItems;
+      expect(writes).toHaveLength(membershipOnly ? 6 : 5);
+      expect(writes[0].Put.Item.reviewRequired).toBe(true);
+      expect(writes.at(-1).Update.ExpressionAttributeValues[":end"]).toBe(
+        "2026-11-30",
+      );
+      if (membershipOnly)
+        expect(writes[4].Put.Item).toMatchObject({
+          effectiveStart: "2026-12-02",
+          scheduleVersionId: writes[0].Put.Item.termsVersionId,
+          requiredChecksPerDay: 2,
+          reasons: ["3"],
+        });
       // periodEnd 2026-12-01 → the version expires on 2026-12-02 and joins the
       // sparse GSI3 expiry partition; the superseded version leaves it.
       expect(transaction.input.TransactItems[0].Put.Item).toMatchObject({
@@ -221,7 +239,7 @@ describe("effective-dated Site terms", () => {
         /^2026-12-02#site-1#/,
       );
       expect(
-        transaction.input.TransactItems[4].Update.UpdateExpression,
+        transaction.input.TransactItems.at(-1).Update.UpdateExpression,
       ).toContain("REMOVE gsi3pk, gsi3sk");
       expect(
         transaction.input.TransactItems[0].Put.Item.underEnhancedMonitoring,
@@ -240,7 +258,7 @@ describe("effective-dated Site terms", () => {
         ].underEnhancedMonitoring,
       ).toBe(true);
       expect(transaction.input.TransactItems[0].Put.Item.effectiveStart).toBe(
-        "2026-11-30",
+        "2026-12-01",
       );
       expect(
         transaction.input.TransactItems[0].Put.Item.letterInputs,
@@ -253,8 +271,9 @@ describe("effective-dated Site terms", () => {
         programManagerEmail: "fresh@example.org",
       });
       expect(transaction.input.TransactItems[1].Update).toMatchObject({
-        ConditionExpression:
-          "attribute_exists(pk) AND latestComplianceTermsVersionId = :observedLatest",
+        ConditionExpression: expect.stringContaining(
+          "latestComplianceTermsVersionId = :observedLatest",
+        ),
         ExpressionAttributeValues: expect.objectContaining({
           ":observedLatest": "old",
         }),
@@ -466,6 +485,131 @@ describe("effective-dated Site terms", () => {
     expect(transaction.input.TransactItems[0].Put.Item.gsi3pk).toBeUndefined();
   });
 
+  it.each(["", "2026-12-31"])(
+    "cancels only the pending schedule and restores the original letter and expiry (%s)",
+    async (limit) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-17T20:00:00Z"));
+      const old = { termsVersionId: "old", s3Key: "old.pdf" };
+      const site = {
+        siteId: "site-1",
+        status: "active",
+        latestComplianceTermsVersionId: "next",
+        complianceLetters: { current: { termsVersionId: "next" }, past: [old] },
+      };
+      const base = {
+        siteId: "site-1",
+        pk: "SITE#site-1",
+        requiredChecksPerDay: 3,
+      };
+      const active = {
+        ...base,
+        termsVersionId: "old",
+        sk: "old",
+        effectiveStart: "2026-12-01",
+        expiresOnExclusive: "2026-12-18",
+        originalExpiryExclusive: limit,
+        periodEnd: "2026-12-17",
+      };
+      const next = {
+        ...base,
+        termsVersionId: "next",
+        sk: "next",
+        effectiveStart: "2026-12-18",
+        replaces: "old",
+      };
+      const child = {
+        ...base,
+        termsVersionId: "child",
+        sk: "child",
+        effectiveStart: "2026-12-21",
+        scheduleVersionId: "next",
+      };
+      send
+        .mockResolvedValueOnce({ Item: site })
+        .mockResolvedValueOnce({ Items: [active, next, child] });
+      const result = await call(
+        cancelPendingSiteChange,
+        event({ expectedLatestVersionId: "next" }, { siteId: "site-1" }),
+      );
+      expect(result.statusCode).toBe(200);
+      const writes = send.mock.calls[2][0].input.TransactItems;
+      expect(writes).toHaveLength(5);
+      expect(
+        writes.slice(0, 2).map((/** @type {any} */ w) => w.Update.Key.sk),
+      ).toEqual(["next", "child"]);
+      const restored = writes[2].Put.Item;
+      expect(restored.termsVersionId).toBe("old");
+      expect(restored.expiresOnExclusive).toBe(limit || undefined);
+      expect(restored.periodEnd).toBe(limit ? "2026-12-30" : undefined);
+      expect(restored.gsi3pk).toBe(limit ? "COMPLIANCE_TERMS#OPEN" : undefined);
+      expect(writes[3].Update.ExpressionAttributeValues).toMatchObject({
+        ":version": "old",
+        ":letters": { current: old, past: [] },
+        ":compliance": {
+          perimeterChecksRequired: true,
+          requiredChecksPerDay: 3,
+        },
+      });
+      expect(writes[4].Put.Item.eventType).toBe("compliance_change_cancelled");
+
+      // The original worker may have been superseded before it produced a PDF.
+      send
+        .mockResolvedValueOnce({
+          Item: { ...site, complianceLetters: undefined },
+        })
+        .mockResolvedValueOnce({
+          Items: [
+            { ...active, letterInputs: { siteName: "Example Site" } },
+            next,
+            child,
+          ],
+        });
+      const recovered = await call(
+        cancelPendingSiteChange,
+        event({ expectedLatestVersionId: "next" }, { siteId: "site-1" }),
+      );
+      expect(recovered.statusCode).toBe(200);
+      const retry = send.mock.calls.at(-1)?.[0].input.TransactItems;
+      const job = retry[2].Put.Item;
+      expect(job).toMatchObject({
+        type: "complianceLetterGenerationJob",
+        termsVersionId: "old",
+        termsSk: active.sk,
+        status: "pending",
+      });
+      expect(retry[4].Update.ExpressionAttributeValues).toMatchObject({
+        ":job": job.letterJobId,
+        ":state": "draft_pending",
+      });
+      expect(JSON.parse(recovered.body ?? "{}")).toMatchObject({
+        jobId: job.letterJobId,
+        termsVersionId: "old",
+      });
+    },
+  );
+  it("cannot cancel a change after it starts, even if a return remains scheduled", async () => {
+    send
+      .mockResolvedValueOnce({
+        Item: { siteId: "site-1", latestComplianceTermsVersionId: "current" },
+      })
+      .mockResolvedValueOnce({
+        Items: [
+          { termsVersionId: "current", effectiveStart: "2020-01-01" },
+          {
+            termsVersionId: "return",
+            scheduleVersionId: "current",
+            effectiveStart: "2099-01-01",
+          },
+        ],
+      });
+    const result = await call(
+      cancelPendingSiteChange,
+      event({ expectedLatestVersionId: "current" }, { siteId: "site-1" }),
+    );
+    expect(result.statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
   it("ends the active period and clears the current compliance projection", async () => {
     send
       .mockResolvedValueOnce({
@@ -589,6 +733,49 @@ describe("resend current letter", () => {
       { resend: true, letter, email },
     );
   });
+  it.each([
+    ["next", 202],
+    ["old", 409],
+    ["", 409],
+  ])(
+    "requires the reviewed scheduled letter version (%s)",
+    async (version, status) => {
+      const letter = {
+        s3Key: "next.pdf",
+        termsVersionId: "next",
+        effectiveStart: "2099-01-01",
+      };
+      send
+        .mockResolvedValueOnce({
+          Item: {
+            status: "active",
+            latestComplianceTermsVersionId: "next",
+            complianceLetters: { current: letter },
+          },
+        })
+        .mockResolvedValueOnce({
+          Item: {
+            ...letter,
+            status: "scheduled",
+            reviewRequired: true,
+            email: { to: "site@example.org" },
+          },
+        })
+        .mockResolvedValueOnce({});
+      const response = await call(
+        resendSiteLetter,
+        event(
+          {
+            termsVersionId: version,
+            requestId: "00000000-0000-0000-0000-000000000001",
+          },
+          { siteId: "site-1" },
+        ),
+      );
+      expect(response.statusCode).toBe(status);
+      expect(send).toHaveBeenCalledTimes(status === 202 ? 3 : 2);
+    },
+  );
   it("rejects resend when the current letter has been cleared", async () => {
     send.mockResolvedValueOnce({
       Item: { status: "active", complianceLetters: { current: null } },

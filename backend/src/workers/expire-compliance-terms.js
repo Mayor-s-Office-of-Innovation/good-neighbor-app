@@ -1,4 +1,4 @@
-import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getDynamoTableName } from "../config.js";
 import { COMPLIANCE_TERMS_OPEN_PK, GSI3_NAME } from "../handlers/keys.js";
@@ -43,6 +43,30 @@ export async function expireComplianceTerms() {
         term.expiresOnExclusive > today
       )
         continue;
+      // The next row takes over automatically. Retire the expired index entry
+      // without closing the site or generating an end notice.
+      if (term.resume) {
+        try {
+          await ddb.send(
+            new UpdateCommand({
+              TableName,
+              Key: { pk: term.pk, sk: term.sk },
+              UpdateExpression: "REMOVE gsi3pk, gsi3sk",
+              ConditionExpression:
+                "expiresOnExclusive = :expiry AND attribute_exists(#resume)",
+              ExpressionAttributeNames: { "#resume": "resume" },
+              ExpressionAttributeValues: { ":expiry": term.expiresOnExclusive },
+            }),
+          );
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.name !== "ConditionalCheckFailedException"
+          )
+            throw error;
+        }
+        continue;
+      }
       const { Item: site } = await ddb.send(
         new GetCommand({
           TableName,
@@ -51,7 +75,11 @@ export async function expireComplianceTerms() {
         }),
       );
       // Superseded terms must never announce that the replacement requirement ended.
-      if (!site || site.latestComplianceTermsVersionId !== term.termsVersionId)
+      if (
+        !site ||
+        site.latestComplianceTermsVersionId !==
+          (term.scheduleVersionId ?? term.termsVersionId)
+      )
         continue;
       try {
         await closeComplianceTerms(

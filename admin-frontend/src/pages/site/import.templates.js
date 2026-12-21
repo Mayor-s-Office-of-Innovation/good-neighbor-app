@@ -1,3 +1,4 @@
+import { actionRequired } from "../../action-required.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { formatDateTime } from "../../../../frontend/src/i18n/dates.js";
 import { escapeHtml } from "../../dom.js";
@@ -51,11 +52,19 @@ export function siteImportView(state) {
     ${importRowsTable(state.importResult?.rows || preview?.rows || [])}
     ${hasConflictReport ? `<button class="btn-secondary" id="download-import-conflicts" type="button">${escapeHtml(t("admin.import.downloadConflicts"))}</button>` : ""}
   </section>`;
+  const missingFields = preview?.rows?.some((row) =>
+    [
+      "missing_required_value",
+      "missing_site_manager_person",
+      "missing_provider_manager_person",
+    ].includes(row.reasonCode),
+  );
   const reviewView = `<section class="panel" aria-labelledby="review-title">
       <div class="panel__head"><h2 id="review-title">2. Review record completeness</h2><button class="btn-secondary" id="cancel-site-import" type="button" ${state.importBusy ? "disabled" : ""}>Cancel</button></div>
       <dl class="import-summary"><div><dt>Perfect</dt><dd>${ready}</dd></div><div><dt>Acceptable</dt><dd>${acceptable}</dd></div><div><dt>Not ready</dt><dd>${skipped}</dd></div></dl>
+      ${missingFields ? actionRequired(t("admin.fix.import"), [], "import-prerequisites") : ""}
       ${importRowsTable(preview?.rows || [])}
-      <div class="confirmation"><p><strong>Import ${applicable} perfect or acceptable rows; skip ${skipped} not-ready rows.</strong></p><button class="btn-primary" id="apply-site-import" type="button" ${state.importBusy ? "disabled" : ""}>Confirm and apply</button>${hasConflictReport ? '<button class="btn-secondary" id="download-import-conflicts" type="button">Download conflict CSV</button>' : ""}</div>
+      <div class="confirmation"><p><strong>Import ${applicable} perfect or acceptable rows; skip ${skipped} not-ready rows.</strong></p><button class="btn-primary" id="apply-site-import" type="button" ${missingFields ? 'aria-describedby="import-prerequisites"' : ""} ${state.importBusy ? "disabled" : ""}>Confirm and apply</button>${hasConflictReport ? '<button class="btn-secondary" id="download-import-conflicts" type="button">Download conflict CSV</button>' : ""}</div>
       ${state.importBusy ? '<div class="import-progress" role="status" aria-live="polite"><wa-spinner aria-hidden="true"></wa-spinner><span>Importing records…</span></div>' : ""}
     </section>`;
   return `<section class="directory" aria-labelledby="import-title">
@@ -161,7 +170,7 @@ function importRowsTable(rows) {
   return `<div class="table-wrap"><table><thead><tr><th>Status</th><th>Row</th><th>Site</th><th>Provider</th><th>Program</th><th>Reason</th></tr></thead><tbody>${rows
     .map((row) => {
       const status = importRowStatus(row);
-      return `<tr><td><span class="status-badge status-badge--${status.tone}">${status.label}</span></td><td>${escapeHtml(row.rowNumber)}</td><td>${escapeHtml(row.source?.["Site name"] || "")}</td><td>${escapeHtml(row.source?.Provider || "")}</td><td>${escapeHtml(row.source?.Program || "")}</td><td>${escapeHtml(importRowReason(row))}</td></tr>`;
+      return `<tr><td><span class="status-badge status-badge--${status.tone}">${status.label}</span></td><td>${escapeHtml(row.rowNumber)}</td><td>${escapeHtml(row.source?.["Site name"] || "")}</td><td>${escapeHtml(row.source?.Provider || "")}</td><td>${escapeHtml(row.source?.Program || "")}</td><td>${escapeHtml(importRowReason(row))}${["missing_site_manager_person", "missing_provider_manager_person"].includes(row.reasonCode) ? ` <a href="/managers/new?fix=first" data-route data-correction>${escapeHtml(t("admin.fix.person"))}</a>` : ""}</td></tr>`;
     })
     .join("")}</tbody></table></div>`;
 }

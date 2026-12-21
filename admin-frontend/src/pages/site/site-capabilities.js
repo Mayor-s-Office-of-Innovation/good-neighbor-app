@@ -25,7 +25,7 @@ export function applySiteCapabilities(root, state) {
       });
     root
       .querySelectorAll(
-        "[data-require-checks], [data-end-checks], [data-resend-letter], [data-issue-manager-grant], [data-show-enrollment-code], [data-cancel-manager-grant], [data-revoke-device], [data-remove-manager-membership], [data-remove-site-manager], [data-edit-manager-membership]",
+        "[data-change-checks], [data-reuse-terms], [data-require-checks], [data-end-checks], [data-cancel-pending-change], [data-resend-letter], [data-issue-manager-grant], [data-show-enrollment-code], [data-cancel-manager-grant], [data-revoke-device], [data-remove-manager-membership], [data-remove-site-manager], [data-edit-manager-membership]",
       )
       .forEach((element) => {
         /** @type {any} */ (element).disabled = true;

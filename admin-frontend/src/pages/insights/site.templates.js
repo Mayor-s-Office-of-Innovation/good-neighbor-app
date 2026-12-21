@@ -1,3 +1,4 @@
+import { severityGuide, sourceLabel } from "./issue-explanation.js";
 // Site insights markup, top to bottom: Concerns, Contacts, Activity, Severe Issues, Issue Response Time.
 import { resolutionTime } from "../../../../frontend/src/domain/reports-issues.js";
 import { hasKey, t } from "../../../../frontend/src/i18n/i18n.js";
@@ -28,7 +29,7 @@ import { bandView } from "./overview.templates.js";
 import { contactShown, showsTotal } from "./site-rules.js";
 
 /** @typedef {Record<string, any>} Reply */
-/** @typedef {{ publicContact?: Record<string, string>, primaryContact?: Record<string, string>, primaryContactUserId?: string } | null} ContactDetails the Site's Manage record; null until read */
+/** @typedef {{ siteId?:string, canEdit?:boolean, publicContact?: Record<string, string>, primaryContact?: Record<string, string>, primaryContactUserId?: string } | null} ContactDetails the Site's Manage record; null until read */
 
 const ACTIVITY = [
   "completedPerimeterChecks",
@@ -232,7 +233,14 @@ export function contactsView({ reply, details }) {
     const lines = contactLines(shown.person, kind === "site");
     const state =
       shown.state === "available" && lines ? "" : contactState(shown);
-    return `<div data-contact="${kind}"><p class="insights__clabel">${escapeHtml(t(`admin.insights.contacts.${kind}`))}</p>${lines}${state}</div>`;
+    const fix = kind === "site" ? "contact" : "public";
+    const correction =
+      shown.state === "missing" && details?.siteId
+        ? details.canEdit === false
+          ? escapeHtml(t("admin.fix.supervisor"))
+          : `<a data-route data-correction href="/sites/${encodeURIComponent(details.siteId)}?section=details&amp;fix=${fix}">${escapeHtml(t("admin.fix." + fix))}</a>`
+        : "";
+    return `<div data-contact="${kind}"><p class="insights__clabel">${escapeHtml(t(`admin.insights.contacts.${kind}`))}</p>${lines}${state}${correction}</div>`;
   };
   return `${cell("public", reply.publicContact, details?.publicContact)}${cell("site", reply.siteContact, details?.primaryContact)}`;
 }
@@ -250,6 +258,25 @@ const activityHelp = (key, owedPerDay) =>
   key === "completedPerimeterChecks" && owedPerDay == null
     ? t("admin.insights.activityHelp.completedPerimeterChecksNoneOwed")
     : t(`admin.insights.activityHelp.${key}`, { min: owedPerDay ?? "" });
+
+/** @param {Reply} reply */
+function averageNote(reply) {
+  if (reply.checksPerDay == null || noDataFor(reply.meta)) return "";
+  const basis = reply.checkAverageBasis;
+  const calculation = basis?.days
+    ? countWords(
+        reply.checksOwedPerDay == null
+          ? "admin.insights.checkBasis.all"
+          : "admin.insights.checkBasis.required",
+        basis.days,
+        {
+          checks: countWords("admin.insights.raw.checksCount", basis.completed),
+          target: reply.checksOwedPerDay,
+        },
+      )
+    : "";
+  return `<p class="muted" data-check-average>${sourceLabel("system")} ${calculation ? `<strong>${escapeHtml(calculation)}</strong> ` : ""}${escapeHtml(t("admin.insights.checkClosure"))}</p>`;
+}
 
 import { loggedSiteActivity } from "./logged-activity.templates.js";
 
@@ -299,6 +326,7 @@ function activityView(reply, checksHref, issuesHref) {
         : "";
       return tile(key, rate, label, help, total);
     }).join("")}</div>
+    ${averageNote(reply)}
     ${loggedSiteActivity(reply.loggedActivity, checksHref)}
     <div class="insights__charts" data-charts>
       <div data-chart-panel="checks"><h3>${escapeHtml(t(`admin.insights.chart.checks.${unit}`))}</h3>${activityChart(interval, points("completedPerimeterChecks"), "checks")}<p><a href="${escapeHtml(checksHref)}" data-route id="insights-site-checks">${escapeHtml(t("admin.insights.viewChecks"))}</a></p></div>
@@ -351,7 +379,7 @@ function listView(list, reply, tile, issuesHref) {
   const heading =
     list === "severity"
       ? `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.severeIssues"))}</h2>`
-      : `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.responseTime"))}${helpTip("insights-tip-deadline", t("admin.insights.responseTime"), t("admin.insights.deadlineNote"))}</h2>`;
+      : `<h2 id="${id}" tabindex="-1">${escapeHtml(t("admin.insights.responseTime"))}${helpTip("insights-tip-deadline", t("admin.insights.responseTime"), t("admin.insights.record.responseHelp"))}</h2>`;
   // Before the records begin, no Issues isn't a quiet period.
   const body = noDataFor(reply.meta)
     ? `<p class="muted" data-site-issues-empty>${escapeHtml(t("admin.insights.empty.noIssueData"))}</p>`
@@ -363,7 +391,7 @@ function listView(list, reply, tile, issuesHref) {
             ? `<p><a href="${escapeHtml(issuesHref)}" data-route id="insights-site-raw">${escapeHtml(countWords("admin.insights.viewAllIssues", count))}</a></p>`
             : ""
         }`;
-  return `<section class="insights__group" aria-labelledby="${id}" id="${id}-section" data-list="${list}">${heading}${body}</section>`;
+  return `<section class="insights__group" aria-labelledby="${id}" id="${id}-section" data-list="${list}">${heading}${list === "severity" ? severityGuide() : `<p class="muted">${sourceLabel("system")} ${escapeHtml(t("admin.insights.deadlineNote"))}</p>`}${body}</section>`;
 }
 
 /**
@@ -371,11 +399,12 @@ function listView(list, reply, tile, issuesHref) {
  */
 export function siteTopView({ reply, details, hrefs }) {
   return `${concernsView(reply)}
-  <section class="insights__group" aria-labelledby="insights-contacts">
-    <h2 id="insights-contacts">${escapeHtml(t("admin.insights.contacts"))}${helpTip("insights-tip-contacts", t("admin.insights.contacts"), t("admin.insights.contactBasis"))}</h2>
+  <details class="insights__contact-details">
+    <summary id="insights-contacts">${escapeHtml(t("admin.insights.contacts"))}<span class="insights__warn">${escapeHtml(t("admin.insights.col.missingData"))}</span></summary>
+    <div class="insights__group">${helpTip("insights-tip-contacts", t("admin.insights.contacts"), t("admin.insights.contactBasis"), false, "staff")}
     <div class="insights__contacts" data-region="contacts">${contactsView({ reply, details })}</div>
     <p><a href="${escapeHtml(hrefs.contacts)}" target="_blank" rel="noopener" id="insights-edit-contacts">${escapeHtml(t("admin.insights.editContacts"))} <span aria-hidden="true">↗</span></a></p>
-  </section>`;
+  </div></details>`;
 }
 
 /**

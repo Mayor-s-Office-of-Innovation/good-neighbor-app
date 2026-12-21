@@ -297,7 +297,7 @@ test("a late focus skips an input a later redraw replaced", async () => {
   assert.deepEqual(await focusLater({ connected: false }), []);
 });
 
-test("data problems share one labelled line, and a running period isn't one", () => {
+test("data problems share one line without a heading, and a running period isn't one", () => {
   const html = freshnessView(
     meta(["stale_snapshot", "undated_checks"], {
       interval: {
@@ -308,7 +308,8 @@ test("data problems share one labelled line, and a running period isn't one", ()
     }),
   );
   assert.equal(html.match(/data-insights-quality/g)?.length, 1);
-  assert.ok(html.includes(t("admin.insights.quality.label")));
+  assert.ok(!html.includes(t("admin.insights.quality.label")));
+  assert.ok(html.includes(t("admin.insights.quality.stale")));
   assert.ok(html.includes(" · "));
   assert.ok(
     !html.includes(

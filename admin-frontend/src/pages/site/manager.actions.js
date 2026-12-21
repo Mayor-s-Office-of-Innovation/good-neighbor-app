@@ -1,3 +1,4 @@
+import { returnAfterSave, correctionLink } from "../../management-return.js";
 // The manager directory read, plus the manager page's and Site Access tab's actions,
 // since all three change the same Site manager records.
 import {
@@ -143,7 +144,7 @@ export const siteManagerRecordActions = {
    */
   moveToManager(userId, search = "") {
     window.history.replaceState(
-      {},
+      history.state,
       "",
       `/managers/${encodeURIComponent(userId)}${search}`,
     );
@@ -329,6 +330,8 @@ export const siteManagerRecordActions = {
         this.state.siteManager = savedManager;
         this.state.siteSaveMessage = "";
         this.state.siteSaveError = "";
+        form.dataset.isDirty = "false";
+        if (returnAfterSave(this)) return true;
         if (form.dataset?.returnSite) {
           form.dataset.isDirty = "false";
           navigate(
@@ -342,7 +345,18 @@ export const siteManagerRecordActions = {
         return true;
       } catch (error) {
         feedback.failure(error);
-        showFormSaveError(form, managerSaveErrorMessage(error));
+        const message = showFormSaveError(form, managerSaveErrorMessage(error));
+        if (error.message === "edit_person_contact") {
+          const person = current?.assignedSites?.find(
+            (site) => site.personId,
+          )?.personId;
+          if (person)
+            correctionLink(
+              message,
+              "staff",
+              "/managers/" + encodeURIComponent(person) + "?fix=first",
+            );
+        }
         return false;
       }
     } catch (error) {
@@ -478,6 +492,7 @@ export const siteManagerRecordActions = {
     feedback.success();
     form.dataset.isDirty = "false";
     if (visit !== this.visit) return true;
+    if (returnAfterSave(this)) return true;
     if (form.dataset.returnSite) {
       navigate(
         `/sites/${encodeURIComponent(form.dataset.returnSite)}?section=details`,
@@ -509,6 +524,13 @@ export const siteManagerRecordActions = {
       navigate("/managers");
     } catch (error) {
       if (visit !== this.visit) return;
+      if (error.message === "person_has_active_assignments") {
+        correctionLink(
+          button,
+          "assignments",
+          location.pathname + "?fix=assignments",
+        );
+      }
       this.reportError(
         appMessageError(
           t(
@@ -554,6 +576,30 @@ export const siteManagerRecordActions = {
         );
       } catch (error) {
         feedback.failure(error);
+        if (
+          [
+            "program_primary_contact_in_use",
+            "site_primary_contact_in_use",
+          ].includes(error.message)
+        ) {
+          const button = this.querySelector("[data-remove-site-manager]");
+          correctionLink(
+            button,
+            "primary",
+            manager.programId
+              ? "/programs/" +
+                  encodeURIComponent(manager.programId) +
+                  "?fix=primary"
+              : "",
+            (manager.assignedSites ?? []).map((site) => ({
+              label: site.siteName || site.name || site.siteId,
+              path:
+                "/sites/" +
+                encodeURIComponent(site.siteId) +
+                "?section=details&fix=contact",
+            })),
+          );
+        }
         this.reportError(
           appMessageError(
             error instanceof Error &&
@@ -644,7 +690,12 @@ export const siteManagerAccessActions = {
       form.closest("dialog")?.close();
       if (visit !== this.visit) return;
       try {
-        await this.reloadSite(siteId, visit);
+        if (
+          (await this.reloadSite(siteId, visit)) &&
+          !this.hasUnsavedChanges() &&
+          returnAfterSave(this)
+        )
+          return;
         this.querySelector(
           "#manager-membership-form [data-manager-search]",
         )?.focus();
@@ -681,7 +732,8 @@ export const siteManagerAccessActions = {
       feedback.success();
       this.catalog.invalidate("managers");
       form.reset();
-      await this.reloadSite(siteId, visit);
+      if ((await this.reloadSite(siteId, visit)) && !this.hasUnsavedChanges())
+        returnAfterSave(this);
     } catch (error) {
       feedback.failure(error);
       throw error;
@@ -733,10 +785,11 @@ export const siteManagerAccessActions = {
     if (!release) return;
     this.clearError();
     const feedback = actionFeedback("admin.enrollment.emailed");
+    const visit = this.visit;
+    const siteId = this.state.site?.siteId;
     try {
       if (!this.state.site) return;
-      const { siteId, leadProgramId } = this.state.site;
-      const visit = this.visit;
+      const { leadProgramId } = this.state.site;
       const membership = this.state.managerMemberships.find(
         (item) => item.membershipId === membershipId,
       );
@@ -781,6 +834,19 @@ export const siteManagerAccessActions = {
     } catch (error) {
       let translated = false;
       if (error.message === "provider_manager_grant_already_active") {
+        if (
+          visit === this.visit &&
+          this.querySelector(".site-enrollment-history")
+        )
+          correctionLink(
+            this.querySelector(
+              `[data-issue-manager-grant="${CSS.escape(membershipId)}"]`,
+            )?.closest("li"),
+            "history",
+            "/sites/" +
+              encodeURIComponent(siteId) +
+              "?section=access&fix=history",
+          );
         error.message = t("admin.enrollment.alreadyActive");
         translated = true;
       } else if (

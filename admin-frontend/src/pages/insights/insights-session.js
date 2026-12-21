@@ -87,6 +87,7 @@ export function createInsightsSession(catalog = createAdminCatalog()) {
     createReportJobs({ api: adminApi, create: adminApi.createReportingExport });
   const session = {
     reportJobs: createReportJobs({ api: adminApi }),
+    trendJobs: createReportJobs({ api: adminApi }),
     // One per list, so a Checks page never offers the Issues file as its own.
     exportJobs: {
       issues: exportJobs(),

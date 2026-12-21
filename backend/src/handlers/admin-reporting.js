@@ -1,3 +1,8 @@
+import catalog from "../../../frontend/src/i18n/catalogs/en.json" with { type: "json" };
+import { trendReportPdf } from "../reporting/api/trend-report-pdf.js";
+import { ACTIONS } from "../../../frontend/src/domain/trend-series.js";
+import { CARE_WORK_TYPES } from "../../../frontend/src/domain/care-types.js";
+import { comparisonFor } from "../reporting/periods.js";
 import { breakdownFields } from "../../../frontend/src/domain/dashboard-data-query.js";
 // Served from one in-memory snapshot, so every number on a page agrees. The
 // analytics-query Lambda answers the routes; the insights-jobs Lambda runs the jobs.
@@ -31,6 +36,7 @@ import {
   overview,
   reportDataset,
   scopeOptions,
+  scopeSites,
   siteDetail,
   trends,
   dailyTrends,
@@ -126,7 +132,10 @@ const pick = (params, keys) =>
 const intervalFor = (snap, params) =>
   parsePeriodParams(params, snap.manifest.evaluatedAt, snap.dataDays);
 
-/** @param {Snapshot} snap @param {Record<string, unknown>} params */
+/**
+ * @param {Snapshot} snap
+ * @param {Record<string, unknown>} params
+ */
 function activityRequest(snap, params) {
   const { dataset, activityType } = params;
   if (dataset !== "proactive-care" && dataset !== "complaints")
@@ -185,6 +194,117 @@ function reportRequest(snap, params) {
 }
 
 /**
+ * @param {Snapshot} snap
+ * @param {Record<string,unknown>} params
+ */
+function trendScope(snap, params) {
+  const raw = /** @type {Record<string, any>} */ (params.scope ?? {});
+  if (typeof raw !== "object" || Array.isArray(raw))
+    throw requestError("invalid_scope");
+  /** @type {Record<string, string[]>} */
+  const groups = {};
+  for (const [dim, values] of Object.entries(raw.groups ?? {})) {
+    if (
+      !SITE_DIMENSIONS.includes(dim) &&
+      !(params.daily === true && dim === "neighborhood")
+    )
+      throw requestError("invalid_group");
+    if (
+      !Array.isArray(values) ||
+      values.length > LIMITS.maxGroupValues ||
+      values.some(
+        (v) => typeof v !== "string" || v.length > LIMITS.maxFilterLength,
+      )
+    )
+      throw requestError("invalid_group");
+    groups[dim] = values;
+  }
+  const siteIds =
+    raw.siteIds === undefined
+      ? undefined
+      : parseIdList(raw.siteIds, LIMITS.maxTrendSites);
+  // A typo'd or removed Site would otherwise chart as a quiet one.
+  if (siteIds?.some((id) => !snap.sitesById.has(id)))
+    throw requestError("unknown_site");
+
+  return { siteIds, groups };
+}
+
+/**
+ * @param {Snapshot} snap
+ * @param {Record<string,any>} params
+ */
+function trendReportRequest(snap, params) {
+  if (params.snapshotId !== snap.snapshotId)
+    throw requestError("snapshot_changed", 409);
+  const title = params.title;
+  if (
+    typeof title !== "string" ||
+    !title.trim() ||
+    title.length > 100 ||
+    /[\p{Cc}\p{Cf}]/u.test(title)
+  )
+    throw requestError("invalid_title");
+  const groups = params.scope?.groups;
+  if (
+    !groups ||
+    typeof groups !== "object" ||
+    Array.isArray(groups) ||
+    Object.keys(groups).some(
+      (key) =>
+        ![
+          "neighborhood",
+          "department",
+          "programId",
+          "providerId",
+          "managerId",
+        ].includes(key),
+    )
+  )
+    throw requestError("invalid_scope");
+  const scope = trendScope(snap, { scope: params.scope, daily: true });
+  const sites = scopeSites(snap, scope);
+  if (!sites.length || sites.length > LIMITS.maxReportSites)
+    throw requestError("invalid_scope");
+  const { action = "", resolutionAction = "", careType = "" } = params;
+  if (
+    !["", ...ACTIONS].includes(action) ||
+    !["", ...ACTIONS].includes(resolutionAction) ||
+    !["", "other", ...CARE_WORK_TYPES].includes(careType)
+  )
+    throw requestError("invalid_filter");
+  // Only display names of selected organizations may supplement the snapshot.
+  const labels = Object.fromEntries(
+    ["providerId", "programId"].map((dim) => {
+      const selected = scope.groups[dim] ?? [];
+      const values = params.labels?.[dim] ?? [];
+      if (
+        !Array.isArray(values) ||
+        values.length !== selected.length ||
+        values.some(
+          (v) =>
+            typeof v !== "string" ||
+            v.length > 200 ||
+            /[\p{Cc}\p{Cf}]/u.test(v),
+        )
+      )
+        throw requestError("invalid_filter");
+      return [dim, values];
+    }),
+  );
+  return {
+    scope,
+    sites,
+    title: title.trim(),
+    labels,
+    action,
+    resolutionAction,
+    careType,
+    interval: intervalFor(snap, params),
+  };
+}
+
+/**
  * @param {"export" | "report"} kind
  * @param {Record<string, any>} params
  * @param {Snapshot} snap
@@ -220,6 +340,46 @@ async function renderJob(kind, params, snap, now, maxExportRows, job) {
       filename: `insights-${req.dataset}-${span(req.interval)}-${stamp}.csv`,
       rows: rows.length,
       reportPeriod: periodMetadata(req.interval),
+    };
+  }
+  if (params.reportType === "trends") {
+    const req = trendReportRequest(snap, params);
+    const daily = await dailyTrends(snap, {
+      interval: req.interval,
+      scope: req.scope,
+      includeActivity: true,
+      now,
+    });
+    const comparison = comparisonFor(req.interval, snap.manifest.evaluatedAt);
+    const prior = comparison.prior
+      ? await dailyTrends(snap, {
+          interval: comparison.prior,
+          scope: req.scope,
+          now,
+        })
+      : null;
+    const reportSites = req.sites.map((s) => ({
+      siteId: String(s.siteId),
+      name:
+        s.name && s.name !== s.siteId
+          ? String(s.name)
+          : catalog["admin.insights.pdf.unnamed"],
+    }));
+    return {
+      body: await trendReportPdf({
+        daily,
+        prior,
+        comparison,
+        settings: req,
+        sites: reportSites,
+        generatedAt: now,
+      }),
+      contentType: "application/pdf",
+      filename: `trend-analysis-${span(req.interval)}.pdf`,
+      rows: daily.days.length,
+      reportPeriod: periodMetadata(req.interval),
+      reportSites,
+      dataQuality: daily.meta.dataQuality,
     };
   }
   const req = reportRequest(snap, params);
@@ -390,7 +550,10 @@ export function createReportingHandlers({
 
   // "latest" is a live read selector. Jobs and exported reports require a
   // concrete period so retries cannot silently select a different month.
-  /** @param {Snapshot} snap @param {Record<string, unknown>} params */
+  /**
+   * @param {Snapshot} snap
+   * @param {Record<string, unknown>} params
+   */
   const readPeriodParams = (snap, params) =>
     params.month === "latest" &&
     (params.period === undefined || params.period === "month")
@@ -510,34 +673,7 @@ export function createReportingHandlers({
     postTrends: (event) =>
       guardedTrends(event, async ({ params }) => {
         const snap = await snapshots.current();
-        const raw = /** @type {Record<string, any>} */ (params.scope ?? {});
-        if (typeof raw !== "object" || Array.isArray(raw))
-          throw requestError("invalid_scope");
-        /** @type {Record<string, string[]>} */
-        const groups = {};
-        for (const [dim, values] of Object.entries(raw.groups ?? {})) {
-          if (
-            !SITE_DIMENSIONS.includes(dim) &&
-            !(params.daily === true && dim === "neighborhood")
-          )
-            throw requestError("invalid_group");
-          if (
-            !Array.isArray(values) ||
-            values.length > LIMITS.maxGroupValues ||
-            values.some(
-              (v) => typeof v !== "string" || v.length > LIMITS.maxFilterLength,
-            )
-          )
-            throw requestError("invalid_group");
-          groups[dim] = values;
-        }
-        const siteIds =
-          raw.siteIds === undefined
-            ? undefined
-            : parseIdList(raw.siteIds, LIMITS.maxTrendSites);
-        // A typo'd or removed Site would otherwise chart as a quiet one.
-        if (siteIds?.some((id) => !snap.sitesById.has(id)))
-          throw requestError("unknown_site");
+        const scope = trendScope(snap, params);
         const breakdown =
           params.breakdown === undefined ? undefined : String(params.breakdown);
         if (breakdown !== undefined && !SITE_DIMENSIONS.includes(breakdown))
@@ -545,7 +681,7 @@ export function createReportingHandlers({
         return {
           body: await (params.daily === true ? dailyTrends : trends)(snap, {
             interval: intervalFor(snap, params),
-            scope: { siteIds, groups },
+            scope,
             includeActivity: params.includeActivity === true,
             breakdown,
             now: now(),
@@ -587,13 +723,35 @@ export function createReportingHandlers({
       guardedReport(event, async ({ params, ownerKey }) => {
         const queue = needJobs();
         const key = idempotencyKey(event);
-        const stored = pick(params, ["siteIds", ...PERIOD_PARAMS]);
+        const stored = pick(
+          params,
+          params.reportType === "trends"
+            ? [
+                "reportType",
+                "snapshotId",
+                "scope",
+                "labels",
+                "title",
+                "action",
+                "resolutionAction",
+                "careType",
+                ...PERIOD_PARAMS,
+              ]
+            : ["siteIds", ...PERIOD_PARAMS],
+        );
         const { statusCode, job } = await queue.create(ownerKey, {
           kind: "report",
           params: stored,
           idempotencyKey: key,
           check: (snap, asked) => {
             const resolved = withDefaultMonth(asked, snap.manifest.evaluatedAt);
+            if (resolved.reportType === "trends") {
+              const { scope, title, labels } = trendReportRequest(
+                snap,
+                resolved,
+              );
+              return { ...resolved, scope, title, labels };
+            }
             reportRequest(snap, resolved);
             return resolved;
           },

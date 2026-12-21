@@ -307,6 +307,7 @@ function defaultReply(data, role, request) {
     return {
       json: {
         role,
+        filters: {},
         capabilities: {
           manageAdminUsers: supervisor,
           createEntities: supervisor,
@@ -959,6 +960,7 @@ function writeReply(data, request, exec) {
     Object.assign(person, body);
     return { json: { person: { ...person } } };
   }
+  if (route === "PUT filters") return { json: { saved: true } };
   // admin-users.js updateMyProfile: { profile } with the sent fields applied.
   if (route === "PUT profile") {
     Object.assign(data.profile, body);
