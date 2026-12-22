@@ -524,3 +524,643 @@ test("silent filing cannot be edited or saved while reloading its revision", asy
   await expect(select).toHaveJSProperty("value", "true");
   await expect(page.locator("#silent-311-save")).toBeDisabled();
 });
+
+test("311 recovery groups jobs, loads evidence on demand and discards incomplete reads", async ({
+  page,
+}) => {
+  await setup(page);
+  let fail = false;
+  let reads = 0;
+  const item = {
+    siteName: "Example <Site>",
+    siteId: "one",
+    taskId: "sample-task",
+    state: "completed",
+    category: "Graffiti",
+    failures: ["creation"],
+    recommendation: "verifyEnded",
+    references: [{ sourceRequestId: "example-source", serviceCode: "1.2.3" }],
+    timeline: ["created", "resolved"].map((phase) => ({
+      phase,
+      id: "SF311_JOB#sample-task#" + phase,
+      status: "retry",
+      failure: "creation",
+      createdAt: summary.now,
+      recordedAt: summary.now,
+    })),
+    checkId: "c",
+    artifactIds: ["a"],
+  };
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    expect(route.request().method()).toBe("GET");
+    reads++;
+    if (route.request().url().includes("cursor=one"))
+      return fail
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({ json: { sitesRead: 1, cases: [], cursor: null } });
+    return route.fulfill({
+      json: { sitesRead: 1, cases: [item], cursor: "one" },
+    });
+  });
+  await page.goto("/system-status");
+  const link = page.getByRole("tab", { name: t("admin.status.tab.recovery") });
+  await link.focus();
+  expect(reads).toBe(0);
+  await link.press("Enter");
+  await expect(link).toBeFocused();
+  await expect(link).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/\/system-status\/recovery$/);
+  const panel = page.locator("sf311-recovery");
+  await expect(panel.getByRole("status")).toHaveText(
+    t("admin.status.recovery.count", { sites: 2, cases: 1, jobs: 2 }),
+  );
+  await expect(
+    panel.locator('[data-section="unresolved"] .recovery-columns > span'),
+  ).toHaveText(
+    ["site", "issue", "status", "failure"].map((key) =>
+      t("admin.status.recovery.column." + key),
+    ),
+  );
+  await expect(panel.locator("summary")).not.toContainText(
+    t("admin.status.recovery.jobs", { count: 2 }),
+  );
+  const search = panel.locator("#recovery-search input");
+  await search.fill("absent");
+  await expect(panel.locator("details")).toBeHidden();
+  await search.fill("EXAMPLE-source");
+  await expect(panel.locator("details")).toBeVisible();
+  await search.fill("");
+  await panel.locator("summary").press("Enter");
+  await expect(panel.locator("summary .recovery-task-state")).toHaveCount(0);
+  await expect(
+    panel.locator(".recovery-body .recovery-task-state"),
+  ).toBeVisible();
+  await expect(panel.locator(".recovery-body .recovery-job-count")).toHaveText(
+    t("admin.status.recovery.jobs", { count: 2 }),
+  );
+  const warning = panel.locator("wa-callout.recovery-blocked");
+  await expect(warning).toBeVisible();
+  await expect(warning.locator("strong")).toHaveText(
+    t("admin.status.recovery.blocked.title"),
+  );
+  await expect(warning).toContainText(
+    t("admin.status.recovery.blocked.permission"),
+  );
+  await expect(panel.locator("li")).toHaveCount(2);
+  await expect(panel).toContainText(item.siteName);
+  await expect(panel).toContainText(
+    t("admin.status.recovery.action.verifyEnded"),
+  );
+  await expect(panel).toContainText("example-source");
+  await panel.locator("[data-evidence]").click();
+  await expect(panel).toContainText("Litter near entrance");
+  await page.setViewportSize({ width: 320, height: 800 });
+  expect(
+    await panel.evaluate(
+      (el) => el.scrollWidth <= document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
+  await expect(panel.locator(".recovery-cell-label")).toHaveCount(4);
+  await expect(panel.locator(".recovery-cell-label").first()).toBeVisible();
+  const audit = await new AxeBuilder({ page })
+    .include(".recovery")
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(audit.violations).toEqual([]);
+  fail = true;
+  await page.locator("#status-refresh").click();
+  await expect(panel.getByRole("status")).toHaveText(
+    t("admin.status.recovery.error"),
+  );
+  await expect(panel.locator("details")).toHaveCount(0);
+  await link.press("ArrowLeft");
+  await expect(page.locator("#status-tab-control")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(link).toBeFocused();
+  await link.press("ArrowRight");
+  await expect(page.locator("#status-tab-status")).toBeFocused();
+  await expect(page.locator("#status-row-network")).toBeVisible();
+});
+
+test("recovery accepts a single confirmation and shows the decision on the resolved tab", async ({
+  page,
+}) => {
+  await setup(page);
+  const modes = /** @type {string[]} */ ([]);
+  let retired = false;
+  const sample = {
+    siteId: "one",
+    siteName: "Sample",
+    taskId: "task",
+    state: "completed",
+    category: "Graffiti",
+    failures: ["creation"],
+    references: [],
+    recommendation: "verifyEnded",
+    timeline: [
+      {
+        id: "sample-job",
+        phase: "created",
+        status: "retry",
+        failure: "creation",
+      },
+    ],
+    artifactIds: [],
+  };
+  await page.route("**/admin/v1/system-status/recovery", (route) => {
+    const req = route.request();
+    if (req.method() === "GET")
+      return route.fulfill({
+        json: {
+          canRecover: true,
+          sitesRead: 1,
+          cases: retired
+            ? [{ ...sample, outcome: { status: "recorded", action: "retire" } }]
+            : [sample],
+        },
+      });
+    const body = req.postDataJSON();
+    modes.push(body.mode);
+    expect(body).not.toHaveProperty("justification");
+    if (body.mode === "apply") {
+      expect(body.confirmation).toBe("preview-id");
+      expect(body).not.toHaveProperty("verified");
+      retired = true;
+    }
+    if (body.mode === "history")
+      return route.fulfill({
+        json: {
+          entries: [
+            {
+              siteId: "one",
+              taskId: "task",
+              actor: "sample",
+              action: "retire",
+              at: summary.now,
+              jobIds: ["sample-job"],
+              justification: "<audit>",
+            },
+          ],
+        },
+      });
+    return route.fulfill({
+      json: {
+        siteId: "one",
+        taskId: "task",
+        actions: ["defer", "retire"],
+        action: body.action,
+        jobIds: ["sample-job"],
+        version: "v1",
+        confirmation: "preview-id",
+        queued: false,
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const recover = page.locator("[data-review]");
+  await expect(recover).toHaveAccessibleName(
+    t("admin.status.recovery.recover"),
+  );
+  await expect(page.locator(".recovery-body")).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(recover).toBeVisible();
+  const audit = await new AxeBuilder({ page })
+    .include(".recovery")
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(audit.violations).toEqual([]);
+  await recover.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("button", { name: t("common.close"), exact: true }),
+  ).toBeVisible();
+  await dialog.locator('[data-step="choose-retire"]').click();
+  await expect(dialog.locator("wa-textarea")).toHaveCount(0);
+  await expect(dialog.locator("wa-checkbox")).toHaveCount(0);
+  await dialog.locator('[data-step="cancel"]').click();
+  await expect(dialog).toHaveCount(0);
+  expect(modes).toEqual(["options"]);
+  await recover.click();
+  await dialog.locator('[data-step="choose-retire"]').click();
+  await dialog.locator('[data-step="apply"]').click();
+  await expect(page.locator("#recovery-resolved wa-badge")).toHaveText(
+    t("admin.status.recovery.new"),
+  );
+  await expect(page.locator("#decision-feedback")).toHaveCount(0);
+  const resolved = page.locator('[data-section="resolved"] .recovery-case');
+  await expect(page.locator("#decision-history")).toHaveCount(0);
+  await expect(resolved).toBeHidden();
+  await page.locator("#recovery-unresolved").press("ArrowRight");
+  await expect(page.locator("#recovery-resolved")).toBeFocused();
+  await expect(page.locator("#resolved-notice")).toBeEmpty();
+  await resolved.locator("summary").click();
+  await expect(resolved.locator(".decision-log")).toContainText(
+    t("admin.status.recovery.decision.retire"),
+  );
+  await expect(resolved.locator(".decision-log")).toContainText("<audit>");
+  await expect(resolved.locator("[data-review]")).toHaveCount(0);
+  expect(modes).toEqual(["options", "options", "preview", "apply", "history"]);
+});
+
+test("recovery moves completed work into Resolved with the retry decision on the ticket", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.clock.install();
+  const jobId =
+    "SF311_JOB#sample#recovery-00000000-0000-4000-8000-000000000001";
+  const item = {
+    siteName: "Example",
+    siteId: "one",
+    taskId: "sample",
+    state: "open",
+    references: [],
+    failures: [],
+    timeline: [{ id: jobId, phase: "recovery", status: "dispatched" }],
+  };
+  let polls = 0;
+  const result = {
+    jobId,
+    action: "photo",
+    at: summary.now,
+    srNum: "1234567890",
+  };
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    const req = route.request();
+    if (req.method() === "GET")
+      return route.fulfill({
+        json: {
+          cases: [
+            {
+              ...item,
+              outcome: {
+                ...result,
+                status: polls >= 2 ? "recovered" : "queued",
+              },
+            },
+          ],
+          sitesRead: 1,
+          canRecover: true,
+        },
+      });
+    if (req.postDataJSON().mode === "history") {
+      expect(req.postDataJSON()).toMatchObject({
+        siteId: item.siteId,
+        taskId: item.taskId,
+      });
+      return route.fulfill({
+        json: {
+          entries: [
+            {
+              siteId: item.siteId,
+              taskId: item.taskId,
+              at: summary.now,
+              action: "photo",
+              queued: true,
+              jobIds: ["original"],
+              outcome: {
+                ...result,
+                status: polls >= 2 ? "recovered" : "queued",
+              },
+            },
+          ],
+        },
+      });
+    }
+    expect(req.postDataJSON()).toEqual({
+      mode: "status",
+      targets: [{ siteId: "one", jobId }],
+    });
+    polls++;
+    return route.fulfill({
+      json: {
+        outcomes: [
+          { ...result, status: polls === 1 ? "running" : "recovered" },
+        ],
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const row = page.locator(".recovery-case");
+  await expect(row.locator("summary [data-outcome=queued]")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await row.locator("summary").click();
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary wa-spinner")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary [data-outcome=recovered]")).toHaveText(
+    t("admin.status.recovery.progress.recovered"),
+  );
+  await expect(page.locator("#recovery-resolved wa-badge")).toBeVisible();
+  await page.locator("#recovery-resolved").click();
+  await expect(page.locator("#resolved-notice")).toBeEmpty();
+  await expect(row.locator("summary .recovery-result")).toHaveCount(0);
+  await expect(row.locator("summary")).not.toContainText(result.srNum);
+  await expect(
+    row.locator(".recovery-body ol .recovery-result").last(),
+  ).toContainText(result.srNum);
+  await expect(row.locator(".recovery-body")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(11000);
+  expect(polls).toBe(2);
+  await page.reload();
+  await expect(
+    page.locator('[data-section="unresolved"] .recovery-case'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('[data-section="resolved"] .recovery-case'),
+  ).toHaveCount(1);
+  await page.locator("#recovery-resolved").click();
+  await row.locator("summary").click();
+  await expect(row.locator(".decision-log")).toContainText(
+    t("admin.status.recovery.decision.photo"),
+  );
+  await expect(row.locator(".decision-log")).toContainText(
+    t("admin.status.recovery.success.photo"),
+  );
+  await expect(page.locator(".recovery")).not.toContainText(
+    "admin.status.recovery.",
+  );
+});
+
+test("recovery keeps the last status on a read error and restores review on failure", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.clock.install();
+  const jobId =
+    "SF311_JOB#sample#recovery-00000000-0000-4000-8000-000000000002";
+  const outcome = { jobId, action: "photo", at: summary.now, status: "queued" };
+  const item = {
+    siteName: "Example",
+    siteId: "one",
+    taskId: "sample",
+    state: "open",
+    references: [],
+    failures: [],
+    timeline: [{ id: jobId }],
+    outcome,
+  };
+  let checks = 0;
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    const req = route.request();
+    if (req.method() === "GET")
+      return route.fulfill({
+        json: {
+          cases: [
+            checks >= 2
+              ? {
+                  ...item,
+                  outcome: {
+                    ...outcome,
+                    status: "failed",
+                    reason: "attachment",
+                  },
+                  activeJobIds: [jobId],
+                }
+              : item,
+          ],
+          sitesRead: 1,
+          canRecover: true,
+        },
+      });
+    if (req.postDataJSON().mode === "history")
+      return route.fulfill({
+        json: {
+          entries: [
+            {
+              siteId: "one",
+              taskId: "sample",
+              at: summary.now,
+              action: "photo",
+              jobIds: ["original"],
+              queued: true,
+              outcome,
+            },
+          ],
+        },
+      });
+    if (++checks === 1) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({
+      json: {
+        outcomes: [{ ...outcome, status: "failed", reason: "attachment" }],
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const row = page.locator(".recovery-case");
+  await expect(row.locator("summary [data-outcome=queued]")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(10100);
+  await expect(page.locator("#recovery-poll")).toHaveText(
+    t("admin.status.recovery.pollError"),
+  );
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await row.locator("summary").click();
+  await expect(
+    page.locator(".decision-log [data-outcome=queued]"),
+  ).toBeVisible();
+  await page.clock.fastForward(10100);
+  await expect(
+    page.locator(".decision-log [data-outcome=failed]"),
+  ).toBeVisible();
+  await expect(row.locator("[data-review]")).toBeEnabled();
+  await expect(row.locator("summary")).toContainText(
+    t("admin.status.recovery.failure.attachment"),
+  );
+  await expect(page.locator("#recovery-poll")).toBeEmpty();
+});
+
+test("confirming a photo retry immediately tracks the new job on the same case", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.clock.install();
+  const item = {
+    siteName: "Example",
+    siteId: "one",
+    taskId: "sample",
+    state: "open",
+    references: [],
+    failures: ["attachment"],
+    recommendation: "inspect",
+    timeline: [
+      {
+        id: "original",
+        phase: "created",
+        status: "failed",
+        failure: "attachment",
+      },
+    ],
+  };
+  const recoveryJobId =
+    "SF311_JOB#sample#recovery-00000000-0000-4000-8000-000000000003";
+  let loads = 0;
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      if (new URL(req.url()).searchParams.get("taskId") === "sample") {
+        const outcome = {
+          jobId: recoveryJobId,
+          status: "recovered",
+          action: "photo",
+          srNum: "1234567890",
+          at: summary.now,
+        };
+        return route.fulfill({
+          json: {
+            cases: [
+              {
+                ...item,
+                outcome,
+                timeline: [...item.timeline, { id: recoveryJobId, outcome }],
+              },
+            ],
+            sitesRead: 1,
+            canRecover: true,
+          },
+        });
+      }
+      loads++;
+      return route.fulfill({
+        json: { cases: [item], sitesRead: 1, canRecover: true },
+      });
+    }
+    const body = req.postDataJSON();
+    if (body.mode === "status") {
+      expect(body.targets).toEqual([{ siteId: "one", jobId: recoveryJobId }]);
+      return route.fulfill({
+        json: {
+          outcomes: [
+            {
+              jobId: recoveryJobId,
+              status: "recovered",
+              action: "photo",
+              srNum: "1234567890",
+              at: summary.now,
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        ...body,
+        actions: ["defer", "photo"],
+        jobIds: ["original"],
+        version: "sample",
+        confirmation: "preview",
+        queued: true,
+        recoveryJobId,
+        queuedAt: summary.now,
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const row = page.locator(".recovery-case");
+  await row.locator("[data-review]").click();
+  const retryPhoto = page.locator('[data-step="choose-photo"]');
+  await expect(retryPhoto).toHaveClass(/btn-danger/);
+  await expect(page.locator('[data-step="choose-defer"]')).toHaveCount(0);
+  await expect(page.getByRole("dialog")).not.toContainText(
+    t("admin.status.recovery.restricted"),
+  );
+  await retryPhoto.click();
+  await expect(page.locator("#decision-heading")).toHaveText(
+    t("admin.status.recovery.confirmTitle", {
+      action: t("admin.status.recovery.decision.photo"),
+    }),
+  );
+  await expect(
+    page.locator(".recovery-dialog .recovery-heading + p:has(+ dl)"),
+  ).toHaveText(t("admin.status.recovery.effect.photo"));
+  await expect(page.locator('[data-step="apply"]')).toHaveText(
+    t("admin.status.recovery.confirm.photo"),
+  );
+  await expect(page.locator('[data-step="apply"]')).toHaveClass(/btn-danger/);
+  await page.locator('[data-step="apply"]').click();
+  await expect(row.locator("summary [data-outcome=queued]")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(10100);
+  await page.locator("#recovery-resolved").click();
+  await expect(row.locator("summary [data-outcome=recovered]")).toBeVisible();
+  expect(loads).toBe(1);
+});
+
+test("recovery rechecks sibling jobs before resolving a successful retry", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.clock.install();
+  const jobId =
+    "SF311_JOB#sample#recovery-00000000-0000-4000-8000-000000000004";
+  const outcome = { jobId, status: "queued", action: "photo" };
+  const item = {
+    siteId: "one",
+    siteName: "Sample",
+    taskId: "sample",
+    state: "open",
+    references: [],
+    timeline: [{ id: jobId, outcome }],
+    failures: [],
+    outcome,
+  };
+  let polls = 0;
+  await page.route("**/admin/v1/system-status/recovery*", (route) => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      const fresh = new URL(req.url()).searchParams.get("taskId") === "sample";
+      return route.fulfill({
+        json: {
+          canRecover: true,
+          sitesRead: 1,
+          cases: [
+            fresh
+              ? {
+                  ...item,
+                  outcome: undefined,
+                  unavailableReason: "manual",
+                  failures: ["noteUnknown"],
+                  timeline: [
+                    { id: jobId, outcome: { ...outcome, status: "recovered" } },
+                    {
+                      id: "note",
+                      phase: "note",
+                      status: "failed",
+                      failure: "noteUnknown",
+                    },
+                  ],
+                }
+              : item,
+          ],
+        },
+      });
+    }
+    if (req.postDataJSON().mode === "history")
+      return route.fulfill({ json: { entries: [] } });
+    return route.fulfill({
+      json: {
+        outcomes: [
+          { ...outcome, status: ++polls === 1 ? "stalled" : "recovered" },
+        ],
+      },
+    });
+  });
+  await page.goto("/system-status/recovery");
+  const row = page.locator("#cases-unresolved .recovery-case");
+  await expect(row.locator("summary [data-outcome=queued]")).toBeVisible();
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary [data-outcome=stalled]")).toBeVisible();
+  await expect(row.locator("[data-review]")).toHaveCount(0);
+  await page.clock.fastForward(10100);
+  await expect(row.locator("summary")).toContainText(
+    t("admin.status.recovery.failure.noteUnknown"),
+  );
+  await expect(page.locator("#cases-resolved .recovery-case")).toHaveCount(0);
+  await expect(page.locator("#resolved-notice")).toBeEmpty();
+  await row.locator("summary").click();
+  await expect(
+    row.locator(".recovery-body [data-outcome=recovered]"),
+  ).toBeVisible();
+});

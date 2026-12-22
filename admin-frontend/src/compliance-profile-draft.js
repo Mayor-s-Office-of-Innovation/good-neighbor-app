@@ -6,19 +6,26 @@ export function captureComplianceDraft(form, siteId) {
   return {
     siteId,
     phase: "profile",
+    correction: "",
+    returnToPrevious: !!form.querySelector('[name="terms-return"]')?.checked,
+    replaceVersionId: form.dataset?.replace,
+    latestVersionId: form.dataset?.latest,
     reasons: [...form.querySelectorAll("wa-checkbox[name='terms-reason']")]
       .filter((control) => /** @type {any} */ (control).checked)
       .map((control) => String(/** @type {any} */ (control).value)),
     fields: Object.fromEntries(
-      ["terms-site-manager-id", "terms-expiry", "terms-checks-per-day"].map(
-        (name) => [
-          name,
-          String(
-            /** @type {any} */ (form.querySelector(`[name="${name}"]`))
-              ?.value || "",
-          ),
-        ],
-      ),
+      [
+        "terms-start",
+        "terms-site-manager-id",
+        "terms-expiry",
+        "terms-checks-per-day",
+      ].map((name) => [
+        name,
+        String(
+          /** @type {any} */ (form.querySelector(`[name="${name}"]`))?.value ||
+            "",
+        ),
+      ]),
     ),
   };
 }
@@ -36,16 +43,20 @@ export function restoreComplianceDraft(form, draft) {
     const control = /** @type {any} */ (form.querySelector(`[name="${name}"]`));
     if (control) control.value = value;
   }
+  const reset = form.querySelector('[name="terms-return"]');
+  if (reset) reset.checked = draft.returnToPrevious;
   form.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 /** @param {ReturnType<typeof captureComplianceDraft> | null} draft @param {string} destination */
 export function complianceDraftAfterNavigation(draft, destination) {
   if (!draft) return null;
+  if (draft.phase === "correction" && destination === draft.correction)
+    return draft;
   if (draft.phase === "profile" && destination === "/profile") return draft;
   const returnPath = `/sites/${encodeURIComponent(draft.siteId)}?section=compliance`;
   if (
-    ["profile", "returning"].includes(draft.phase) &&
+    ["profile", "returning", "correction"].includes(draft.phase) &&
     destination === returnPath
   )
     return { ...draft, phase: "returning" };

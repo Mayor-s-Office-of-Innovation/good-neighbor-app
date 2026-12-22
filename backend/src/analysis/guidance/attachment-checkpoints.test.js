@@ -14,7 +14,7 @@ function fixture() {
   let durable = [];
   const sf311 = {
     updateServiceRequest: vi.fn(async () => ({ updateId: "u1" })),
-    getLatestUpdatesBySourceAgency: vi.fn(async () => ({})),
+    getServiceRequest: vi.fn(async () => ({})),
   };
   const opts = {
     sf311: /** @type {any} */ (sf311),
@@ -59,7 +59,7 @@ it.each([true, false])(
       status: "pending",
       urlHash: createHash("sha256").update(url).digest("hex"),
     });
-    f.sf311.getLatestUpdatesBySourceAgency.mockResolvedValue(
+    f.sf311.getServiceRequest.mockResolvedValue(
       found
         ? { SRNum: "123", Updates: [{ UpdateType: "8", TextSubType: url }] }
         : {},
@@ -90,9 +90,7 @@ it("retains uncertainty across a timeout and an unavailable City feed", async ()
   const f = fixture();
   f.sf311.updateServiceRequest.mockRejectedValue(new Error("timeout"));
   const pending = await attachImagesToServiceRequest(f.opts);
-  f.sf311.getLatestUpdatesBySourceAgency.mockRejectedValue(
-    new Error("offline"),
-  );
+  f.sf311.getServiceRequest.mockRejectedValue(new Error("offline"));
   const result = await attachImagesToServiceRequest({
     ...f.opts,
     priorAttachments: pending,

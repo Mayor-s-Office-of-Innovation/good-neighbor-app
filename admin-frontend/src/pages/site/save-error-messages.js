@@ -60,6 +60,9 @@ export function siteSaveErrorMessage(error) {
 
 export function compliancePeriodErrorMessage(error) {
   const code = error instanceof Error ? error.message : "";
+  if (code === "terms_write_conflict") return t("admin.compliance.changed");
+  if (["invalid_terms_range", "invalid_return_range"].includes(code))
+    return t("admin.compliance.invalidRange");
   if (code === "generator_contact_required")
     return t("admin.compliance.generatorContactRequired", {
       profile: t("admin.profile.title"),

@@ -87,3 +87,21 @@ it("retries optimistic conflicts on the next sweep but surfaces service failures
   await expect(expireComplianceTerms()).rejects.toThrow("unavailable");
   vi.useRealTimers();
 });
+it("retires an expired change without ending its scheduled return", async () => {
+  send
+    .mockResolvedValueOnce({
+      Items: [
+        {
+          ...term,
+          sk: "change",
+          resume: { effectiveStart: term.expiresOnExclusive },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({});
+  await expireComplianceTerms();
+  expect(close).not.toHaveBeenCalled();
+  expect(send.mock.calls[1][0].input.UpdateExpression).toBe(
+    "REMOVE gsi3pk, gsi3sk",
+  );
+});

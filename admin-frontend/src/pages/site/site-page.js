@@ -112,6 +112,7 @@ export class AdminSitePage extends HTMLElement {
       true,
     );
     window.addEventListener("pagehide", this.clearDisplayedEnrollmentCodes);
+    document.addEventListener("visibilitychange", this.reconcileLetters);
     // A shell redraw reattaches this page on the same visit; redrawing would lose unsaved edits.
     if (this.renderedVisit !== this.visit) this.render();
   }
@@ -119,6 +120,7 @@ export class AdminSitePage extends HTMLElement {
   disconnectedCallback() {
     this.stopListening?.();
     window.removeEventListener("pagehide", this.clearDisplayedEnrollmentCodes);
+    document.removeEventListener("visibilitychange", this.reconcileLetters);
     // A shell redraw reattaches this page at once; only a real removal stops its work.
     queueMicrotask(() => {
       if (this.isConnected) return;
@@ -127,6 +129,26 @@ export class AdminSitePage extends HTMLElement {
       clearEnrollmentCodeView(this.state);
     });
   }
+
+  // A background tab may have exhausted its polling window. Re-read the
+  // signed document and delivery history without resubmitting either job.
+  reconcileLetters = () => {
+    const siteId = this.state.site?.siteId;
+    if (
+      document.hidden ||
+      !siteId ||
+      !this.querySelector("[data-site-letters]")
+    )
+      return;
+    if (
+      this.pendingLetterReview?.visit === this.visit ||
+      this.pendingDeliveryJob ||
+      this.state.site.letterState === "draft_pending"
+    ) {
+      this.letterStatusReads?.delete(siteId);
+      void this.loadSiteLetters(siteId);
+    }
+  };
 
   /** Codes on screen are secrets, so they go when the browser hides the page. */
   clearDisplayedEnrollmentCodes = () => {
@@ -176,6 +198,7 @@ export class AdminSitePage extends HTMLElement {
    */
   async open(route) {
     this.noteInsightsReturn(route.id || "");
+
     this.endVisit();
     this.route = route;
     const visit = this.visit;
@@ -183,7 +206,12 @@ export class AdminSitePage extends HTMLElement {
     await this.catalog.ensure(START_UP_LISTS);
     if (visit !== this.visit) return false;
     const page = /** @type {SitePageElement} */ (this);
-    return (await page.openSite(route.id || "", false, false, false)) === true;
+    const refresh =
+      history.state?.returnScroll !== undefined ||
+      new URLSearchParams(location.search).has("fix");
+    return (
+      (await page.openSite(route.id || "", false, refresh, false)) === true
+    );
   }
 
   /** Kept per Site, since saves and section links drop the return query. @param {string} siteId */

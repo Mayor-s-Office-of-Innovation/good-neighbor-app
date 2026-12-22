@@ -1,3 +1,4 @@
+import { actionRequired } from "../../action-required.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 import { siteTypeSelect } from "./record.templates.js";
@@ -25,19 +26,27 @@ export function newSiteFlowView(state) {
       <li ${step === 2 ? 'aria-current="step"' : ""}>Lead Program</li>
       <li ${step === 3 ? 'aria-current="step"' : ""}>Site record</li>
     </ol>
-    ${step === 1 ? newSiteProviderStep(state.providers) : ""}
-    ${step === 2 ? newSiteProgramStep(provider, programs) : ""}
+    ${
+      step === 1
+        ? newSiteProviderStep(
+            state.providers.filter(
+              (provider) => provider.status !== "inactive",
+            ),
+            state.capabilities.createEntities,
+          )
+        : ""
+    }
+    ${step === 2 ? newSiteProgramStep(provider, programs, state.capabilities.createEntities) : ""}
     ${step === 3 ? newSiteRecordStep(provider, program, state.newSiteUsers) : ""}
   </section>`;
 }
 
-function newSiteProviderStep(providers) {
+function newSiteProviderStep(providers, canCreate) {
   return `<section class="flow-section" aria-labelledby="provider-step-title">
-    <div class="panel__head"><div><h2 id="provider-step-title">Select provider</h2><p class="muted">Choose the provider responsible for this Site.</p></div><a class="btn-link" href="/providers/new?returnTo=site-new" data-route>Add new provider</a></div>
+    <div class="panel__head"><div><h2 id="provider-step-title">Select provider</h2><p class="muted">Choose the provider responsible for this Site.</p></div>${providers.length ? `<a class="btn-link" href="/providers/new?returnTo=site-new" data-route>Add new provider</a>` : ""}</div>
     <form id="new-site-provider-form" class="site-details-form">
       <wa-select name="provider-id" label="Provider" required placeholder="Choose a provider">
         ${providers
-          .filter((provider) => provider.status !== "inactive")
           .sort((a, b) => a.name.localeCompare(b.name))
           .map(
             (provider) =>
@@ -45,22 +54,23 @@ function newSiteProviderStep(providers) {
           )
           .join("")}
       </wa-select>
-      <button class="btn-primary" type="submit">Continue</button>
+      ${providers.length ? "" : actionRequired(t("admin.fix.noProvider"), [canCreate ? `<a href="/providers/new?returnTo=site-new" data-route>${escapeHtml(t("admin.fix.addProvider"))}</a>` : escapeHtml(t("admin.fix.supervisor"))], "missing-provider")}
+      <button class="btn-primary" type="submit" ${providers.length ? "" : 'disabled aria-describedby="missing-provider"'}>Continue</button>
     </form>
   </section>`;
 }
 
-function newSiteProgramStep(provider, programs) {
+function newSiteProgramStep(provider, programs, canCreate) {
   return `<section class="flow-section" aria-labelledby="program-step-title">
     <p class="muted">Provider: <strong>${escapeHtml(provider.name)}</strong> · <a href="/sites/new" data-route>Change</a></p>
-    <div class="panel__head"><div><h2 id="program-step-title">Select lead Program</h2><p class="muted">Choose the Program that leads this Site.</p></div><a class="btn-link" href="/programs/new?returnTo=site-new&providerId=${encodeURIComponent(provider.providerId)}" data-route>Add new program</a></div>
+    <div class="panel__head"><div><h2 id="program-step-title">Select lead Program</h2><p class="muted">Choose the Program that leads this Site.</p></div>${programs.length ? `<a class="btn-link" href="/programs/new?returnTo=site-new&providerId=${encodeURIComponent(provider.providerId)}" data-route>Add new program</a>` : ""}</div>
     <form id="new-site-program-form" class="site-details-form">
       <input type="hidden" name="provider-id" value="${escapeHtml(provider.providerId)}" />
       <wa-select name="program-id" label="Lead Program" required placeholder="Choose a Program">
         ${programs.map((program) => `<wa-option value="${escapeHtml(program.programId)}">${escapeHtml(program.name)}</wa-option>`).join("")}
       </wa-select>
-      ${programs.length ? "" : '<p class="muted">This provider has no Programs yet. Add one to continue.</p>'}
-      <button class="btn-primary" type="submit" ${programs.length ? "" : "disabled"}>Continue</button>
+      ${programs.length ? "" : actionRequired(t("admin.fix.noProgram"), [canCreate ? `<a href="/programs/new?returnTo=site-new&providerId=${encodeURIComponent(provider.providerId)}" data-route>${escapeHtml(t("admin.fix.addProgram"))}</a>` : escapeHtml(t("admin.fix.supervisor"))], "missing-program")}
+      <button class="btn-primary" type="submit" ${programs.length ? "" : 'disabled aria-describedby="missing-program"'}>Continue</button>
     </form>
   </section>`;
 }

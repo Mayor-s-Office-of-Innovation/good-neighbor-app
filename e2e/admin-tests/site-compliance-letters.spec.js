@@ -115,3 +115,46 @@ test("saving a requirement polls until the letter is generated and emailed", asy
     "site@example.org",
   );
 });
+
+test("compliance history fits the panel and stacks with working reason links", async ({
+  page,
+}) => {
+  const data = complianceData({ active: true });
+  const api = await mockAdmin(page, { data });
+  api.on("GET", /^sites\/s1\?view=letters$/, () => ({
+    json: {
+      items: [
+        meta(data.sites[0]),
+        letterEmail("past", {
+          recipients: ["long-recipient-address-for-layout-testing@example.org"],
+        }),
+      ],
+    },
+  }));
+  await page.goto(compliancePath);
+  for (const selector of ["[data-site-terms]", letters]) {
+    await page.locator(selector + " > summary").click();
+    await expect(page.locator(selector + " tbody tr").first()).toBeVisible();
+  }
+  for (const width of [1440, 1024, 375, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const selector of ["[data-site-terms]", letters]) {
+      const records = page.locator(selector + " .compliance-records");
+      const label = records.locator(".compliance-record-label").first();
+      if (width === 1440) await expect(label).toBeHidden();
+      if (width <= 375) await expect(label).toBeVisible();
+      expect(
+        await records.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.getBoundingClientRect().right <=
+              (el.closest("section")?.getBoundingClientRect().right ?? 0) + 1,
+        ),
+      ).toBe(true);
+    }
+  }
+  await page
+    .locator('[data-site-terms] [data-compliance-reason="1"]')
+    .press("Enter");
+  await expect(page.locator("#compliance-reasons-dialog")).toBeVisible();
+});

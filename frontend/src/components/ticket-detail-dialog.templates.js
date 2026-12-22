@@ -130,6 +130,9 @@ export function ticketDetailDialog({ detail, state }) {
                   )}</strong
                 >
               </p>
+              ${detail.stale
+                ? html`<p>${escapeHtml(t("ticket.stale"))}</p>`
+                : ""}
               ${detail.location
                 ? html`<p class="ticket-detail__location">
                     ${escapeHtml(String(detail.location).split(/\r?\n|,/)[0])}

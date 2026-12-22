@@ -1221,6 +1221,11 @@ describe("siteDetail", () => {
         (d) => d.siteId === "s1" && d.day === "2026-10-02",
       ).completedPerimeterChecks += 15;
     });
+    const detail = await siteDetail(walkedSnap, "s1", {
+      interval: october,
+      now: NOW,
+    });
+    expect(detail.checkAverageBasis).toEqual({ completed: 17, days: 30 });
     const rows = (
       await overview(walkedSnap, {
         interval: october,

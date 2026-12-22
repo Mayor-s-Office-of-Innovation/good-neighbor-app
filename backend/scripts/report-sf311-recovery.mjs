@@ -31,7 +31,7 @@ for (const [siteId, testSite] of sites) {
       KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
       ExpressionAttributeValues: { ":pk": `SITE#${siteId}`, ":prefix": prefix },
       ProjectionExpression:
-        "sk, taskId, #status, appActions, appActionResults, results, silent311Snapshot",
+        "sk, taskId, #status, appActions, appActionResults, results, recoveryDisposition, silent311Snapshot",
       ExpressionAttributeNames: { "#status": "status" },
       ConsistentRead: true,
     });

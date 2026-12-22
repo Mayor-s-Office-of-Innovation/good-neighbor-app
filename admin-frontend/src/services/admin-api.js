@@ -201,6 +201,22 @@ export const adminApi = {
     }),
   getSystemStatus: (signal) =>
     adminFetch("/admin/v1/system-status", { signal }),
+  recover311: (body, signal) =>
+    adminFetch("/admin/v1/system-status/recovery", {
+      signal,
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  get311RecoveryCase: (siteId, taskId, signal) =>
+    adminFetch(
+      `/admin/v1/system-status/recovery?${new URLSearchParams({ siteId, taskId })}`,
+      { cache: "no-store", signal },
+    ),
+  get311Recovery: (cursor, signal) =>
+    adminFetch(
+      `/admin/v1/system-status/recovery${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+      { cache: "no-store", signal },
+    ),
   getStatusEntries: (site, kind, cursor) =>
     adminFetch(
       `/admin/v1/system-status/${encodeURIComponent(site)}/${kind}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
@@ -219,10 +235,22 @@ export const adminApi = {
       `/admin/v1/programs/${encodeURIComponent(programId)}/users/${encodeURIComponent(userId)}/devices:revoke`,
       { method: "POST", body: JSON.stringify({ confirmation }) },
     ),
+  getNotifications: () => adminFetch("/admin/v1/notifications"),
+  saveNotifications: (expiryReminders) =>
+    adminFetch("/admin/v1/notifications", {
+      method: "PUT",
+      body: JSON.stringify({ expiryReminders }),
+    }),
   getMyProfile: () => adminFetch("/admin/v1/profile"),
   updateMyProfile: (values) =>
     adminFetch("/admin/v1/profile", {
       method: "PUT",
+      body: JSON.stringify(values),
+    }),
+  saveFilters: (values) =>
+    adminFetch("/admin/v1/filters", {
+      method: "PUT",
+      keepalive: true,
       body: JSON.stringify(values),
     }),
   getSession: () => adminFetch("/admin/v1/session"),
@@ -545,10 +573,10 @@ export const adminApi = {
       `/admin/v1/sites/${encodeURIComponent(siteId)}/users/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     ),
-  resendSiteLetter: (siteId, requestId) =>
+  resendSiteLetter: (siteId, requestId, termsVersionId = undefined) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/letter:resend`, {
       method: "POST",
-      body: JSON.stringify({ requestId }),
+      body: JSON.stringify({ requestId, termsVersionId }),
     }),
   listSiteTerms: (siteId) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/terms`),
@@ -557,8 +585,14 @@ export const adminApi = {
       method: "POST",
       body: JSON.stringify(values),
     }),
-  endSiteTerms: (siteId) =>
+  cancelPendingSiteChange: (siteId, expectedLatestVersionId) =>
+    adminFetch(
+      `/admin/v1/sites/${encodeURIComponent(siteId)}/terms:cancel-change`,
+      { method: "POST", body: JSON.stringify({ expectedLatestVersionId }) },
+    ),
+  endSiteTerms: (siteId, expectedLatestVersionId, activeVersionId) =>
     adminFetch(`/admin/v1/sites/${encodeURIComponent(siteId)}/terms:close`, {
+      body: JSON.stringify({ expectedLatestVersionId, activeVersionId }),
       method: "POST",
     }),
   replaceSiteComplianceManagers: (siteId, managerIds) =>

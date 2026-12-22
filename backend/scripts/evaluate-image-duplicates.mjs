@@ -113,6 +113,7 @@ const candidatePolicy = sourceNames
     : "full-candidate-sweep";
 if (sourceNames && initialCandidates)
   throw new Error("Source folder evaluation requires all candidates");
+const strategy = args.includes("--legacy-search") ? "legacy" : "combined";
 const resume = args.includes("--resume");
 const previousResults = resume
   ? JSON.parse(await readFile(join(output, "results.json"), "utf8"))
@@ -123,6 +124,23 @@ const previousInventory = resume
 const previousSummary = resume
   ? JSON.parse(await readFile(join(output, "summary.json"), "utf8"))
   : undefined;
+if (resume) {
+  if (
+    previousSummary.matcherVersion !== IMAGE_MATCHER_VERSION ||
+    previousResults.some((row) => row.matcherVersion !== IMAGE_MATCHER_VERSION)
+  )
+    throw new Error(
+      "Resume requires the same matcher version. Start a fresh evaluation.",
+    );
+  if (
+    previousSummary.strategy !== strategy ||
+    previousSummary.productionSearch !== productionSearch ||
+    previousSummary.fastOnly !== fastOnly
+  )
+    throw new Error(
+      "Resume requires the same search settings. Start a fresh evaluation.",
+    );
+}
 const observations = [];
 const failures = [];
 let cachedAssessments = 0,
@@ -359,7 +377,8 @@ if (compare) {
       throw new Error("Comparison call budget exhausted");
     remoteCalls++;
     const response = await compare(request);
-    await save(path, response);
+    if (!response.status && !response.failed_candidates)
+      await save(path, response);
     return response;
   };
   // Unordered folder experiment: compare each pair once. File order is NOT chronology.
@@ -369,15 +388,23 @@ if (compare) {
       while (nextSource < observations.length) {
         const index = nextSource++;
         if (!selectedSources.includes(observations[index])) continue;
-        if (
-          resume &&
-          results.some(
-            (row) =>
-              row.sourceId === observations[index].id &&
-              row.sourceRevision === observations[index].revision,
+        const previousIndex = resume
+          ? results.findIndex(
+              (row) =>
+                row.sourceId === observations[index].id &&
+                row.sourceRevision === observations[index].revision,
+            )
+          : -1;
+        if (previousIndex >= 0) {
+          const previous = results[previousIndex];
+          if (
+            processingState(previous) === "complete" &&
+            !previous.failedCandidateIds?.length
           )
-        )
-          continue;
+            continue;
+          // Keep the prior record until fresh work actually completes.
+          if (remoteCalls >= maxCalls) return;
+        }
         const allCandidates = sourceNames
           ? candidatePool.filter((o) => o.id !== observations[index].id)
           : observations.slice(0, index);
@@ -451,7 +478,7 @@ if (compare) {
           },
           exhaustive: !productionSearch && !initialCandidates,
           fastOnly,
-          strategy: args.includes("--legacy-search") ? "legacy" : "combined",
+          strategy,
         });
         result.latency.firstReviewSuggestionMs = firstReviewSuggestionMs;
         result.runTiming = {
@@ -471,7 +498,8 @@ if (compare) {
         );
         if (initialCandidates)
           result = markUnassessedCandidates(result, allCandidates);
-        results.push(result);
+        if (previousIndex >= 0) results[previousIndex] = result;
+        else results.push(result);
         progressEvents.push({
           sourceId: result.sourceId,
           processingState: processingState(result),
@@ -496,6 +524,7 @@ if (compare) {
 results.sort((a, b) => a.sourceId.localeCompare(b.sourceId));
 await save(join(output, "results.json"), results);
 const summary = {
+  strategy,
   matcherVersion: IMAGE_MATCHER_VERSION,
   evaluationWallMs: Math.round(performance.now() - evaluationStarted),
   searchWallMs: Math.round(performance.now() - runStarted),

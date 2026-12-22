@@ -1,3 +1,4 @@
+import { returnAfterSave } from "../../management-return.js";
 // Site record actions, mixed into the Site page so they share its state.
 import { actionFeedback } from "../../action-feedback.js";
 import { addressPartsFromForm, hasSiteCoordinates } from "./site-address.js";
@@ -197,6 +198,7 @@ export const siteRecordActions = {
           showFormSaveError(form, this.state.siteSaveError);
         } else if (visit === this.visit) {
           this.render(section === "lead-program" ? "leadProgram" : section);
+          if (!this.hasUnsavedChanges()) returnAfterSave(this);
         }
       }
     } catch (error) {

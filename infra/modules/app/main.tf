@@ -1276,6 +1276,12 @@ resource "aws_cognito_user_group" "compliance_manager" {
   precedence   = 20
 }
 
+resource "aws_cognito_user_group" "sf311_recovery" {
+  name         = "sf311-recovery"
+  user_pool_id = aws_cognito_user_pool.users.id
+  description  = "Additional 311 recovery permission for compliance supervisors."
+}
+
 resource "aws_cognito_user_group" "compliance_supervisor" {
   name         = "compliance-supervisor"
   user_pool_id = aws_cognito_user_pool.users.id

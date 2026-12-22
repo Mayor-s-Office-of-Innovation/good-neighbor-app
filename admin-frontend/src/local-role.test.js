@@ -32,7 +32,7 @@ test("tab role selects matching manager identity and restores supervisor", () =>
   const config = { localDebugAdmin: true, apiBase: "http://localhost:3001" };
   assert.equal(
     localRoleHeaders(config)["x-debug-groups"],
-    "compliance-supervisor",
+    "compliance-supervisor,sf311-recovery",
   );
   setLocalRole("manager");
   assert.equal(

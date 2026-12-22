@@ -154,7 +154,7 @@ export async function authorizeSiteChanges(event, siteIds) {
  * @param {string} email the normalized email the row was found by
  * @returns {Promise<Record<string, any>>} the row, linked when the proof holds
  */
-async function linkDirectorySubject(item, principal, email) {
+export async function linkDirectorySubject(item, principal, email) {
   const username = principal.username.trim().toLocaleLowerCase("en-US");
   if (!username || username !== email) {
     // No identifiers in the log: an operator re-sends the invitation to link.

@@ -21,7 +21,7 @@
  * @property {string} [sf311CreateSrUrl]
  * @property {string} [sf311UpdateSrUrl]
  * @property {string} [sf311AgencyLookupUrl]
- * @property {string} [sf311LatestUpdatesUrl]
+ * @property {string} [sf311GetRequestUrl]
  * @property {string} [sf311BasicAuthSecretArn]
  * @property {string} [sf311BasicAuthUser]
  * @property {string} [sf311BasicAuthPass]
@@ -87,8 +87,18 @@ export function getConfig(env = process.env) {
   if (env.SF311_AGENCY_LOOKUP_URL) {
     config.sf311AgencyLookupUrl = env.SF311_AGENCY_LOOKUP_URL;
   }
-  if (env.SF311_LATEST_UPDATES_URL) {
-    config.sf311LatestUpdatesUrl = env.SF311_LATEST_UPDATES_URL;
+  if (
+    !env.SF311_GET_REQUEST_URL &&
+    /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\//.test(
+      env.SF311_LATEST_UPDATES_URL || "",
+    )
+  ) {
+    config.sf311GetRequestUrl =
+      new URL("/get_request_by_srnum/", env.SF311_LATEST_UPDATES_URL).href +
+      "{mysr}";
+  }
+  if (env.SF311_GET_REQUEST_URL) {
+    config.sf311GetRequestUrl = env.SF311_GET_REQUEST_URL;
   }
   if (env.SF311_BASIC_AUTH_SECRET_ARN) {
     config.sf311BasicAuthSecretArn = env.SF311_BASIC_AUTH_SECRET_ARN;

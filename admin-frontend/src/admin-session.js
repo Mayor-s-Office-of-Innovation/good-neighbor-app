@@ -18,6 +18,8 @@ export function createAdminSession() {
      * @type {ReturnType<typeof import("./compliance-profile-draft.js").captureComplianceDraft> | null}
      */
     complianceDraft: null,
+    /** @type {Record<string, any> | null} */
+    filters: null,
     get role() {
       return role;
     },
@@ -34,6 +36,8 @@ export function createAdminSession() {
       if (started !== generation) return;
       // Set before the profile read, so a failed read still knows the role.
       role = session.role || "";
+      // A failed preferences read omits filters. Writes only update the edited page.
+      this.filters = role ? (session.filters ?? {}) : null;
       capabilities = session.capabilities || {};
       if (!role) {
         profile = null;
@@ -53,6 +57,7 @@ export function createAdminSession() {
     },
     clear() {
       generation++;
+      this.filters = null;
       this.complianceDraft = null;
       role = "";
       capabilities = {};
@@ -60,6 +65,7 @@ export function createAdminSession() {
     },
     /** @param {{ role?: string, capabilities?: Record<string, boolean>, profile?: any }} values */
     seed(values) {
+      this.filters = null;
       generation++;
       role = values.role || "";
       capabilities = values.capabilities || {};

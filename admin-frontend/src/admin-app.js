@@ -1,3 +1,5 @@
+import { managementReturn } from "./management-return.js";
+import { filterMemory } from "./filter-memory.js";
 import { localRoleEnabled, getLocalRole, setLocalRole } from "./local-role.js";
 import { complianceDraftAfterNavigation } from "./compliance-profile-draft.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
@@ -38,6 +40,7 @@ const ROUTE_PAGES = {
   training: "training-page",
   administrators: "admin-users-page",
   "administrator-new": "admin-users-page",
+  notifications: "admin-users-page",
   profile: "admin-users-page",
   policies: "policy-editor",
   "site-import": "admin-site-import-page",
@@ -93,6 +96,8 @@ export class AdminApp extends HTMLElement {
   // Its own, not module-wide, so a new <admin-app> never starts with an old one's lists or role.
   catalog = createAdminCatalog();
   session = createAdminSession();
+  returns = managementReturn(this);
+  filters = filterMemory(this, this.session);
 
   constructor() {
     super();
@@ -167,6 +172,10 @@ export class AdminApp extends HTMLElement {
 
   /** @param {Event} event */
   onClick = (event) => {
+    const drop = /** @type {HTMLElement} */ (event.target)
+      .closest("[data-drop-filter]")
+      ?.getAttribute("data-drop-filter");
+    if (drop) return this.filters.remove(drop);
     this.routeClick(event);
     const navToggle = this.shellControl(event, "#admin-nav-toggle");
     if (navToggle)
@@ -226,6 +235,7 @@ export class AdminApp extends HTMLElement {
 
   /** Pages outlive a render, so drop them with the session: their unsaved edits belong to it. */
   dropPages() {
+    this.returns.clear();
     for (const page of Object.values(this.pages)) page.leave?.();
     this.pages = {};
     this.routePage = this.shownPage = null;
@@ -280,6 +290,7 @@ export class AdminApp extends HTMLElement {
   /** Pages redraw without <admin-app>, so they report which path they now show. @param {Event} event */
   pageRendered = (event) => {
     this.lastRenderedPath = /** @type {CustomEvent<string>} */ (event).detail;
+    this.filters.changed();
     this.renderNav();
   };
 
@@ -308,11 +319,11 @@ export class AdminApp extends HTMLElement {
     const destination =
       link.getAttribute("href") || link.dataset.navigate || "/sites";
     if (this.hasUnsavedChanges()) void this.leavePage(destination);
-    else navigate(destination);
+    else if (!this.returns.follow(link, destination)) navigate(destination);
   };
 
   routeChanged = () => {
-    const destination = window.location.pathname + window.location.search;
+    let destination = window.location.pathname + window.location.search;
     if (
       this.lastRenderedPath &&
       destination !== this.lastRenderedPath &&
@@ -322,6 +333,8 @@ export class AdminApp extends HTMLElement {
       void this.leavePage(destination);
       return;
     }
+    this.filters.restore();
+    destination = location.pathname + location.search;
     const from = this.lastRenderedPath || "";
     this.leaveModePage();
     const toggle = this.querySelector("button#admin-nav-toggle");
@@ -398,7 +411,7 @@ export class AdminApp extends HTMLElement {
     this.leaveModePage();
     // Skips routeChanged's check, since the user just chose to drop the edits.
     this.lastRenderedPath = "";
-    navigate(latest);
+    if (!this.returns.backTo(latest)) navigate(latest);
   }
 
   leaveModePage() {
@@ -435,6 +448,7 @@ export class AdminApp extends HTMLElement {
   async bootstrap() {
     this.routeReadFailed = false;
     await this.session.load();
+    this.filters.restore();
     this.render(true);
     await this.openRoute();
   }
@@ -501,7 +515,9 @@ export class AdminApp extends HTMLElement {
     const onScreen = page.isConnected;
     this.render();
     if (onScreen) page.render();
+    this.filters.draw();
     if (!this.expandedNavToggleHasFocus()) page.focusOnOpen();
+    this.returns.render(page);
   }
 
   expandedNavToggleHasFocus() {

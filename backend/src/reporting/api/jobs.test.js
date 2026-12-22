@@ -530,7 +530,9 @@ describe("createJobs", () => {
       idempotencyKey: "k1",
     });
     await jobs.run({ ownerKey: "owner1", jobId: job.jobId });
-    clock.now = T0 + JOB_LIMITS.ttlMs + 1;
+    clock.now = T0 + JOB_LIMITS.ttlMs - 60000;
+    expect((await jobs.get("owner1", job.jobId)).downloadSeconds).toBe(60);
+    clock.now = T0 + JOB_LIMITS.ttlMs;
     await expect(jobs.get("owner1", job.jobId)).rejects.toMatchObject({
       code: "job_expired",
       statusCode: 410,

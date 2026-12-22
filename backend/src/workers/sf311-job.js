@@ -3,6 +3,7 @@ import {
   evidenceIds,
   retractableTask,
 } from "../analysis/guidance/evidence-deletion.js";
+import { executeRecovery } from "./sf311-recovery.js";
 import { definitiveSilentFailure } from "../domain/silent-311-results.js";
 import {
   withSilent311Guard,
@@ -113,6 +114,44 @@ export const handler = async (event) => {
           siteId: message?.siteId,
           taskId: message?.taskId,
         });
+      }
+      // A preflight error on the last receive would otherwise leave the
+      // outbox dispatched forever. Never overwrite a reservation or a result.
+      if (
+        attempt >= MAX_FILING_ATTEMPTS &&
+        message?.jobPk === `SITE#${message?.siteId}` &&
+        typeof message?.jobSk === "string" &&
+        message.jobSk.startsWith(`SF311_JOB#${message.taskId}#recovery-`)
+      ) {
+        try {
+          await ddb.send(
+            new UpdateCommand({
+              TableName: getConfig().dynamoTable,
+              Key: { pk: message.jobPk, sk: message.jobSk },
+              ConditionExpression:
+                "attribute_exists(recoveryAction) AND attribute_not_exists(recoveryStartedAt) AND #s IN (:pending,:dispatched,:retry)",
+              UpdateExpression:
+                "SET #s = :failed, failureReason = :reason, recoveryFinishedAt = :now",
+              ExpressionAttributeNames: { "#s": "status" },
+              ExpressionAttributeValues: {
+                ":pending": "pending",
+                ":dispatched": "dispatched",
+                ":retry": "retry",
+                ":failed": "failed",
+                ":reason": "recovery_exhausted",
+                ":now": new Date().toISOString(),
+              },
+            }),
+          );
+        } catch (writeError) {
+          if (
+            !(
+              writeError instanceof Error &&
+              writeError.name === "ConditionalCheckFailedException"
+            )
+          )
+            console.error("Could not record exhausted 311 recovery");
+        }
       }
       // The dispatcher invokes us with one record and reports this rejection as
       // a partial batch failure. Never acknowledge a failed visibility update.
@@ -231,6 +270,11 @@ export async function runJob(message, delivery = {}) {
     results = next;
   };
   try {
+    // An operator may have retired this delivery between the first read
+    // and acquiring the lease. Never act on that stale snapshot.
+    const currentJob = await read(jobKey);
+    if (!currentJob || ["complete", "failed"].includes(currentJob.status))
+      return;
     // Notes run under the same per-task lock as filings and closures, but
     // don't depend on the task's status.
     if (job.trigger === "city_note") {
@@ -245,7 +289,12 @@ export async function runJob(message, delivery = {}) {
       return;
     }
     let task = await read(key);
-    if (task && job.trigger !== "user_confirmed" && isSilent311Task(task))
+    if (
+      task &&
+      !job.recoveryAction &&
+      job.trigger !== "user_confirmed" &&
+      isSilent311Task(task)
+    )
       await withSilent311Guard(String(task.createdAt || ""), async () => {});
     if (!task || task.status === "completing" || task.status === "resolving")
       throw new Error("SF311 task unavailable");
@@ -255,6 +304,142 @@ export async function runJob(message, delivery = {}) {
       ...(claimed.Attributes?.results || []),
     ])
       results = mergeBackgroundResult(results, result);
+    if (job.recoveryAction) {
+      // Reserve one attempt under the lease. If a worker dies after sending,
+      // the next delivery must never repeat a potentially accepted request.
+      const held = {
+        ConditionCheck: {
+          TableName: tableName,
+          Key: lockKey,
+          ConditionExpression: "sf311Lease = :token",
+          ExpressionAttributeValues: { ":token": token },
+        },
+      };
+      const fail = async (/** @type {string} */ reason) => {
+        await ddb.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              held,
+              {
+                Update: {
+                  TableName: tableName,
+                  Key: jobKey,
+                  UpdateExpression:
+                    "SET #s = :failed, failureReason = :why, recoveryFinishedAt = :finished",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":failed": "failed",
+                    ":why": reason,
+                    ":finished": new Date().toISOString(),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        reportSf311Failure("job", reason, {
+          terminal: true,
+          attempt: delivery.receiveCount ?? 1,
+          jobId: message.jobSk,
+          taskId: message.taskId,
+          siteId: message.siteId,
+        });
+      };
+      if (currentJob.recoveryStartedAt) {
+        await fail("recovery_unconfirmed");
+        return;
+      }
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            held,
+            {
+              Update: {
+                TableName: tableName,
+                Key: jobKey,
+                UpdateExpression: "SET recoveryStartedAt = :now",
+                ConditionExpression:
+                  "attribute_not_exists(recoveryStartedAt) AND #s IN (:pending,:dispatched,:retry)",
+                ExpressionAttributeNames: { "#s": "status" },
+                ExpressionAttributeValues: {
+                  ":now": now.toISOString(),
+                  ":pending": "pending",
+                  ":dispatched": "dispatched",
+                  ":retry": "retry",
+                },
+              },
+            },
+          ],
+        }),
+      );
+      try {
+        const result = await withSilent311Guard(task.createdAt, () =>
+          executeRecovery({
+            task: /** @type {Record<string,any>} */ (task),
+            job: currentJob,
+            results,
+            checkpoint,
+            read,
+          }),
+        );
+        await checkpoint(result);
+        const ok = result.status === "submitted";
+        await ddb.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              held,
+              {
+                Update: {
+                  TableName: tableName,
+                  Key: key,
+                  UpdateExpression:
+                    "SET appActionResults = :results, appActionStatus = :summary",
+                  ConditionExpression:
+                    "recoveryId = :id AND #s = :prior AND appActionResults = :before",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":id": job.recoveryId,
+                    ":prior": task.status,
+                    ":before": task.appActionResults,
+                    ":results": results,
+                    ":summary": summarizeAppActionResults(results),
+                  },
+                },
+              },
+              {
+                Update: {
+                  TableName: tableName,
+                  Key: jobKey,
+                  UpdateExpression:
+                    "SET #s = :state, recoveryFinishedAt = :finished",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":state": ok ? "complete" : "failed",
+                    ":finished": new Date().toISOString(),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        if (!ok)
+          reportSf311Results([result], {
+            terminal: true,
+            attempt: delivery.receiveCount ?? 1,
+            jobId: message.jobSk,
+            taskId: message.taskId,
+            siteId: message.siteId,
+          });
+      } catch (error) {
+        await fail(
+          error instanceof Silent311Suppressed ||
+            (error instanceof Error && error.message === "recovery_changed")
+            ? "recovery_changed"
+            : "recovery_unconfirmed",
+        );
+      }
+      return;
+    }
     if (job.trigger === "user_confirmed") {
       await fileUserConfirmed({
         tableName,
@@ -269,6 +454,18 @@ export async function runJob(message, delivery = {}) {
         read,
         attempt: delivery.receiveCount ?? 1,
       });
+      return;
+    }
+    if (task.sf311Retired) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: jobKey,
+          UpdateExpression: "SET #s = :done",
+          ExpressionAttributeNames: { "#s": "status" },
+          ExpressionAttributeValues: { ":done": "complete" },
+        }),
+      );
       return;
     }
     const guardedTask = { ...task, ...(task.silent311Snapshot || {}) };

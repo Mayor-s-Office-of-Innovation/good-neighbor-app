@@ -122,3 +122,14 @@ export function matchesHubDate(value, saved) {
     text.slice(0, 19).replace("T", " ") === saved
   );
 }
+
+/**
+ * HUBWEB's request lookup appends +00:00 to Pacific wall-clock fields,
+ * including our own unchanged send times. Scope this fix to lookup display
+ * data. Preserve real ISO instants from the simulator and raw note evidence.
+ * @param {unknown} value
+ * @returns {string | undefined}
+ */
+export function lookupWallTime(value) {
+  return typeof value === "string" ? value.replace(/\+00:00$/, "") : undefined;
+}

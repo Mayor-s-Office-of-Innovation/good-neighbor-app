@@ -78,6 +78,9 @@ const reasons = new Set([
   "sf311_closure_reconciliation_failed",
   "sf311_creation_uncertain_requires_reconciliation",
   "sf311_attachment_uncertain_requires_reconciliation",
+  "recovery_changed",
+  "recovery_exhausted",
+  "recovery_unconfirmed",
   "note_delivery_unknown",
   "missing_location",
   "insufficient_classifier_information",
@@ -125,6 +128,7 @@ function needsReconciliation(value) {
   const reason = safeReason(value);
   return (
     reason === "sf311_closure_state_unknown" ||
+    reason === "recovery_unconfirmed" ||
     reason === "note_delivery_unknown" ||
     reason.endsWith("_requires_reconciliation")
   );

@@ -65,7 +65,9 @@ export function statusTickerMarkup(task, options) {
     <span
       >${escapeHtml(
         t(`card.ticker.${ticker.key}`, { count: ticker.count }),
-      )}</span
+      )}${task.ticketStatusStale
+        ? ` · ${escapeHtml(t("ticket.stale"))}`
+        : ""}</span
     >
   </span>`;
 }

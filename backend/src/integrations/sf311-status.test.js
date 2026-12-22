@@ -367,3 +367,30 @@ describe("attachment reconciliation", () => {
     ).toBe(false);
   });
 });
+
+it("keeps a historical resolution off a reopened ticket's current summary", () => {
+  const detail = normalizeSf311Detail({
+    task: {},
+    srNum: "22",
+    record: {
+      Current_Status: "9",
+      ClosedReason: "1",
+      Updates: [
+        {
+          UpdateType: "11",
+          NumericSubType: "1",
+          EffectiveDate: "2026-12-01T10:00:00Z",
+        },
+      ],
+    },
+  });
+  expect(detail.status).toBe("Open");
+  expect(detail).not.toHaveProperty("closedReason");
+  expect(detail).not.toHaveProperty("closureReason");
+  expect(detail.events).toContainEqual(
+    expect.objectContaining({
+      kind: "resolved",
+      closureReason: expect.any(String),
+    }),
+  );
+});

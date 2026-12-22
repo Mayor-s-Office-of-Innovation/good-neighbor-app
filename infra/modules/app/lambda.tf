@@ -7,6 +7,7 @@
 # cannot drift apart.
 locals {
   sf311_lambda_environment = {
+    SF311_TEST_SITE_IDS               = join(",", sort(tolist(var.sf311_test_site_ids)))
     SF311_QUEUE_URL                   = aws_sqs_queue.sf311.url
     SF311_MEDIA_BASE_URL              = "https://${var.sf311_media_domain_name}"
     GNP_311_SUBMISSION_ENABLED        = tostring(var.enable_311_submission)
@@ -14,7 +15,7 @@ locals {
     SF311_CREATESR_URL                = var.sf311_createsr_url
     SF311_UPDATESR_URL                = var.sf311_updatesr_url
     SF311_AGENCY_LOOKUP_URL           = var.sf311_agency_lookup_url
-    SF311_LATEST_UPDATES_URL          = var.sf311_latest_updates_url
+    SF311_GET_REQUEST_URL             = var.sf311_get_request_url
     SF311_BASIC_AUTH_SECRET_ARN       = aws_secretsmanager_secret.sf311_basic_auth.arn
     SF311_DEFAULT_RESPONSIBLE_AGENCY  = var.sf311_default_responsible_agency
     SF311_CLASSIFIER_SERVICE_CODE_MAP = var.sf311_classifier_service_code_map
@@ -365,6 +366,7 @@ resource "aws_lambda_function" "worker" {
 
   environment {
     variables = merge({
+      ADMIN_APP_URL               = var.cognito_admin_app_url
       DYNAMO_TABLE                = aws_dynamodb_table.app.name
       SQS_QUEUE_URL               = aws_sqs_queue.submissions.url
       S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket

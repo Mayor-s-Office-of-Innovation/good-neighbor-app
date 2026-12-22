@@ -194,7 +194,7 @@ This table lists route work. Access checks add reads, as noted below.
 | `POST /v1/checks:evidence` | 1 | Query 5 checks concurrently; read more pages if needed | None |
 | `GET /v1/checks/{checkId}/artifacts/{artifactId}/media` | 5 | 1 Query for photo records; task-update photos may need 2 extra GetItems | Sign URLs; the browser then gets the photo from S3 |
 | `POST /v1/duplicates:batch` | 1 at first | Many GetItems; process 4 tasks at a time | None; read saved results, with no model call |
-| `POST /v1/311-requests:batch` | 0 here | 1 GetItem per task/ticket pair | SF311 on a cache miss |
+| `POST /v1/311-requests:batch` | 0 here | 1 task read per pair, plus 1 cache read per real ticket | SF311 lookup and cache write on a miss |
 | `POST /v1/client-events` | 1 | None | PostHog; may read its key from Secrets Manager |
 
 With **S active provider membership records checked**, these routes make **19 + S database
@@ -309,8 +309,10 @@ The cache does not establish action authority or persist model results itself.
 ## What can change the totals?
 
 - **311 tickets:** All tabs are checked for filed tickets. Up to 50 tickets fit
-  in one API call. Each ticket adds one database read. SF311 gets a call only
-  when that Lambda's 60-second cache is empty or stale. It may also need to read
+  in one API call. Slow batches can require up to three follow-up calls for tickets
+  deferred by the time limit. Each real ticket adds a task read and a cache read. A missing or stale entry
+  triggers a direct HUB lookup and a best-effort cache write. Open tickets stay fresh
+  for five minutes and closed tickets for 24 hours. It may also need to read
   its key from Secrets Manager. There is no timer poll for 311. Returning to the
   page can cause a new call.
 - **Shared checks:** If the five To-do photos come from fewer than five checks,

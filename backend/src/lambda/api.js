@@ -1,3 +1,4 @@
+import { notifications } from "../handlers/admin-notifications.js";
 import { trainingSession, trainingSessions } from "../handlers/training.js";
 import {
   getPolicyDraft,
@@ -21,7 +22,9 @@ import {
   putSystemControls,
 } from "../handlers/system-controls.js";
 import { listPendingGuidance } from "../handlers/pending-guidance.js";
+import { recover311 } from "../handlers/sf311-recovery.js";
 import {
+  get311Recovery,
   getSystemStatus,
   getStatusEntries,
   getStatusMedia,
@@ -159,6 +162,7 @@ import {
   updateCityProgramManager,
   updateSite,
 } from "../handlers/admin.js";
+import { saveAdminFilters } from "../handlers/admin-filters.js";
 import {
   getAdminSession,
   getMyProfile,
@@ -205,6 +209,7 @@ import {
 import {
   assignSiteUser,
   createSiteTerms,
+  cancelPendingSiteChange,
   endSiteTerms,
   resendSiteLetter,
   getSitePerimeter,
@@ -354,6 +359,8 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "GET /admin/v1/providers": listProviders,
   "GET /admin/v1/system-controls": getSystemControls,
   "PUT /admin/v1/system-controls": putSystemControls,
+  "POST /admin/v1/system-status/recovery": recover311,
+  "GET /admin/v1/system-status/recovery": get311Recovery,
   "GET /admin/v1/system-status": getSystemStatus,
   "GET /admin/v1/system-status/{siteId}/{kind}": getStatusEntries,
   "GET /admin/v1/system-status/{siteId}/media/{checkId}/{artifactId}":
@@ -366,6 +373,9 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "POST /admin/v1/training": trainingSessions,
   "GET /admin/v1/training/{sessionId}": trainingSession,
   "GET /admin/v1/session": getAdminSession,
+  "PUT /admin/v1/filters": saveAdminFilters,
+  "GET /admin/v1/notifications": notifications,
+  "PUT /admin/v1/notifications": notifications,
   "GET /admin/v1/profile": getMyProfile,
   "PUT /admin/v1/profile": updateMyProfile,
   "GET /admin/v1/policy/draft": getPolicyDraft,
@@ -429,6 +439,7 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
     replaceSiteComplianceManagers,
   "GET /admin/v1/sites/{siteId}/terms": listSiteTerms,
   "POST /admin/v1/sites/{siteId}/terms": createSiteTerms,
+  "POST /admin/v1/sites/{siteId}/terms:cancel-change": cancelPendingSiteChange,
   "POST /admin/v1/sites/{siteId}/terms:close": endSiteTerms,
   "POST /admin/v1/sites/{siteId}/letter:resend": resendSiteLetter,
   "GET /admin/v1/sites/{siteId}/perimeter": getSitePerimeter,

@@ -164,7 +164,7 @@ import {
 } from "./today-view.templates.js";
 import { TaskSheets } from "./task-sheets.js";
 import {
-  map311StatusResponse,
+  merge311Statuses,
   submitted311Requests,
   taskWith311Status,
 } from "../domain/task-311-status.js";
@@ -1370,10 +1370,13 @@ class TodayView extends HTMLElement {
     try {
       response = await get311RequestDetails(requests);
     } catch {
-      return;
+      response = { requests: [], unavailable: requests };
     }
     if (generation !== this._311StatusGeneration || !this.isConnected) return;
-    this._311StatusByTaskId = map311StatusResponse(response);
+    this._311StatusByTaskId = merge311Statuses(
+      this._311StatusByTaskId,
+      response,
+    );
     if (this._homeModel)
       this._renderHome(this._homeModel, { preserveInteraction: true });
   }

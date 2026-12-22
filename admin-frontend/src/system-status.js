@@ -7,8 +7,10 @@ import { escapeHtml as e } from "./dom.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
 import { formatTime } from "../../frontend/src/i18n/dates.js";
 import "./system-status.css";
+import "./sf311-recovery.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
+const tabs = ["status", "control", "recovery"];
 const activities = [
   "submissions",
   "checks",
@@ -69,16 +71,32 @@ class SystemStatus extends HTMLElement {
   previewSequence = 0;
 
   viewPages = new Map();
+  checkFilter(kind) {
+    const value = new URLSearchParams(location.search).get("state");
+    return kind === "checks" && ["finished", "unfinished"].includes(value)
+      ? value
+      : "all";
+  }
   showView(kind = "") {
-    if (this.kind === kind) return;
+    const filter = this.checkFilter(kind);
+    if (this.kind === kind && this.filter === filter) return;
     this.viewPages.set(this.kind, this.pages);
     for (const siteId of this.busySites.keys()) this.invalidateSite(siteId);
+    const leavingRecovery = this.kind === "recovery";
     this.kind = kind;
-    if (kind) this.tab = "status";
+    if (kind === "recovery") this.tab = "recovery";
+    else if (kind || this.tab === "recovery") this.tab = "status";
     this.setAttribute("view", kind);
     this.pages = this.viewPages.get(kind) || new Map();
-    this.filter = "all";
+    this.filter = filter;
     this.render();
+    if (leavingRecovery && this.tab === "control" && !this.control)
+      this.loadControls();
+    else if (leavingRecovery) this.refresh();
+    if (leavingRecovery || kind === "recovery") {
+      this.querySelector(`#status-tab-${this.tab}`)?.focus();
+      return;
+    }
     this.querySelector(
       this.kind ? "#status-detail-title" : "#status-title",
     )?.focus();
@@ -86,6 +104,7 @@ class SystemStatus extends HTMLElement {
 
   connectedCallback() {
     this.kind = this.getAttribute("view") || "";
+    this.filter = this.checkFilter(this.kind);
     this.addEventListener("click", this.click);
     this.addEventListener("keydown", this.tabKeys);
     this.addEventListener("cancel", this.cancelDialog, true);
@@ -96,7 +115,10 @@ class SystemStatus extends HTMLElement {
     this.timer = setInterval(() => {
       if (!document.hidden) this.refresh();
     }, 60000);
-    this.refresh();
+    if (this.kind === "recovery") {
+      this.tab = "recovery";
+      this.render();
+    } else this.refresh();
   }
   disconnectedCallback() {
     clearInterval(this.timer);
@@ -116,7 +138,8 @@ class SystemStatus extends HTMLElement {
     message.textContent = t("admin.status.mediaUnavailable");
     event.target.replaceWith(message);
   };
-  closed = () => {
+  closed = (event) => {
+    if (event.target.classList.contains("recovery-dialog")) return;
     if (this.controlSaving) return;
     this.previewSequence++;
     this.render();
@@ -135,19 +158,22 @@ class SystemStatus extends HTMLElement {
     )
       return;
     event.preventDefault();
+    const step = event.key === "ArrowRight" ? 1 : -1;
     const tab =
       event.key === "Home"
-        ? "status"
+        ? tabs[0]
         : event.key === "End"
-          ? "control"
-          : this.tab === "status"
-            ? "control"
-            : "status";
+          ? tabs.at(-1)
+          : tabs[(tabs.indexOf(this.tab) + step + tabs.length) % tabs.length];
     if (tab !== this.tab) this.selectTab(tab);
   };
   selectTab = async (tab) => {
+    if (tab === this.tab) return;
+    if (tab === "recovery") return navigate("/system-status/recovery");
     this.tab = tab;
+    if (this.kind === "recovery") return navigate("/system-status");
     this.render();
+    if (tab === "status" && !this.data) this.refresh();
     this.querySelector(`#status-tab-${tab}`)?.focus();
     if (tab === "control" && !this.control) await this.loadControls();
   };
@@ -180,7 +206,11 @@ class SystemStatus extends HTMLElement {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.dataset.statusTab) {
-      if (this.kind && button.dataset.statusTab === "status") {
+      if (
+        this.kind &&
+        this.kind !== "recovery" &&
+        button.dataset.statusTab === "status"
+      ) {
         this.tab = "status";
         navigate("/system-status");
         return;
@@ -205,12 +235,28 @@ class SystemStatus extends HTMLElement {
     if (button.id === "silent-311-confirm-save") return this.saveControls();
     if (button.dataset.filter) {
       this.filter = button.dataset.filter;
+      const query = new URLSearchParams(location.search);
+      if (this.filter === "all") query.delete("state");
+      else query.set("state", this.filter);
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + (query.size ? "?" + query : ""),
+      );
+      this.dispatchEvent(
+        new CustomEvent("page-rendered", {
+          bubbles: true,
+          detail: location.pathname + location.search,
+        }),
+      );
       this.render();
     }
     if (button.dataset.load) await this.loadSite(button.dataset.load);
     if (button.hasAttribute("data-load-retry")) await this.refresh();
     if (button.id === "status-refresh") {
-      if (this.tab === "control") await this.loadControls();
+      if (this.tab === "recovery")
+        await this.querySelector("sf311-recovery")?.load();
+      else if (this.tab === "control") await this.loadControls();
       else await this.refresh();
     }
     if (button.dataset.preview)
@@ -228,7 +274,8 @@ class SystemStatus extends HTMLElement {
     this.busySites.delete(siteId);
   }
   async refresh() {
-    if (this.tab === "control" || this.loading) return;
+    if (this.kind === "recovery" || this.tab === "control" || this.loading)
+      return;
     this.loading = true;
     this.updateRefreshState();
     if (!this.data) this.render();
@@ -379,7 +426,7 @@ class SystemStatus extends HTMLElement {
       this.controlError = t("admin.status.control.loadError");
     } finally {
       this.controlLoading = false;
-      if (this.isConnected) this.render();
+      if (this.isConnected && this.tab === "control") this.render();
     }
   }
   async saveControls() {
@@ -450,11 +497,13 @@ class SystemStatus extends HTMLElement {
     );
     const backLink = `<a class="site-back-link" data-status-route href="/system-status" aria-label="${label("back")}" title="${label("back")}"><wa-icon name="chevron-left" aria-hidden="true"></wa-icon></a>`;
     this.innerHTML = `<section class="status-page" aria-labelledby="status-title"><div class="panel__head"><h1 id="status-title" tabindex="-1">${label("title")}</h1><button class="btn-icon status-refresh" id="status-refresh" type="button" aria-busy="${this.loading}" aria-disabled="${this.loading}" aria-label="${label("refresh")}" title="${label("refresh")}"><wa-icon name="rotate" aria-hidden="true"></wa-icon></button></div>
-      <div class="entity-tabs status-tabs" role="tablist" aria-label="${label("title")}">${["status", "control"].map((tab) => `<button type="button" class="btn-secondary" role="tab" id="status-tab-${tab}" data-status-tab="${tab}" aria-selected="${this.tab === tab}" aria-controls="status-panel-${tab}" tabindex="${this.tab === tab ? 0 : -1}">${e(t(`admin.status.tab.${tab}`))}</button>`).join("")}</div>
+      <div class="entity-tabs status-tabs" role="tablist" aria-label="${label("title")}">${tabs.map((tab) => `<button type="button" class="btn-secondary" role="tab" id="status-tab-${tab}" data-status-tab="${tab}" aria-selected="${this.tab === tab}" aria-controls="status-panel-${tab}" tabindex="${this.tab === tab ? 0 : -1}">${label(`tab.${tab}`)}</button>`).join("")}</div>
       ${
-        this.tab === "control"
-          ? this.controlPanel()
-          : `<section role="tabpanel" id="status-panel-status" aria-labelledby="status-tab-status">
+        this.tab === "recovery"
+          ? '<sf311-recovery role="tabpanel" id="status-panel-recovery" aria-labelledby="status-tab-recovery"></sf311-recovery>'
+          : this.tab === "control"
+            ? this.controlPanel()
+            : `<section role="tabpanel" id="status-panel-status" aria-labelledby="status-tab-status">
       ${
         this.kind
           ? `<div class="status-detail-header">
@@ -475,6 +524,7 @@ class SystemStatus extends HTMLElement {
       </section>`
       }
       <dialog class="status-dialog" aria-label="${label("preview")}"><button type="button" class="btn-secondary" id="status-close">${label("close")}</button><div class="status-preview-body"></div></dialog></section>`;
+    if (this.kind === "checks") this.closest("admin-app")?.filters.draw();
     if (focus)
       this.querySelector(`#${CSS.escape(focus)}`)?.focus({
         preventScroll: true,
