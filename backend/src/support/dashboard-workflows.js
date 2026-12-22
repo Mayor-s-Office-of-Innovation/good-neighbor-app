@@ -11,7 +11,7 @@ export const dashboardWorkflows = [
     // admin-user.templates.js, site/access.templates.js, provider/provider.templates.js
     id: "WORKFLOW-02",
     title: "Choose the right account or enrollment workflow",
-    text: "A dashboard administrator invitation grants access to the Compliance dashboard. For someone who needs to use the Good Neighbor field app at a Site, use the Site access workflow. For a Provider Manager, a Compliance supervisor can use Provider managers or the Provider record to manage enrollment. Ask whether the person needs dashboard access or field-app access if the request does not say which.",
+    text: "A dashboard administrator invitation grants access to the Compliance dashboard. For someone who needs to use the Good Neighbor field app at a Site, use the Site access workflow. For a Provider Manager, a Compliance manager or supervisor can use Provider managers or the Provider record to manage enrollment. Ask whether the person needs dashboard access or field-app access if the request does not say which.",
   },
   {
     // admin-user.templates.js, admin-user.actions.js

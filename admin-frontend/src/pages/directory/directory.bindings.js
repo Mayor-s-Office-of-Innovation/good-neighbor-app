@@ -1,5 +1,11 @@
 // Directory actions, keyed by event type and control selector.
 // <admin-directory-page> listens once per event type, so a redraw can't drop or double a handler.
+import { providerManagerValues } from "../provider/provider-manager-dialog.js";
+import { providerManagerPath } from "../../provider-manager-directory.js";
+import { saveWithFeedback } from "../../save-feedback.js";
+import { notifyAdmin } from "../../action-feedback.js";
+import { navigate } from "../../router.js";
+import { addExtension, removeExtension } from "../../phone-extension.js";
 import { adminApi } from "../../services/admin-api.js";
 import { asForm } from "../../dom.js";
 import {
@@ -19,7 +25,24 @@ const click311 = (page, button) =>
 
 /** @type {Record<string, Record<string, DirectoryAction>>} */
 export const directoryEvents = {
+  cancel: {
+    "[data-provider-manager-dialog]": (page, dialog, event) => {
+      if (dialog.querySelector('form[data-saving="true"]'))
+        event.preventDefault();
+    },
+  },
+  close: {
+    "[data-provider-manager-dialog]": (page, dialog) => {
+      dialog.querySelector("form")?.reset();
+      dialog.querySelector("[data-form-save-error]")?.remove();
+    },
+  },
   click: {
+    "[data-add-provider-manager]": (page) =>
+      page.querySelector("#add-provider-manager-dialog")?.showModal(),
+    "[data-close-dialog]": (page, button) => button.closest("dialog")?.close(),
+    "[data-add-extension]": (page, button) => addExtension(button),
+    "[data-remove-extension]": (page, button) => removeExtension(button),
     "#clear-directory-search": (page) => {
       const input = /** @type {any} */ (
         page.querySelector("#directory-search-input")
@@ -36,6 +59,26 @@ export const directoryEvents = {
     "[data-review-311]": click311,
   },
   submit: {
+    "[data-provider-manager-form]": (page, control, event) => {
+      event.preventDefault();
+      if (!page.session.capabilities.manageProviderManagers) return;
+      const form = asForm(control);
+      const data = new FormData(form);
+      const providerId = String(data.get("provider-id") || "");
+      if (!providerId || !form.reportValidity()) return;
+      const visit = page.visit;
+      void saveWithFeedback(form, async () => {
+        const { manager } = await adminApi.createProviderManager(
+          providerId,
+          providerManagerValues(form, data),
+        );
+        page.catalog.invalidate("managers");
+        notifyAdmin("admin.toast.providerManagerCreated");
+        if (visit !== page.visit) return;
+        form.closest("dialog")?.close();
+        navigate(providerManagerPath(providerId, manager.membershipId));
+      });
+    },
     "#directory-search": (page, form, event) => {
       event.preventDefault();
       void page.searchDirectory();

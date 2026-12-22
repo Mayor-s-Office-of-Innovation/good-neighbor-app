@@ -60,6 +60,8 @@ export const adminUserActions = {
       );
       if (visit !== this.visit) return;
       this.state.adminUserStatusFilter = "all";
+      this.state.adminUserRoleFilter = "all";
+      this.state.adminUserSearch = "";
       navigate("/administrators", { state: { filtersApplied: true } });
     } catch (error) {
       feedback.failure(error);
@@ -71,12 +73,14 @@ export const adminUserActions = {
    * @param {{ failure: (error: any) => void }} feedback the change's own, so a failure reads as refresh-failed
    */
   rereadAfterChange(feedback) {
+    // open() restores the query from the URL, even on a fast action response.
+    this.searchDebounce.flush();
     const reread = this.reloadAdminUsers();
     // Read after the reread starts, since its open() bumps visit; a later bump means the user left.
     const visit = this.visit;
-    reread.catch((error) => {
+    return reread.catch((error) => {
       if (error?.name === "AbortError" || visit !== this.visit) return;
-      // Redrawn, so a button left on "Working…" is usable again.
+      // Render the saved account even if refreshing the full list failed.
       this.render();
       feedback.failure(error);
     });
@@ -103,6 +107,31 @@ export const adminUserActions = {
     this.render();
     this.focusOnOpen();
   },
+  // Keep each account locked through its write and the subsequent list refresh.
+  async saveUserChange(username, action, request, feedback) {
+    if (this.pendingUserActions.has(username)) return;
+    // Another account's successful refresh increments visit while this write
+    // is pending. Only refresh if the list is still on screen.
+    const onList = () => this.route?.name === "administrators";
+    this.pendingUserActions.set(username, action);
+    this.syncPendingUserActions();
+    try {
+      const result = await request();
+      this.keepChangedUser(result?.user);
+      if (action !== "role") this.catalog.invalidate("programManagers");
+      feedback.success();
+      this.state.adminUserMessage = "";
+      if (onList()) await this.rereadAfterChange(feedback);
+    } catch (error) {
+      feedback.failure(error);
+      this.reportError(error);
+      // Restore the saved role after a failed change.
+      if (action === "role" && onList()) this.render();
+    } finally {
+      this.pendingUserActions.delete(username);
+      this.syncPendingUserActions();
+    }
+  },
   /** @param {HTMLButtonElement} button */
   runAdminUserAction(button) {
     const username = dataAttr(button, "data-username");
@@ -121,56 +150,19 @@ export const adminUserActions = {
         reset: "admin.toast.passwordReset",
       }[action],
     );
-    const request = requests[action]?.();
-    if (!request) return;
-    const visit = this.visit;
-    const label = button.textContent;
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    button.textContent = "Working…";
-    request.then(
-      (result) => {
-        this.keepChangedUser(result?.user);
-        this.catalog.invalidate("programManagers");
-        feedback.success();
-        this.state.adminUserMessage = "";
-        // A reread after the user left would redraw the page they moved to.
-        if (visit !== this.visit) return;
-        this.rereadAfterChange(feedback);
-      },
-      (error) => {
-        // The row stays on screen after a failure, so the user can try again.
-        button.disabled = false;
-        button.removeAttribute("aria-busy");
-        button.textContent = label;
-        feedback.failure(error);
-        this.reportError(error);
-      },
-    );
+    if (requests[action])
+      void this.saveUserChange(username, action, requests[action], feedback);
   },
   /** @param {HTMLElement & { value: string }} select */
   changeAdminRole(select) {
-    const feedback = actionFeedback("admin.toast.roleUpdated");
-    const visit = this.visit;
-    adminApi
-      .updateAdminUserRole(
-        dataAttr(select, "data-username"),
-        String(select.value),
-      )
-      .then(
-        (result) => {
-          this.keepChangedUser(result?.user);
-          feedback.success();
-          if (visit !== this.visit) return;
-          this.rereadAfterChange(feedback);
-        },
-        (error) => {
-          feedback.failure(error);
-          this.reportError(error);
-          // Redrawn, so the select shows the saved role again, not the failed one.
-          if (visit === this.visit) this.render();
-        },
-      );
+    const username = dataAttr(select, "data-username");
+    const role = String(select.value);
+    void this.saveUserChange(
+      username,
+      "role",
+      () => adminApi.updateAdminUserRole(username, role),
+      actionFeedback("admin.toast.roleUpdated"),
+    );
   },
   /** @param {HTMLFormElement} profileForm */
   async saveMyProfile(profileForm) {

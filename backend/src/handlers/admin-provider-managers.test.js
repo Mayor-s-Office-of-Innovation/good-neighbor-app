@@ -20,6 +20,7 @@ vi.mock("../integrations/email.js", () => ({
 }));
 
 const {
+  createProviderManager,
   createProviderManagerGrant,
   listProviderManagers,
   revokeProviderManagerEnrollment,
@@ -37,15 +38,38 @@ beforeEach(() => {
 });
 
 describe("Provider Manager administration", () => {
-  it("rejects a Compliance manager before reading provider data", async () => {
+  it("allows compliance managers to create a provider manager without issuing a grant", async () => {
+    const request = (extra = {}) =>
+      event(
+        {
+          firstName: "Jordan",
+          lastName: "Sample",
+          email: "jordan@example.org",
+          phone: "4155550199",
+          ...extra,
+        },
+        { providerId: "provider-1" },
+        "compliance-manager",
+      );
+    send
+      .mockResolvedValueOnce({ Item: { providerId: "provider-1" } })
+      .mockResolvedValue({});
+    const result = await call(createProviderManager, request());
+    expect(result.statusCode).toBe(201);
+    expect(JSON.parse(String(result.body)).manager.email).toBe(
+      "jordan@example.org",
+    );
+    expect(sendProviderManagerEnrollmentEmail).not.toHaveBeenCalled();
+  });
+  it("rejects non-admin callers before reading provider data", async () => {
     const response = await call(
       listProviderManagers,
-      event(undefined, { providerId: "provider-1" }, "compliance-manager"),
+      event(undefined, { providerId: "provider-1" }, "site-staff"),
     );
 
     expect(response.statusCode).toBe(403);
     expect(JSON.parse(String(response.body))).toEqual({
-      error: "supervisor_required",
+      error: "forbidden",
     });
     expect(send).not.toHaveBeenCalled();
   });
@@ -239,7 +263,9 @@ describe("Provider Manager administration", () => {
             ...(deliveryMode === "screen" ? { deliveryChannel: "screen" } : {}),
           },
           { providerId: "provider-1" },
-          "compliance-supervisor",
+          deliveryMode === "screen"
+            ? "compliance-supervisor"
+            : "compliance-manager",
         ),
       );
 
@@ -362,7 +388,7 @@ describe("Provider Manager administration", () => {
 
     const response = await call(
       listProviderManagers,
-      event(undefined, { providerId: "provider-1" }, "compliance-supervisor"),
+      event(undefined, { providerId: "provider-1" }, "compliance-manager"),
     );
     const body = JSON.parse(String(response.body));
     expect(body.managers).toHaveLength(2);
@@ -399,7 +425,7 @@ describe("Provider Manager administration", () => {
       event(
         undefined,
         { providerId: "provider-1", enrollmentId: "enrollment-1" },
-        "compliance-supervisor",
+        "compliance-manager",
       ),
     );
 

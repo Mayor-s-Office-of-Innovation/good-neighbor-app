@@ -1,3 +1,4 @@
+import { providerManagerDialog } from "../provider/provider-manager-dialog.js";
 import { managerRoles } from "../person-roles.js";
 // HTML for the directory headings and lists. The Program and Site manager pages
 // reuse entityList and siteLabel from here, so changes show there too.
@@ -74,6 +75,7 @@ export function directoryView(state, route) {
     ${!search && section === "providers" ? providerDirectory(state.providers) : ""}
     ${!search && section === "managers" ? siteManagerDirectory(state, { program: params.get("program") || "", site: params.get("site") || "" }, search) : ""}
     </div>
+    ${section === "provider-managers" && state.capabilities.manageProviderManagers ? providerManagerDialog(state.providers) : ""}
     ${section === "sites" && state.capabilities.createEntities === true ? batch311Dialog() : ""}
   </section>`;
 }
@@ -437,5 +439,7 @@ function providerManagerDirectoryView(state, search = "") {
       .toLocaleLowerCase()
       .includes(query),
   );
-  return `<section class="site-directory" aria-labelledby="provider-manager-directory-title"><h2 class="visually-hidden" id="provider-manager-directory-title">${escapeHtml(t("admin.providerManagers.title"))}</h2><p class="muted directory-count">${escapeHtml(t(managers.length === 1 ? "admin.providerManagers.count.one" : "admin.providerManagers.count.other", { count: managers.length }))}</p>${managers.length ? `<ul class="site-directory-list">${managers.map((manager) => `<li><a class="site-directory-row" href="${providerManagerPath(manager.providerId, manager.membershipId)}" data-route><span class="site-directory-row__text"><strong>${escapeHtml([manager.firstName, manager.lastName].filter(Boolean).join(" ") || manager.name)}</strong><span>${escapeHtml(manager.status === "inactive" ? t("admin.providerManagers.previousProvider", { name: manager.providerName }) : manager.providerName)}</span></span><span class="site-directory-row__caret" aria-hidden="true">›</span></a></li>`).join("")}</ul>` : `<p class="empty-state">${escapeHtml(t("admin.providerManagers.none"))}</p>`}</section>`;
+  return `<section class="site-directory" aria-labelledby="provider-manager-directory-title"><h2 class="visually-hidden" id="provider-manager-directory-title">${escapeHtml(t("admin.providerManagers.title"))}</h2><div class="panel__head"><p class="muted directory-count">${escapeHtml(t(managers.length === 1 ? "admin.providerManagers.count.one" : "admin.providerManagers.count.other", { count: managers.length }))}</p>
+    ${state.capabilities.manageProviderManagers ? `<button class="btn-link" type="button" data-add-provider-manager aria-haspopup="dialog">${escapeHtml(t("admin.providers.addManager"))}</button>` : ""}
+    </div>${managers.length ? `<ul class="site-directory-list">${managers.map((manager) => `<li><a class="site-directory-row" href="${providerManagerPath(manager.providerId, manager.membershipId)}" data-route><span class="site-directory-row__text"><strong>${escapeHtml([manager.firstName, manager.lastName].filter(Boolean).join(" ") || manager.name)}</strong><span>${escapeHtml(manager.status === "inactive" ? t("admin.providerManagers.previousProvider", { name: manager.providerName }) : manager.providerName)}</span></span><span class="site-directory-row__caret" aria-hidden="true">›</span></a></li>`).join("")}</ul>` : `<p class="empty-state">${escapeHtml(t("admin.providerManagers.none"))}</p>`}</section>`;
 }

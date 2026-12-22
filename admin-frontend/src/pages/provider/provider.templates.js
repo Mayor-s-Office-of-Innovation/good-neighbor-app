@@ -1,3 +1,4 @@
+import { providerManagerDialog } from "./provider-manager-dialog.js";
 import { trainingAttendancePanel } from "../training/training-progress.js";
 import { managerRoles } from "../person-roles.js";
 import { providerManagerPath } from "../../provider-manager-directory.js";
@@ -124,21 +125,7 @@ function providerManagerPanel(state) {
       .join(
         "",
       )}</wa-select><button class="btn-secondary" type="submit">${escapeHtml(t("admin.relationships.assignPerson"))}</button></form>
-    <dialog id="add-provider-manager-dialog" class="places-modal" data-provider-manager-dialog aria-labelledby="add-provider-manager-title">
-      <form class="places-modal__card site-details-form" data-provider-manager-form>
-        <h2 id="add-provider-manager-title">${escapeHtml(t("admin.providers.addManager"))}</h2>
-        <div class="form-grid">
-          ${formInput("provider-manager-first-name", "First name", "", { required: true, autocomplete: "given-name" })}
-          ${formInput("provider-manager-last-name", "Last name", "", { required: true, autocomplete: "family-name" })}
-          ${formInput("provider-manager-email", "Email", "", { required: true, type: "email", autocomplete: "email" })}
-          ${phoneInput("provider-manager-phone", "Phone", "", { required: true, type: "tel", autocomplete: "tel" })}
-        </div>
-        <div class="places-modal__actions">
-          <button class="btn-primary" type="submit">${escapeHtml(t("admin.providers.addManager"))}</button>
-          <button class="btn-outline" type="button" data-close-dialog>${escapeHtml(t("common.cancel"))}</button>
-        </div>
-      </form>
-    </dialog>
+    ${providerManagerDialog()}
   </section>`;
 }
 

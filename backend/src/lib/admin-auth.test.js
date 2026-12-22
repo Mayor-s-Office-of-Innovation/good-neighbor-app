@@ -24,7 +24,7 @@ describe("admin roles", () => {
         deactivateEntities: false,
         changeLeadProgram: false,
         manageSiteManagers: false,
-        manageProviderManagers: false,
+        manageProviderManagers: true,
         runImports: false,
         viewInsights: true,
       });

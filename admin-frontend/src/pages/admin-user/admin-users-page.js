@@ -9,7 +9,8 @@ import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { bindAdminInvitationLookup } from "./admin-invitation-lookup.js";
 import { listenForControls, pageView } from "../page-events.js";
 import { confirmDiscardChanges } from "../shared.templates.js";
-import { adminUserEvents } from "./admin-user.bindings.js";
+import { debounce } from "../../debounce.js";
+import { adminUserEvents, saveUserFilters } from "./admin-user.bindings.js";
 import { adminUserActions } from "./admin-user.actions.js";
 import {
   administratorView,
@@ -39,16 +40,25 @@ export class AdminUsersPage extends HTMLElement {
     this.catalog = /** @type {any} */ (null);
     /** @type {AdminSession} */
     this.session = /** @type {any} */ (null);
-    /** @type {{ adminUsers: any[], adminUserStatusFilter: string, adminUserMessage: string, adminUserDirectoryMode: string, profileMessage: string }} */
+    /** @type {{ adminUsers: any[], adminUserStatusFilter: string, adminUserRoleFilter: string, adminUserSearch: string, adminUserMessage: string, adminUserDirectoryMode: string, profileMessage: string }} */
     this.state = {
       adminUsers: [],
       adminUserStatusFilter: "all",
+      adminUserRoleFilter: "all",
+      adminUserSearch: "",
       adminUserMessage: "",
       adminUserDirectoryMode: "",
       profileMessage: "",
     };
     // Bumped by open() and leave(), so a read or save from an earlier visit stops there.
     this.visit = 0;
+    // Requests outlive the table rows replaced by search and filters.
+    /** @type {Map<string, string>} */
+    this.pendingUserActions = new Map();
+    this.searchDebounce = debounce(
+      () => saveUserFilters(/** @type {AdminUsersPageElement} */ (this)),
+      300,
+    );
     // render() draws this route, not the URL, so a late redraw shows the right page.
     /** @type {Route | null} */
     this.route = null;
@@ -62,12 +72,37 @@ export class AdminUsersPage extends HTMLElement {
     this.reopenRoute = null;
   }
 
+  syncPendingUserActions() {
+    for (const control of this.querySelectorAll(
+      "[data-admin-user-action], [data-admin-role]",
+    )) {
+      const pending = this.pendingUserActions.get(
+        control.getAttribute("data-username") || "",
+      );
+      control.toggleAttribute("disabled", Boolean(pending));
+      const busy =
+        pending &&
+        pending === (control.getAttribute("data-admin-user-action") || "role");
+      if (busy) control.setAttribute("aria-busy", "true");
+      else control.removeAttribute("aria-busy");
+      if (!(control instanceof HTMLButtonElement)) continue;
+      if (busy && !control.dataset.idleLabel) {
+        control.dataset.idleLabel = control.textContent || "";
+        control.textContent = t("training.working");
+      } else if (!busy && control.dataset.idleLabel) {
+        control.textContent = control.dataset.idleLabel;
+        delete control.dataset.idleLabel;
+      }
+    }
+  }
+
   connectedCallback() {
     this.stopListening = listenForControls(this, adminUserEvents);
     this.render();
   }
 
   disconnectedCallback() {
+    this.searchDebounce.cancel();
     this.stopListening?.();
   }
 
@@ -77,6 +112,7 @@ export class AdminUsersPage extends HTMLElement {
    * @returns {Promise<boolean>}
    */
   async open(route) {
+    this.searchDebounce.cancel();
     const visit = ++this.visit;
     // leave() clears the route first, so it keeps the name for this check.
     const from = this.route?.name ?? this.leftRouteName;
@@ -118,9 +154,22 @@ export class AdminUsersPage extends HTMLElement {
         this.adminUsersLoaded && from === "administrators";
       return true;
     }
+    const params = new URLSearchParams(location.search);
+    const returning = from === "administrator-new";
+    this.state.adminUserSearch =
+      params.get("q") ?? (returning ? this.state.adminUserSearch : "");
+    const role =
+      params.get("userRole") ??
+      (returning ? this.state.adminUserRoleFilter : "");
+    this.state.adminUserRoleFilter = [
+      "compliance-manager",
+      "compliance-supervisor",
+    ].includes(role)
+      ? role
+      : "all";
     const status =
-      new URLSearchParams(location.search).get("userStatus") ??
-      (from === "administrator-new" ? this.state.adminUserStatusFilter : "");
+      params.get("userStatus") ??
+      (returning ? this.state.adminUserStatusFilter : "");
     this.state.adminUserStatusFilter = [
       "active",
       "invited",
@@ -149,6 +198,7 @@ export class AdminUsersPage extends HTMLElement {
    * @param {Route} [next]
    */
   leave(next) {
+    this.searchDebounce.cancel();
     this.visit++;
     this.leftRouteName = this.route?.name || "";
     this.route = null;
@@ -230,6 +280,7 @@ export class AdminUsersPage extends HTMLElement {
         : route.name === "administrator-new"
           ? newAdministratorView(/** @type {any} */ (view))
           : administratorView(this.state.adminUsers, /** @type {any} */ (view));
+    if (this.pendingUserActions.size) this.syncPendingUserActions();
     const invitation = this.querySelector("#admin-user-form");
     this.ensureInvitationLookup =
       invitation instanceof HTMLFormElement

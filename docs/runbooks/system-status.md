@@ -82,8 +82,8 @@ The loopback debug supervisor includes both permissions.
 | Decision | When to use it |
 | --- | --- |
 | Retire | Confirmed absent and completed or deleted. A rejected open test filing can also be retired only for site IDs explicitly listed in the app module’s `sf311_test_site_ids` (empty by default). Future silent filing is suppressed for that task. |
-| Link | HUB must return a unique match for the SR, original source request ID, service code and both Good Neighbor agency fields. If the record is missing or ambiguous, contact 311. Completed or deleted tasks need a separate closure review. |
-| Retry filing | The issue is active and the original creation was explicitly rejected. Pending creations cannot be retried. Reuses the original service code and source ID. Original photos may be sent. |
+| Link | If the classifier selected multiple service codes, link only when exactly one pending ticket was recorded and the checkpoints agree. HUB must return a unique match for the SR, original source request ID, recorded service code and both Good Neighbor agency fields. Linking does not file the remaining codes. If the record is missing or ambiguous, contact 311. Completed or deleted tasks need a separate closure review. |
+| Retry filing | The issue is active and the original creation was explicitly rejected. Pending creations and multi-code classifications cannot be retried through recovery. Reuses the original service code and source ID. Original photos may be sent. |
 | Check photo delivery | A photo submission is pending. Check the original attachment against HUB without resending it. An inconclusive lookup leaves the case unresolved. |
 | Retry photo | One photo failed on an active SR and you verified it is missing. Only that photo is eligible. |
 | Resolve or cancel | An agency-owned SR is verified open and the issue was completed (reason 1) or deleted (reason 3). |

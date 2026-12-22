@@ -444,8 +444,10 @@ partition, never a body-supplied one. (Demo/test data remains disposable; see
   provisioning mechanism: redemption resolves all active Provider Sites in one
   transaction (maximum 21), and every later authorization/refresh revalidates
   the Provider membership generation and the Site's current `providerId`.
-  Provider Manager lifecycle and link issuance are restricted to Compliance
-  Supervisors; Compliance Managers cannot exercise this cross-Site authority.
+  Compliance Managers and Compliance Supervisors have the same Provider Manager
+  permissions, including membership transfers, enrollment and device revocation.
+  This authority spans all active Sites for the Provider. Other Site and
+  Provider administration permissions are unchanged.
 - Manage access allows Provider Managers to issue eight-hour Site Manager or Site
   Team Member invitations for the selected Site. Named manager assignments are added
   atomically without replacing other managers. Site Managers continue issuing only

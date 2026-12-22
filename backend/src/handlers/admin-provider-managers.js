@@ -1,4 +1,8 @@
-import { provisioningOrSupervisor } from "../lib/admin-auth.js";
+import {
+  adminOnly,
+  adminPrincipal,
+  provisioningOrSupervisor,
+} from "../lib/admin-auth.js";
 import {
   provisioningActiveParent,
   provisioningCheckpoint,
@@ -30,14 +34,20 @@ import { getDynamoTableName } from "../config.js";
 import { ddb } from "../db.js";
 import { jsonResponse } from "../http.js";
 import { sendProviderManagerEnrollmentEmail } from "../integrations/email.js";
-import { supervisorOnly } from "../lib/admin-auth.js";
+
+/** Keep internal provisioning and its conflict handling limited to creation and grant issuance.
+ * @type {typeof provisioningOrSupervisor} */
+const provisioningOrAdmin = (event, fn) =>
+  provisioningOperation(event)
+    ? provisioningOrSupervisor(event, fn)
+    : adminOnly(event, fn);
 
 export const MAX_PROVIDER_ENROLLMENT_SITES = 21;
 const GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const listProviderManagers = (event) =>
-  supervisorOnly(event, async () => {
+  adminOnly(event, async () => {
     const providerId = event.pathParameters?.providerId ?? "";
     const [providerResult, managersResult, enrollmentsResult] =
       await Promise.all([
@@ -74,7 +84,7 @@ export const listProviderManagers = (event) =>
 
 /** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProviderManager = (event) =>
-  provisioningOrSupervisor(event, async (body) => {
+  provisioningOrAdmin(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const operation = provisioningOperation(event);
     const input = managerInput(body);
@@ -266,7 +276,7 @@ export const createProviderManager = (event) =>
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const updateProviderManager = (event) =>
-  supervisorOnly(event, async (body) => {
+  adminOnly(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const membershipId = event.pathParameters?.membershipId ?? "";
     const input = managerInput(body);
@@ -356,17 +366,15 @@ export const updateProviderManager = (event) =>
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const deactivateProviderManager = (event) =>
-  supervisorOnly(event, async () =>
-    setProviderManagerStatus(event, "inactive"),
-  );
+  adminOnly(event, async () => setProviderManagerStatus(event, "inactive"));
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const reinstateProviderManager = (event) =>
-  supervisorOnly(event, async () => setProviderManagerStatus(event, "active"));
+  adminOnly(event, async () => setProviderManagerStatus(event, "active"));
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const listProviderManagerGrants = (event) =>
-  supervisorOnly(event, async () => {
+  adminOnly(event, async () => {
     const providerId = event.pathParameters?.providerId ?? "";
     const result = await query(providerId, "PROVIDER_MANAGER_GRANT#", false);
     const now = new Date().toISOString();
@@ -377,7 +385,7 @@ export const listProviderManagerGrants = (event) =>
 
 /** @param {import("aws-lambda").APIGatewayProxyEventV2} event */
 export const createProviderManagerGrant = (event) =>
-  provisioningOrSupervisor(event, async (body) => {
+  provisioningOrAdmin(event, async (body) => {
     const providerId = event.pathParameters?.providerId ?? "";
     const membershipId = clean(body.membershipId);
     if (!membershipId) {
@@ -579,7 +587,7 @@ export const createProviderManagerGrant = (event) =>
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const cancelProviderManagerGrant = (event) =>
-  supervisorOnly(event, async () => {
+  adminOnly(event, async () => {
     const providerId = event.pathParameters?.providerId ?? "";
     const grantId = event.pathParameters?.grantId ?? "";
     const grants = await query(providerId, "PROVIDER_MANAGER_GRANT#");
@@ -642,7 +650,7 @@ export const cancelProviderManagerGrant = (event) =>
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const revokeProviderManagerEnrollment = (event) =>
-  supervisorOnly(event, async () => {
+  adminOnly(event, async () => {
     const providerId = event.pathParameters?.providerId ?? "";
     const enrollmentId = event.pathParameters?.enrollmentId ?? "";
     const enrollment = (
@@ -1211,7 +1219,7 @@ function actorId(event) {
     String(
       /** @type {any} */ (event.requestContext)?.authorizer?.jwt?.claims?.sub ??
         /** @type {any} */ (event.requestContext)?.authorizer?.["claims.sub"] ??
-        "compliance-supervisor",
+        adminPrincipal(event).role,
     )
   );
 }
@@ -1226,7 +1234,7 @@ function isConflict(error) {
 /** Transfer authority, never the old device bindings. */
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
 export const transferProviderManager = (event) =>
-  supervisorOnly(event, async (body) => {
+  adminOnly(event, async (body) => {
     const providerId = event.pathParameters?.providerId || "";
     const manager = await findManager(
       providerId,

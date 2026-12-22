@@ -22,7 +22,8 @@ revoked binding or lowers a credential generation.
 - Emergency multi-Site revocation previews every current binding for 2–20 selected Sites and
   requires the generated phrase. One transaction advances every selected Site generation
   before one asynchronous reconciliation job is queued per Site.
-- Provider Manager enrollment revocation is Supervisor-only and atomically revokes the
+- Compliance Managers and Compliance Supervisors can revoke a Provider Manager enrollment.
+  Revocation atomically removes access through the
   canonical binding, compatibility Device row, and physical pointer for every Site in that
   enrollment (maximum 21). Deactivating the Provider Manager instead advances the membership
   generation, denying derived bindings on their next live authority check; reinstatement does not reactivate

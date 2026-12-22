@@ -141,6 +141,7 @@ for (const [mode, status, message] of [
   test(`emailing a ${mode} invitation reports delivery ${status}`, async () => {
     const data = providerData();
     const { api } = await openProviderPage(ACCESS, {
+      role: "compliance-manager",
       data,
       setup: (api) =>
         api.on("POST", grants, () => {
@@ -272,9 +273,10 @@ test("a failed cancellation shows the error", async () => {
   assert.equal(pageError(), t("admin.enrollment.conflict"));
 });
 
-test("revoking one enrolled device refreshes the device list", async () => {
+test("a compliance manager can revoke an enrolled device and refresh the device list", async () => {
   const data = providerData();
   await openProviderPage(ACCESS, {
+    role: "compliance-manager",
     data,
     setup: (api) =>
       api.on("POST", /manager-enrollments\/e2\/revoke$/, () => {

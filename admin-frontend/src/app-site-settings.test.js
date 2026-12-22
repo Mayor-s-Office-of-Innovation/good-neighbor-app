@@ -1,6 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { $, click, fill, missing } from "../test-support/admin-dom.js";
+import {
+  $,
+  click,
+  fill,
+  missing,
+  toastCount,
+} from "../test-support/admin-dom.js";
 import { mountAdmin } from "../test-support/app-mount.js";
 import { openSitePage } from "../test-support/site-pages.js";
 import { t } from "../../frontend/src/i18n/i18n.js";
@@ -98,6 +104,7 @@ test("a Supervisor switches a Site to simulated 311 filing", async () => {
   await fill(select, "false");
   assert.equal($(save).disabled, false);
   await click(save);
+  assert.equal(toastCount(t("admin.batch311.savedOne")), 1);
   assert.deepEqual(api.calls("PUT", DELIBERATE_311)[0].body, {
     deliberate311ProductionEnabled: false,
     expectedUpdatedAt: "version-1",

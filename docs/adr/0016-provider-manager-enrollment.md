@@ -15,9 +15,9 @@ those Site boundaries.
 
 ## Decision
 
-- Only a Compliance Supervisor may create, update, deactivate, reinstate, or
-  enroll a Provider Manager. A Compliance Manager has no provider-wide
-  lifecycle or enrollment capability.
+- Compliance Managers and Compliance Supervisors may create, update, transfer,
+  deactivate, reinstate, or enroll a Provider Manager. This provider-wide
+  permission is independent of assigned Site administration.
 - A provider enrollment link is valid for 24 hours and is single use. Its
   redemption resolves the Provider's active Sites at redemption time, not at
   issuance time.
@@ -34,7 +34,7 @@ those Site boundaries.
   revalidate the membership and the Site's current Provider relationship. A
   Site that leaves the Provider therefore stops authorizing immediately.
 - Deactivation advances the Provider membership generation, invalidating every
-  derived binding. Reinstatement does not restore old bindings. A Supervisor
+  derived binding. Reinstatement does not restore old bindings. Either compliance role
   may also revoke one provider enrollment, atomically revoking all of its Site
   binding projections.
 - Enrollment history uses a directly addressable root for revocation. Admin

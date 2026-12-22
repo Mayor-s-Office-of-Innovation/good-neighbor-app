@@ -84,6 +84,9 @@ export const saveAdminFilters = (event) =>
       [...new URLSearchParams(query)].some(
         ([k, v]) =>
           !fields.has(k) ||
+          (k === "userRole" &&
+            (page !== "administrators" ||
+              !["compliance-manager", "compliance-supervisor"].includes(v))) ||
           (k === "userStatus" &&
             (page !== "administrators" ||
               !["active", "invited", "suspended"].includes(v))) ||

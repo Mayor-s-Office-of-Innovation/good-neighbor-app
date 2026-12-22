@@ -40,12 +40,20 @@ export function canRecover(event) {
   );
 }
 
-/** @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock @param {Row} control @param {string} siteId */
-export function recoveryEligibility(task, jobs, lock, control, siteId) {
+/** @param {Row | undefined} task @param {Row[]} rows @param {Row} lock @param {Row} control @param {string} siteId */
+export function recoveryEligibility(task, rows, lock, control, siteId) {
+  const jobs = rows.filter((j) => ["retry", "failed"].includes(j.status));
+  const history = rows.filter((j) => j.status === "complete");
   const testSite = (process.env.SF311_TEST_SITE_IDS || "")
     .split(",")
     .includes(siteId);
-  const { ticket, actions } = recoveryOptions(task, jobs, lock, testSite);
+  const { ticket, actions } = recoveryOptions(
+    task,
+    jobs,
+    lock,
+    testSite,
+    history,
+  );
   const enabled =
     is311SubmissionEnabled() &&
     control.enabled &&
@@ -76,7 +84,7 @@ export function recoveryEligibility(task, jobs, lock, control, siteId) {
     else if (ticket?.srNum) unavailableReason = "photo";
     else unavailableReason = "records";
   }
-  return { ticket, allowed, unavailableReason };
+  return { jobs, ticket, allowed, unavailableReason };
 }
 
 /** @param {Row} row @param {string[]} fields */
@@ -225,22 +233,19 @@ export const recover311 = (event) =>
       }),
     ]);
     const lock = storedLock || {};
-    const jobs = rows.Items.filter((j) =>
-      ["retry", "failed"].includes(j.status),
-    );
     const now = new Date().toISOString();
     const lease = inactiveSf311Lease(lock, now);
-    if (!jobs.length || !lease || rows.Items.some(blocksRecovery))
-      return conflict();
+    if (!lease || rows.Items.some(blocksRecovery)) return conflict();
     if (task && task.taskId !== taskId) return conflict();
     const control = await readSilent311Control();
-    const { ticket, allowed, unavailableReason } = recoveryEligibility(
+    const { jobs, ticket, allowed, unavailableReason } = recoveryEligibility(
       task,
-      jobs,
+      rows.Items,
       lock,
       control,
       siteId,
     );
+    if (!jobs.length) return conflict();
     const version = recoveryVersion([
       actor,
       siteId,

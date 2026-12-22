@@ -5,10 +5,18 @@
  */
 export function debounce(callback, delay) {
   let timer;
-  const cancel = () => clearTimeout(timer);
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const flush = () => {
+    if (timer === undefined) return;
+    cancel();
+    callback();
+  };
   const schedule = () => {
     cancel();
-    timer = setTimeout(callback, delay);
+    timer = setTimeout(flush, delay);
   };
-  return { schedule, cancel };
+  return { schedule, cancel, flush };
 }

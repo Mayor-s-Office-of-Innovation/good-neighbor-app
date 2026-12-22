@@ -356,7 +356,8 @@ async function siteRecovery(site, control, taskId = "") {
     ConsistentRead: true,
     KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
     FilterExpression:
-      "attribute_not_exists(#status) OR #status <> :complete OR attribute_exists(recoveryAction) OR attribute_exists(recoveryDisposition)",
+      "attribute_not_exists(#status) OR #status <> :complete OR attribute_exists(recoveryAction) OR attribute_exists(recoveryDisposition)" +
+      (control ? " OR attribute_exists(#results)" : ""),
     ExpressionAttributeNames: {
       "#status": "status",
       "#results": "results",
@@ -377,7 +378,7 @@ async function siteRecovery(site, control, taskId = "") {
     if (!grouped.has(id)) grouped.set(id, []);
     grouped.get(id)?.push(job);
   }
-  // Include in-flight siblings for eligibility only. They are not failures.
+  // Keep ordinary completed and in-flight siblings for eligibility only.
   const cases = [...grouped]
     .map(([id, rows]) => ({
       id,
@@ -403,13 +404,12 @@ async function siteRecovery(site, control, taskId = "") {
     const item = recoveryCase(site, id, jobs, task);
     if (!control) return item;
     const lock = byKey.get(`SF311_LOCK#${id}`) || {};
-    const active = jobs.filter((j) => ["retry", "failed"].includes(j.status));
     const unavailableReason =
       !inactiveSf311Lease(lock, now) || rows.some(blocksRecovery)
         ? "busy"
         : task && task.taskId !== id
           ? "records"
-          : recoveryEligibility(task, active, lock, control, site.siteId)
+          : recoveryEligibility(task, rows, lock, control, site.siteId)
               .unavailableReason;
     return { ...item, unavailableReason };
   });

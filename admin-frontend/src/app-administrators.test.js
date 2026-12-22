@@ -133,15 +133,35 @@ async function fillInvite() {
 test("the user list shows each lifecycle status and its actions", async () => {
   await openUsersPage();
   assert.equal(rows().length, 5);
-  assert.ok(rows()[0].querySelector('[data-admin-user-action="reset"]'));
-  assert.match(rows()[1].textContent, /—/);
-  assert.ok(rows()[1].querySelector('[data-admin-user-action="reinvite"]'));
-  assert.ok(rows()[2].querySelector('[data-admin-user-action="reinstate"]'));
-  assert.equal(
-    rows()[3].querySelector('[data-admin-user-action="reset"]'),
-    null,
+  assert.deepEqual(
+    rows().map((row) => row.cells[0].textContent),
+    ["Dana Admin", "Hal Odd", "Fran Off", "Gale Plain", "—"],
   );
-  assert.match(rows()[4].textContent, /archived/);
+  assert.ok(actionButton("reset", "active1"));
+  assert.ok(actionButton("reinvite", "invited1"));
+  assert.ok(actionButton("reinstate", "off1"));
+  assert.ok(
+    missing('[data-admin-user-action="reset"][data-username="plain1"]'),
+  );
+  assert.match(rows()[1].textContent, /archived/);
+});
+
+test("name and email search combine with role and status without replacing the input", async () => {
+  await openUsersPage();
+  const input = $("#admin-user-search");
+  await fill("#admin-user-search", "FRAN O");
+  assert.equal(rows().length, 1);
+  await fill("#admin-user-role-filter", "compliance-supervisor");
+  assert.equal(rows().length, 0);
+  await fill("#admin-user-search", "@example.org");
+  assert.equal(rows()[0].cells[0].textContent, "Dana Admin");
+  await fill("#admin-user-status-filter", "suspended");
+  assert.equal(rows().length, 0);
+  await fill("#admin-user-role-filter", "compliance-manager");
+  await click("#clear-admin-user-search");
+  assert.equal($("#admin-user-search"), input);
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].cells[0].textContent, "Fran Off");
 });
 
 test("the status filter narrows the list and clearing it shows everyone", async () => {
@@ -164,7 +184,7 @@ test("an empty user list shows the empty state", async () => {
   await openAdminUsersPage("/administrators", {
     setup: (api) => api.on("GET", /^admin-users$/, { json: {} }),
   });
-  assert.match(pageText(), /No administrators match this status\./);
+  assert.ok(pageText().includes(t("admin.users.noMatches")));
 });
 
 // The last column is the action the reloaded row offers for its new status.
@@ -238,6 +258,26 @@ test("a user action whose list reread fails shows it worked and frees its button
   assert.equal(button.textContent, t("admin.users.reinstate"));
   assert.equal(button.getAttribute("aria-busy"), null);
   assert.equal(button.disabled, false);
+});
+
+test("overlapping changes refresh both accounts when the first write finishes last", async () => {
+  const held = gate();
+  const { api } = await openUsers();
+  api.on("POST", /^admin-users\/plain1\/suspend$/, async () => {
+    await held.promise;
+    const user = api.data.adminUsers.find(
+      (/** @type {any} */ item) => item.username === "plain1",
+    );
+    user.enabled = false;
+    return { json: { user: { ...user } } };
+  });
+  await click(actionButton("suspend", "plain1"));
+  await click(actionButton("reinstate", "off1"));
+  assert.ok(actionButton("suspend", "off1"));
+  held.release();
+  await settle();
+  assert.equal(actionButton("reinstate", "plain1").disabled, false);
+  assert.equal(actionButton("suspend", "off1").disabled, false);
 });
 
 test("a user action that finishes after the user leaves doesn't reread the list", async () => {
@@ -662,4 +702,63 @@ test("a matched contact's prefilled details can be changed before inviting", asy
   assert.equal(body.firstName, "Ivy");
   assert.equal(body.lastName, "Contact");
   assert.equal(body.editDirectoryProfile, true);
+});
+
+test("an immediate action refresh preserves the latest search before the debounce fires", async () => {
+  const { api } = await openUsers();
+  await fill("#admin-user-search", "eli");
+  await click(actionButton("reinvite", "invited1"));
+  assert.equal(api.calls("GET", /^admin-users$/).length, 2);
+  assert.equal($("#admin-user-search").value, "eli");
+  assert.equal(new URLSearchParams(window.location.search).get("q"), "eli");
+  assert.equal(rows().length, 1);
+});
+
+test("filtering preserves a pending invitation through refresh and blocks repeated requests", async () => {
+  const { api, page } = await openUsers();
+  const write = gate();
+  const refresh = gate();
+  const path = /^admin-users\/invited1\/reinvite$/;
+  api.on("POST", path, async () => {
+    await write.promise;
+    return { json: {} };
+  });
+  api.on("GET", /^admin-users$/, async () => {
+    await refresh.promise;
+    return { json: { users } };
+  });
+  await click(actionButton("reinvite", "invited1"));
+  assert.equal(actionButton("suspend", "plain1").disabled, false);
+  await fill("#admin-user-search", "eli");
+  await fill("#admin-user-status-filter", "active");
+  await fill("#admin-user-status-filter", "invited");
+  const button = actionButton("reinvite", "invited1");
+  assert.equal(button.disabled, true);
+  assert.equal(button.getAttribute("aria-busy"), "true");
+  page.runAdminUserAction(button);
+  write.release();
+  await settle();
+  assert.equal(api.calls("POST", path).length, 1);
+  assert.equal(button.disabled, true);
+  refresh.release();
+  await settle();
+  assert.equal(actionButton("reinvite", "invited1").disabled, false);
+});
+
+test("an unsuccessful action releases the replacement button after a search", async () => {
+  const { api } = await openUsers();
+  const held = gate();
+  api.on("POST", /^admin-users\/plain1\/suspend$/, async () => {
+    await held.promise;
+    return { status: 500, json: { error: "unavailable" } };
+  });
+  await click(actionButton("suspend", "plain1"));
+  await fill("#admin-user-search", "Gale");
+  const button = actionButton("suspend", "plain1");
+  assert.equal(button.disabled, true);
+  held.release();
+  await settle();
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-busy"), null);
+  assert.equal(button.textContent, t("admin.users.suspend"));
 });
