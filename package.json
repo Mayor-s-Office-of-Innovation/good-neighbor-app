@@ -42,7 +42,7 @@
   "devDependencies": {
     "@vitest/coverage-v8": "5.0.4",
     "happy-dom": "21.0.4",
-    "js-yaml": "5.5.0",
+    "js-yaml": "5.6.0",
     "prettier": "3.3.3",
     "vitest": "5.0.4"
   },
