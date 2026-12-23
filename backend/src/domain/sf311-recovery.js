@@ -164,12 +164,17 @@ export function recoveryOptions(
   // The classifier saves its full plan before the first City call. Only the
   // recorded pending attempt can be linked; never replay the remaining codes.
   if (multipleCodes && ticket.srNum) {
-    const linked = jobs.some(
+    // Closure attempts replace recoveryId and complete the link follow-up.
+    // Its saved filing remains evidence for this specific ticket and SR.
+    const linked = [...jobs, ...history].some(
       (j) =>
         j.failureReason === "linked_review_closure" &&
         j.recoveryAction === "link" &&
-        j.recoveryId &&
-        j.recoveryId === task.recoveryId,
+        j.results?.some((/** @type {Row} */ result) => {
+          if (result.code !== "create_311_ticket") return false;
+          const saved = result.payload?.tickets?.[0];
+          return sameCreation(ticket, saved) && saved.srNum === ticket.srNum;
+        }),
     );
     if (!linked || (!ended && !deleted) || ticket.creationState) return review;
   } else if (multipleCodes) {

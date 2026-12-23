@@ -232,7 +232,7 @@ it.each([
   ["completed", "resolve"],
   ["superseded", "cancel"],
 ])(
-  "allows closure review after linking a multi-code %s task",
+  "allows closure review after linking a multi-code %s task and after a failed closure",
   async (status, action) => {
     task.status = status;
     if (status === "superseded") task.supersessionReason = "issue_deleted";
@@ -256,11 +256,45 @@ it.each([
       status: 200,
       queued: true,
     });
-    expect(writes()[0][0].input.TransactItems.at(-1).Put.Item).toMatchObject({
+    const closure = writes()[0][0].input.TransactItems.at(-1).Put.Item;
+    expect(closure).toMatchObject({
       recoveryAction: action,
       expectedSr: "1234567890",
       expectedSource: ref,
     });
+
+    // Applying the closure completes the link follow-up and replaces its ID.
+    followup.status = "complete";
+    followup.recoveryDisposition = action;
+    followup.recoveryId =
+      task.recoveryId =
+      lock.recoveryId =
+        closure.recoveryId;
+    closure.status = "failed";
+    closure.results.push({
+      code: "close_311_ticket",
+      status: "failed",
+      payload: {
+        closures: [
+          { serviceCode, srNum: closure.expectedSr, status: "failed" },
+        ],
+      },
+    });
+    task.appActionResults = lock.results = closure.results;
+    jobs.push(closure);
+    send.mockClear();
+    const retry = await call({ mode: "options" });
+    expect(retry.actions).toEqual(["defer", action, "confirmedClosed"]);
+    expect(retry.jobIds).toEqual([closure.sk]);
+    await prepare(action);
+    await prepare("confirmedClosed");
+
+    closure.failureReason = "recovery_unconfirmed";
+    expect((await call({ mode: "options" })).actions).toEqual(["defer"]);
+    delete closure.failureReason;
+    // A marker without the saved linked SR is insufficient evidence.
+    followup.results = jobs[0].results;
+    expect((await call({ mode: "options" })).actions).toEqual(["defer"]);
   },
 );
 
