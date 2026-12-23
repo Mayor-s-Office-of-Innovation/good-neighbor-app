@@ -460,7 +460,7 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("<h3>A couch is blocking the sidewalk</h3>");
+    expect(cards[0]).toContain("A couch is blocking the sidewalk</h3>");
     expect(cards[0]).toContain(`>${t("card.meta.new")}</span>`);
     expect(cards[0].replace(/data-assessment-id="[^"]*"/g, "")).not.toContain(
       "long-assessment-id",
@@ -513,7 +513,7 @@ describe("analysis result summaries", () => {
 
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain("Litter");
-    expect(cards[1]).toContain("<h3>Dogs are off-leash</h3>");
+    expect(cards[1]).toContain("Dogs are off-leash</h3>");
     expect(cards[1]).toContain(
       "Is this animal owned by a site client or resident?",
     );
@@ -580,7 +580,7 @@ describe("analysis result summaries", () => {
               conditionId: "condition_animals",
               analyzerCategory: "Dangerous animals",
               canonicalCategory: "Aggressive animals",
-              description: "Dogs are off-leash near traffic.",
+              description: "Dogs are off-leash near SFPD headquarters.",
               needsAnswer: {
                 key: "affiliated",
                 prompt: "Is this animal owned by a site client or resident?",
@@ -597,7 +597,14 @@ describe("analysis result summaries", () => {
     );
 
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("<h3>Dogs are off-leash near traffic</h3>");
+    expect(cards[0]).toContain(
+      '<h3><span class="analysis-card__category" aria-hidden="true"',
+    );
+    expect(cards[0]).toContain("/category-icons/v2/animals-light.png");
+    expect(cards[0]).toContain("/category-icons/v2/animals-dark.png");
+    expect(cards[0]).toContain(
+      "Dogs are off-leash near SFPD headquarters</h3>",
+    );
     expect(cards[0]).toContain(
       "Is this animal owned by a site client or resident?",
     );
@@ -631,6 +638,31 @@ describe("analysis result summaries", () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]).toContain("Dangerous animals");
     expect(cards[0]).not.toContain(t("card.title.fallback"));
+  });
+
+  it("uses the paired condition for a task without a recognized category", () => {
+    const cards = analysisCards(
+      {
+        id: "item_1",
+        kind: "photo",
+        analysis: {
+          status: "analyzed",
+          tasks: [{ taskId: "task_1", conditionId: "condition_bulky" }],
+          conditions: [
+            { conditionId: "condition_litter", category: "Litter" },
+            {
+              conditionId: "condition_bulky",
+              canonicalCategory: "bulky-items-c8c9",
+            },
+          ],
+        },
+      },
+      "check_1",
+    );
+
+    expect(cards[0]).toContain('data-task-id="task_1"');
+    expect(cards[0]).toContain("/category-icons/v2/bulky-light.png");
+    expect(cards[0]).not.toContain("litter-light.png");
   });
 
   it("renders the check-level clear result with an add-problem link", () => {
@@ -1204,7 +1236,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Basura que bloquea la acera</h3>");
+      expect(card).toContain("Basura que bloquea la acera</h3>");
       expect(card).toContain("<p>Descripción en español</p>");
       // The visible description is localized; the canonical English stays on
       // the edit-target attribute the edit dialog seeds from.
@@ -1246,7 +1278,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Basura na naghaharang ng bangketa</h3>");
+      expect(card).toContain("Basura na naghaharang ng bangketa</h3>");
       expect(card).toContain("<p>Paglalarawan sa Filipino</p>");
       expect(card).not.toContain("Basura que bloquea la acera");
     } finally {
@@ -1277,7 +1309,7 @@ describe("card redesign", () => {
         action: null,
         statusLabel: "Today",
       });
-      expect(card).toContain("<h3>Trash blocking the sidewalk</h3>");
+      expect(card).toContain("Trash blocking the sidewalk</h3>");
       expect(card).toContain("English description");
       expect(card).not.toContain("Basura na naghaharang ng bangketa");
     } finally {

@@ -327,6 +327,47 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
+/* At a 25px heading size, the 32px artwork includes about 4px of
+   transparent padding per side. Leave 8px between the ink and title. */
+.analysis-card h3:has(.analysis-card__category) {
+  position: relative;
+  overflow-wrap: anywhere;
+  padding-inline-start: 1.28em;
+}
+
+.analysis-card h3 .analysis-card__category {
+  position: absolute;
+  inset-inline-start: -0.2em;
+  top: 0.5lh;
+  translate: 0 -50%;
+  width: 1.28em;
+  height: 1.28em;
+  overflow: hidden;
+}
+
+.analysis-card h3 .analysis-card__category img {
+  /* Absolute positioning already makes these block boxes; a display here
+     would outrank the single-class theme toggles below. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.analysis-card__category--dark {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--light {
+  display: none;
+}
+
+html.wa-dark .analysis-card__category--dark {
+  display: block;
+}
+
 .analysis-card--standard h3 {
   color: var(--text);
 }
