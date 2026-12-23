@@ -413,6 +413,11 @@ describe("Provider Manager administration", () => {
     );
     const batches = commands.slice(5).map((c) => c.input.TransactItems);
     expect(batches.map((b) => b.length)).toEqual([100, 4]);
+    expect(
+      batches.map(
+        (batch) => batch[0].Update.ExpressionAttributeValues[":pending"],
+      ),
+    ).toEqual([true, false]);
     const keys = batches.flat().map((item) => item.Update.Key.sk);
     expect(keys).toContain("BINDING#binding-34");
     expect(keys).not.toContain("BINDING#binding-35");

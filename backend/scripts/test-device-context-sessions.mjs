@@ -1546,6 +1546,31 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       responseBody(
         await listProviderManagers(supervisor({ providerId: "provider" })),
       ).enrollments[0];
+    await t.test(
+      "deactivation leaves old enrollment roots available for cleanup even after reinstatement",
+      async () => {
+        const manager = await get(
+          "PROVIDER#provider",
+          "PROVIDER_MANAGER#member",
+        );
+        try {
+          for (const status of ["inactive", "active"]) {
+            await put({
+              ...manager,
+              status,
+              generation: manager.generation + 1,
+            });
+            const enrollment = await dashboard();
+            assert.equal(enrollment.status, "revoked");
+            assert.equal(enrollment.activeSiteCount, 0);
+            assert.equal(enrollment.cleanupPending, true);
+          }
+        } finally {
+          await put(manager);
+        }
+        assert.equal((await dashboard()).cleanupPending, false);
+      },
+    );
     const idleTime = new Date(Date.now() - 61 * 86400000).toISOString();
     const listed = async () =>
       responseBody(await listDeviceBindings(await eventFor(browser.token)))
@@ -1687,17 +1712,41 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         assert.ok(
           persisted.some((b) => b.bindingId === addedSession.bindingId),
         );
-        const revoke = async () =>
-          responseBody(
-            await revokeProviderManagerEnrollment(
-              supervisor({
-                providerId: "provider",
-                enrollmentId: "enrollment",
-              }),
-            ),
+        const revoke = () =>
+          revokeProviderManagerEnrollment(
+            supervisor({ providerId: "provider", enrollmentId: "enrollment" }),
           );
-        assert.equal((await revoke()).revokedBindingCount, persisted.length);
-        assert.equal((await revoke()).revokedBindingCount, persisted.length);
+        // A missing projection makes the cleanup transaction fail after the
+        // root commits. Reloading must expose a retry without restoring access.
+        const device = await get(
+          persisted[0].pk,
+          "DEVICE#" + persisted[0].bindingId,
+        );
+        await ddb.send(
+          new DeleteCommand({
+            TableName: table,
+            Key: { pk: device.pk, sk: device.sk },
+          }),
+        );
+        try {
+          assert.equal((await revoke()).statusCode, 409);
+        } finally {
+          await put(device);
+        }
+        const pending = await dashboard();
+        assert.equal(pending.status, "revoked");
+        assert.equal(pending.activeSiteCount, 0);
+        assert.equal(pending.cleanupPending, true);
+        assert.equal(await allowed(addedSession.token), false);
+        assert.equal(
+          responseBody(await revoke()).revokedBindingCount,
+          persisted.length,
+        );
+        assert.equal((await dashboard()).cleanupPending, false);
+        assert.equal(
+          responseBody(await revoke()).revokedBindingCount,
+          persisted.length,
+        );
         for (const b of persisted) {
           for (const prefix of ["DEVICE#", "DEVICE_BINDING#"])
             assert.equal(

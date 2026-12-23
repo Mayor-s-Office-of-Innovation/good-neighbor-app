@@ -332,7 +332,7 @@ test("removing all provider access revokes every live device and skips ones alre
   assert.deepEqual(api.calls("DELETE", /manager-memberships/), []);
 });
 
-test("a device revocation that fails part way stops and reports it", async () => {
+test("a failed revocation reports the error after attempting the remaining devices", async () => {
   const { api } = await openProviderPage(ACCESS, {
     setup: (api) =>
       api.fail(
@@ -349,7 +349,7 @@ test("a device revocation that fails part way stops and reports it", async () =>
     ).textContent.trim(),
     t("admin.toast.requestFailed"),
   );
-  assert.deepEqual(api.calls("POST", /e2\/revoke$/), []);
+  assert.equal(api.calls("POST", /e2\/revoke$/).length, 1);
 });
 
 test("access refreshes that land after leaving the provider are dropped", async () => {

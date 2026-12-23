@@ -58,8 +58,8 @@ export const listProviderManagers = (event) =>
     const [providerResult, managersResult, enrollmentsResult] =
       await Promise.all([
         get(providerKey(providerId, "#META")),
-        query(providerId, "PROVIDER_MANAGER#"),
-        query(providerId, "PROVIDER_MANAGER_ENROLLMENT#"),
+        query(providerId, "PROVIDER_MANAGER#", true, true),
+        query(providerId, "PROVIDER_MANAGER_ENROLLMENT#", true, true),
       ]);
     if (!providerResult.Item) {
       return jsonResponse(404, { error: "provider_not_found" });
@@ -694,10 +694,11 @@ export const revokeProviderManagerEnrollment = (event) =>
                   TableName,
                   Key,
                   UpdateExpression:
-                    "SET #s = :revoked, revokedAt = :now, revokedBy = :actor",
+                    "SET #s = :revoked, revokedAt = :now, revokedBy = :actor, cleanupPending = :pending",
                   ConditionExpression: "#s = :active",
                   ExpressionAttributeNames: { "#s": "status" },
                   ExpressionAttributeValues: {
+                    ":pending": true,
                     ":active": "active",
                     ":revoked": "revoked",
                     ":now": now,
@@ -723,7 +724,12 @@ export const revokeProviderManagerEnrollment = (event) =>
       let count = Number(enrollment.revokedBindingCount ?? 0);
       // Three projections per site plus one progress update. Retrying after
       // interruption skips completed batches without double counting them.
-      for (let offset = 0; offset < bindings.length; offset += 33) {
+      // The last transaction clears the retry flag, even for an empty scan.
+      for (
+        let offset = 0;
+        offset < Math.max(1, bindings.length);
+        offset += 33
+      ) {
         const batch = bindings.slice(offset, offset + 33);
         const updates = batch.flatMap(({ siteId, bindingId }) => [
           revokeBinding(
@@ -759,12 +765,14 @@ export const revokeProviderManagerEnrollment = (event) =>
                 Update: {
                   TableName,
                   Key,
-                  UpdateExpression: "ADD revokedBindingCount :increment",
+                  UpdateExpression:
+                    "SET cleanupPending = :pending ADD revokedBindingCount :increment",
                   ConditionExpression:
                     "#s = :revoked AND (attribute_not_exists(revokedBindingCount) OR revokedBindingCount = :previous)",
                   ExpressionAttributeNames: { "#s": "status" },
                   ExpressionAttributeValues: {
                     ":revoked": "revoked",
+                    ":pending": offset + batch.length < bindings.length,
                     ":increment": batch.length,
                     ":previous": count,
                   },
@@ -987,6 +995,7 @@ function publicEnrollment(item) {
     membershipId: item.membershipId,
     physicalDeviceId: item.physicalDeviceId,
     status: item.status,
+    cleanupPending: item.status === "revoked" && item.cleanupPending === true,
     siteCount: item.siteCount,
     activeSiteCount:
       item.status === "revoked"
@@ -1211,7 +1220,20 @@ async function reconcileEnrollmentStatus(
       : activeBindingCount < sites.length
         ? "partially_revoked"
         : "active";
-    return { ...item, status, siteCount: sites.length, activeBindingCount };
+    // Deactivation advances the membership generation before the dashboard
+    // lists devices. The old root still needs revocation, even after reinstatement.
+    const cleanupPending =
+      item.status === "active" &&
+      manager != null &&
+      (manager.status === "inactive" ||
+        manager.generation > item.membershipGeneration);
+    return {
+      ...item,
+      status,
+      siteCount: sites.length,
+      activeBindingCount,
+      cleanupPending,
+    };
   });
 }
 

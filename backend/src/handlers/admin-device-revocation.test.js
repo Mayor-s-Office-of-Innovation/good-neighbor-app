@@ -202,72 +202,75 @@ describe("City physical-device-wide revocation", () => {
     expect(JSON.stringify(payload)).not.toContain("must-not-leak");
   });
 
-  it("ignores stale provider pointers before applying the physical device limit", async () => {
-    const physicalDeviceId = "physical-1";
-    send.mockImplementation(async (command) => {
-      if (command instanceof QueryCommand)
-        return command.input.ExclusiveStartKey
-          ? {
-              Items: [
-                { siteId: "site-1", bindingId: "kept", status: "active" },
-              ],
-            }
-          : {
-              Items: Array.from({ length: 21 }, (_, i) => ({
-                siteId: "site-1",
-                bindingId: "stale-" + i,
-                status: "active",
-              })),
-              LastEvaluatedKey: {
-                pk: "PHYSICAL_DEVICE#physical-1",
-                sk: "BINDING#stale-20",
-              },
-            };
-      if (command instanceof BatchGetCommand)
-        return {
-          Responses: {
-            "gnp-test-app": [
-              {
-                pk: "PROVIDER#p",
-                sk: "PROVIDER_MANAGER_ENROLLMENT#retired",
-                status: "revoked",
-              },
-            ],
-          },
-        };
-      if (command instanceof GetCommand) {
-        const { pk, sk } = command.input.Key ?? {};
-        if (pk === "PHYSICAL_DEVICE#physical-1")
+  it.each(["active", "suspended"])(
+    "ignores stale %s provider pointers before applying the physical device limit",
+    async (status) => {
+      const physicalDeviceId = "physical-1";
+      send.mockImplementation(async (command) => {
+        if (command instanceof QueryCommand)
+          return command.input.ExclusiveStartKey
+            ? {
+                Items: [
+                  { siteId: "site-1", bindingId: "kept", status: "active" },
+                ],
+              }
+            : {
+                Items: Array.from({ length: 21 }, (_, i) => ({
+                  siteId: "site-1",
+                  bindingId: "stale-" + i,
+                  status,
+                })),
+                LastEvaluatedKey: {
+                  pk: "PHYSICAL_DEVICE#physical-1",
+                  sk: "BINDING#stale-20",
+                },
+              };
+        if (command instanceof BatchGetCommand)
           return {
-            Item: {
-              physicalDeviceId,
-              label: "Shared tablet",
-              status: "active",
+            Responses: {
+              "gnp-test-app": [
+                {
+                  pk: "PROVIDER#p",
+                  sk: "PROVIDER_MANAGER_ENROLLMENT#retired",
+                  status: "revoked",
+                },
+              ],
             },
           };
-        if (sk === "#META") return { Item: { name: "Site One" } };
-        const id = sk.slice("DEVICE_BINDING#".length);
-        return {
-          Item: {
-            ...binding(id, physicalDeviceId, 1),
-            ...(id === "kept"
-              ? {}
-              : { providerId: "p", providerEnrollmentId: "retired" }),
-          },
-        };
-      }
-      if (command instanceof TransactWriteCommand) return {};
-      throw new Error("Unexpected command");
-    });
-    const result = await call(
-      revokePhysicalDeviceEverywhere,
-      event({ confirmation: "Shared tablet" }, { physicalDeviceId }),
-    );
-    expect(result.statusCode).toBe(200);
-    expect(JSON.parse(String(result.body)).affectedCount).toBe(1);
-    const writes = send.mock.calls.at(-1)?.[0].input.TransactItems;
-    expect(writes[1].Update.Key.sk).toBe("DEVICE_BINDING#kept");
-  });
+        if (command instanceof GetCommand) {
+          const { pk, sk } = command.input.Key ?? {};
+          if (pk === "PHYSICAL_DEVICE#physical-1")
+            return {
+              Item: {
+                physicalDeviceId,
+                label: "Shared tablet",
+                status: "active",
+              },
+            };
+          if (sk === "#META") return { Item: { name: "Site One" } };
+          const id = sk.slice("DEVICE_BINDING#".length);
+          return {
+            Item: {
+              ...binding(id, physicalDeviceId, 1),
+              ...(id === "kept"
+                ? {}
+                : { status, providerId: "p", providerEnrollmentId: "retired" }),
+            },
+          };
+        }
+        if (command instanceof TransactWriteCommand) return {};
+        throw new Error("Unexpected command");
+      });
+      const result = await call(
+        revokePhysicalDeviceEverywhere,
+        event({ confirmation: "Shared tablet" }, { physicalDeviceId }),
+      );
+      expect(result.statusCode).toBe(200);
+      expect(JSON.parse(String(result.body)).affectedCount).toBe(1);
+      const writes = send.mock.calls.at(-1)?.[0].input.TransactItems;
+      expect(writes[1].Update.Key.sk).toBe("DEVICE_BINDING#kept");
+    },
+  );
 
   it("continues past pages containing only revoked binding pointers", async () => {
     const cursor = {

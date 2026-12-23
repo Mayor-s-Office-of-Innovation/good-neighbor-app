@@ -102,7 +102,9 @@ export async function activeProviderSites(providerId) {
  * @param {Record<string,any>[]} bindings */
 export async function reflectEnrollmentRevocations(bindings) {
   const linked = bindings.filter(
-    (b) => b.providerEnrollmentId && b.status === "active",
+    (b) =>
+      b.providerEnrollmentId &&
+      (b.status === "active" || b.status === "suspended"),
   );
   if (!linked.length) return;
   const keys = new Map(
