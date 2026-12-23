@@ -1,3 +1,4 @@
+import { boundedReads } from "./admin-site-reads.js";
 import { deviceLivenessProblem } from "./device-liveness.js";
 import { batchGet } from "./status-batch-get.js";
 import { queryAllItems } from "./query-all-items.js";
@@ -94,6 +95,45 @@ export async function activeProviderSites(providerId) {
   );
   return sites.filter(
     (s) => s.status === "active" && s.providerId === providerId && s.siteId,
+  );
+}
+
+/** Older resets recorded their time only in the operation written with the generation.
+ * Resolve those boundaries once per site, not once per manager.
+ * @param {string} providerId */
+export async function providerDiscoverySites(providerId) {
+  const sites = await activeProviderSites(providerId);
+  await boundedReads(
+    sites.filter(
+      (site) => site.siteCredentialGeneration && !site.siteCredentialResetAt,
+    ),
+    async (site) => {
+      const { Items } = await queryAllItems({
+        TableName: getDynamoTableName(),
+        ConsistentRead: true,
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": site.pk,
+          ":prefix": "REVOCATION_OPERATION#",
+        },
+      });
+      site.siteCredentialResetAt = Items.find(
+        (row) =>
+          row.siteCredentialGeneration === site.siteCredentialGeneration &&
+          (row.scope === "site" || row.scope === "multi_site"),
+      )?.createdAt;
+    },
+  );
+  return sites;
+}
+
+/** An unselected site has no saved binding generation. A positive generation
+ * requires proof that the enrollment was created after the last reset.
+ * @param {Record<string,any>} enrollment @param {Record<string,any>} site */
+export function canAddProviderSite(enrollment, site) {
+  return (
+    Number(site.siteCredentialGeneration ?? 0) === 0 ||
+    Date.parse(enrollment.createdAt) > Date.parse(site.siteCredentialResetAt)
   );
 }
 

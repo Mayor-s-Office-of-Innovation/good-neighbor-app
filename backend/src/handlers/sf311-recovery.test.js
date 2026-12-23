@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { BatchGetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { sourceRequestId } from "../integrations/sf311-client.js";
 import { recover311 } from "./sf311-recovery.js";
 import { recoveryOptions } from "../domain/sf311-recovery.js";
@@ -27,6 +27,8 @@ let ticket;
 let lock;
 /** @type {Record<string,any>[]} */
 let jobs;
+/** @type {Record<string,any>[]} */
+let audits;
 const call = async (/** @type {Record<string,any>} */ body, groups = role) => {
   const response = await /** @type {any} */ (recover311)({
     body: JSON.stringify({ ...scope, ...body }),
@@ -79,7 +81,18 @@ beforeEach(() => {
     results: [filing],
   }));
   lock = { results: [filing] };
+  audits = [];
   send.mockReset().mockImplementation(async (command) => {
+    if (command instanceof BatchGetCommand) {
+      const keys = command.input.RequestItems?.local?.Keys ?? [];
+      return {
+        Responses: {
+          local: audits.filter((a) =>
+            keys.some((k) => k.pk === a.pk && k.sk === a.sk),
+          ),
+        },
+      };
+    }
     if (command instanceof TransactWriteCommand) return {};
     const sk = command.input.Key?.sk;
     if (!sk) return { Items: jobs };
@@ -294,6 +307,64 @@ it.each([
     delete closure.failureReason;
     // A marker without the saved linked SR is insufficient evidence.
     followup.results = jobs[0].results;
+    expect((await call({ mode: "options" })).actions).toEqual(["defer"]);
+  },
+);
+
+it.each([
+  ["completed", "resolve"],
+  ["superseded", "cancel"],
+])(
+  "recovers a failed %s closure from the verified open-task link audit",
+  async (status, action) => {
+    task.status = "open";
+    classifyMultipleCodes();
+    expect((await call(await prepare("link", "1234567890"))).status).toBe(200);
+    const tx = writes()[0][0].input.TransactItems;
+    const audit = tx[0].Put.Item;
+    audits.push(audit);
+    for (const [index, job] of jobs.entries()) {
+      const saved = tx[index + 3].Update.ExpressionAttributeValues;
+      Object.assign(job, {
+        status: saved[":done"],
+        recoveryId: saved[":id"],
+        recoveryDisposition: saved[":action"],
+        recoveryDecidedAt: saved[":now"],
+      });
+    }
+    task.status = status;
+    if (status === "superseded") task.supersessionReason = "issue_deleted";
+    const results = tx[2].Update.ExpressionAttributeValues[":results"];
+    results.push({
+      code: "close_311_ticket",
+      status: "failed",
+      payload: {
+        closures: [{ serviceCode, srNum: audit.srNum, status: "failed" }],
+      },
+    });
+    task.appActionResults = lock.results = results;
+    jobs.push({ sk: "SF311_JOB#task#closure", status: "failed", results });
+    send.mockClear();
+    expect((await call({ mode: "options" })).actions).toEqual([
+      "defer",
+      action,
+      "confirmedClosed",
+    ]);
+    await prepare(action);
+    await prepare("confirmedClosed");
+    for (const field of [
+      "taskId",
+      "siteId",
+      "srNum",
+      "sourceRequestId",
+      "serviceCode",
+      "jobIds",
+      "confirmed",
+    ]) {
+      audits = [{ ...audit, [field]: "unrelated" }];
+      expect((await call({ mode: "options" })).actions).toEqual(["defer"]);
+    }
+    audits = [];
     expect((await call({ mode: "options" })).actions).toEqual(["defer"]);
   },
 );

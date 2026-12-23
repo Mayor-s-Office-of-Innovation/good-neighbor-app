@@ -1,5 +1,6 @@
 import {
-  activeProviderSites,
+  canAddProviderSite,
+  providerDiscoverySites,
   providerSiteState,
   enrollmentBindings,
   providerBindingId,
@@ -1153,7 +1154,7 @@ async function reconcileEnrollmentStatus(
 ) {
   const candidates = enrollments.filter((item) => item.status !== "revoked");
   if (!candidates.length) return enrollments;
-  const sites = enabled ? await activeProviderSites(providerId) : [];
+  const sites = enabled ? await providerDiscoverySites(providerId) : [];
   const requested = new Map();
   const coverage = new Map();
   for (const item of candidates) {
@@ -1205,8 +1206,9 @@ async function reconcileEnrollmentStatus(
         const row = records.get(key.pk + "|" + key.sk);
         const session = records.get(device.pk + "|" + device.sk);
         const link = records.get(pointer.pk + "|" + pointer.sk);
-        if (!original && !row && !session && !link) available++;
-        else {
+        if (!original && !row && !session && !link) {
+          if (canAddProviderSite(item, site)) available++;
+        } else {
           const state = providerSiteState(item, site, row, session, link);
           if (state === "live") live++;
           if (state === "renewable") available++;

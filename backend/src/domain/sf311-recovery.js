@@ -49,13 +49,14 @@ function sameCreation(ticket, other) {
 /** Only one unambiguous silent filing may be changed at a time. Retain
  * unrelated or conflicting checkpoints for investigation instead of guessing.
  * @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock
- * @param {boolean} [testSite] @param {Row[]} [history] */
+ * @param {boolean} [testSite] @param {Row[]} [history] @param {(Row|undefined)[]} [links] */
 export function recoveryOptions(
   task,
   jobs,
   lock,
   testSite = false,
   history = [],
+  links = [],
 ) {
   const actions = ["defer"];
   const review = {
@@ -166,16 +167,24 @@ export function recoveryOptions(
   if (multipleCodes && ticket.srNum) {
     // Closure attempts replace recoveryId and complete the link follow-up.
     // Its saved filing remains evidence for this specific ticket and SR.
-    const linked = [...jobs, ...history].some(
-      (j) =>
-        j.failureReason === "linked_review_closure" &&
-        j.recoveryAction === "link" &&
-        j.results?.some((/** @type {Row} */ result) => {
-          if (result.code !== "create_311_ticket") return false;
-          const saved = result.payload?.tickets?.[0];
-          return sameCreation(ticket, saved) && saved.srNum === ticket.srNum;
-        }),
-    );
+    const linked =
+      links.some(
+        (audit) =>
+          audit &&
+          audit.srNum === ticket.srNum &&
+          audit.serviceCode === ticket.serviceCode &&
+          audit.sourceRequestId === ticket.sourceRequestId,
+      ) ||
+      [...jobs, ...history].some(
+        (j) =>
+          j.failureReason === "linked_review_closure" &&
+          j.recoveryAction === "link" &&
+          j.results?.some((/** @type {Row} */ result) => {
+            if (result.code !== "create_311_ticket") return false;
+            const saved = result.payload?.tickets?.[0];
+            return sameCreation(ticket, saved) && saved.srNum === ticket.srNum;
+          }),
+      );
     if (!linked || (!ended && !deleted) || ticket.creationState) return review;
   } else if (multipleCodes) {
     if (ticket.creationState !== "pending") return review;

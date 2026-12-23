@@ -7,7 +7,11 @@ import { pacificToday, pacificDayStartIso } from "../lib/pacific-dates.js";
 import { blocksRecovery } from "../domain/sf311-recovery.js";
 import { inactiveSf311Lease } from "../domain/sf311-lease.js";
 import { readSilent311Control } from "../domain/silent-311.js";
-import { canRecover, recoveryEligibility } from "./sf311-recovery.js";
+import {
+  canRecover,
+  linkAuditKeys,
+  recoveryEligibility,
+} from "./sf311-recovery.js";
 import { batchGet } from "../lib/status-batch-get.js";
 import { recoveryCase } from "../domain/sf311-inbox.js";
 import { health } from "../domain/system-status.js";
@@ -392,8 +396,9 @@ async function siteRecovery(site, control, taskId = "") {
     }))
     .filter((c) => c.jobs.length);
   const records = await batchGet(
-    cases.flatMap(({ id }) => [
+    cases.flatMap(({ id, rows }) => [
       { pk, sk: `TASK#${id}` },
+      ...(control ? linkAuditKeys(rows) : []),
       ...(control ? [{ pk, sk: `SF311_LOCK#${id}` }] : []),
     ]),
   );
@@ -409,7 +414,7 @@ async function siteRecovery(site, control, taskId = "") {
         ? "busy"
         : task && task.taskId !== id
           ? "records"
-          : recoveryEligibility(task, rows, lock, control, site.siteId)
+          : recoveryEligibility(task, rows, lock, control, site.siteId, byKey)
               .unavailableReason;
     return { ...item, unavailableReason };
   });

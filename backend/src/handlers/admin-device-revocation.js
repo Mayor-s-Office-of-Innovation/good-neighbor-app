@@ -566,7 +566,7 @@ export const revokeAllSiteDeviceBindings = (event) =>
                 TableName: tableName,
                 Key: { pk: `SITE#${siteId}`, sk: "#META" },
                 UpdateExpression:
-                  "SET siteCredentialGeneration = :next, updatedAt = :now",
+                  "SET siteCredentialGeneration = :next, siteCredentialResetAt = :now, updatedAt = :now",
                 ConditionExpression:
                   "attribute_exists(pk) AND (attribute_not_exists(siteCredentialGeneration) OR siteCredentialGeneration = :current)",
                 ExpressionAttributeValues: {

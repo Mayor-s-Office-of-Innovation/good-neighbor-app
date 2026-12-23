@@ -269,6 +269,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       membershipId: "member",
       physicalDeviceId: "physical",
       enrollmentId: "enrollment",
+      createdAt: now,
       membershipGeneration: 1,
       siteBindings: [
         { siteId: "a", bindingId: "binding-a" },
@@ -1503,6 +1504,9 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
               status: siteId === "extra-22" ? "inactive" : "active",
               providerAccessGeneration: 2,
               siteCredentialGeneration: 3,
+              siteCredentialResetAt: new Date(
+                Date.parse(now) - 1000,
+              ).toISOString(),
             });
         }
         const list = await choices();
@@ -1630,6 +1634,56 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         });
         assert.equal((await choose()).statusCode, 404);
         await put({ ...meta, providerAccessGeneration: 4 });
+      },
+    );
+    await t.test(
+      "a site reset blocks first selection by an older enrollment, including cached choices",
+      async () => {
+        const { revokeAllSiteDeviceBindings } = await import(
+          "../src/handlers/admin-device-revocation.js"
+        );
+        const choice = (await listed()).find((b) => b.siteId === "extra-20");
+        assert.ok(choice);
+        const { siteId, bindingId } = choice;
+        const meta = await get("SITE#" + siteId, "#META");
+        const root = await get(
+          "PROVIDER#provider",
+          "PROVIDER_MANAGER_ENROLLMENT#enrollment",
+        );
+        const count = (await dashboard()).activeSiteCount;
+        const select = async () =>
+          selectDeviceBinding(await eventFor(browser.token, { bindingId }));
+        try {
+          responseBody(
+            await revokeAllSiteDeviceBindings(
+              supervisor({ siteId }, { confirmation: meta.name }),
+            ),
+          );
+          const reset = await get(meta.pk, meta.sk);
+          assert.ok(reset.siteCredentialResetAt);
+          for (const legacy of [false, true]) {
+            if (legacy) {
+              delete reset.siteCredentialResetAt;
+              await put(reset);
+            }
+            assert.equal(
+              (await listed()).some((b) => b.bindingId === bindingId),
+              false,
+            );
+            assert.equal((await dashboard()).activeSiteCount, count - 1);
+            assert.equal((await select()).statusCode, 404);
+            assert.equal(
+              await get(meta.pk, "DEVICE_BINDING#" + bindingId),
+              undefined,
+            );
+          }
+          await put({ ...root, createdAt: new Date().toISOString() });
+          assert.ok((await listed()).some((b) => b.bindingId === bindingId));
+          assert.equal((await dashboard()).activeSiteCount, count);
+        } finally {
+          await put(root);
+          await put(meta);
+        }
       },
     );
     await t.test(

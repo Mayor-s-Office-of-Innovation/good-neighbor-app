@@ -14,6 +14,7 @@ import { adminUserEvents, saveUserFilters } from "./admin-user.bindings.js";
 import { adminUserActions } from "./admin-user.actions.js";
 import {
   administratorView,
+  adminUserResults,
   myProfileView,
   newAdministratorView,
 } from "./admin-user.templates.js";
@@ -52,6 +53,7 @@ export class AdminUsersPage extends HTMLElement {
     };
     // Bumped by open() and leave(), so a read or save from an earlier visit stops there.
     this.visit = 0;
+    this.userRefresh = 0;
     // Requests outlive the table rows replaced by search and filters.
     /** @type {Map<string, string>} */
     this.pendingUserActions = new Map();
@@ -70,6 +72,13 @@ export class AdminUsersPage extends HTMLElement {
     this.ensureInvitationLookup = null;
     /** Set by <admin-app> to reload its current route; without it, the page reloads itself. @type {(() => Promise<void>) | null} */
     this.reopenRoute = null;
+  }
+
+  renderUserResults() {
+    const results = this.querySelector("#admin-user-results");
+    if (results)
+      results.innerHTML = adminUserResults(this.state.adminUsers, this.state);
+    if (this.pendingUserActions.size) this.syncPendingUserActions();
   }
 
   syncPendingUserActions() {

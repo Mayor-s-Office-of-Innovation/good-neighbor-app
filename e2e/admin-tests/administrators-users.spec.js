@@ -117,11 +117,24 @@ test("search keeps a pending re-invitation disabled and survives the refresh", a
   const button = page.locator('[data-admin-user-action="reinvite"]');
   await button.click();
   const search = page.getByRole("searchbox", { name: t("admin.users.search") });
-  await search.fill("eli");
+  await search.fill("el");
   await expect(button).toBeDisabled();
   await expect(button).toHaveAttribute("aria-busy", "true");
+  const refresh = gate();
+  api.on("GET", /^admin-users$/, async () => {
+    await refresh.promise;
+    return undefined;
+  });
   held.release();
+  await expect.poll(() => api.calls("GET", /^admin-users$/).length).toBe(2);
+  await page.keyboard.type("i");
+  await search.press("ArrowLeft");
+  refresh.release();
   await expect(button).toBeEnabled();
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await expect(search).toHaveValue("ei");
+  await page.keyboard.type("l");
   await expect(search).toHaveValue("eli");
   await expect(page.locator("tbody tr")).toHaveCount(1);
   expect(api.calls("POST", /reinvite$/)).toHaveLength(1);

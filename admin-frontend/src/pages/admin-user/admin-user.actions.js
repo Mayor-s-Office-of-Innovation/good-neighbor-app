@@ -9,7 +9,7 @@ import {
   showFormSaveError,
   syncDirtyForm,
 } from "../../form-state.js";
-import { currentRoute, navigate } from "../../router.js";
+import { navigate } from "../../router.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { upsertRecord } from "../../save-feedback.js";
 
@@ -72,18 +72,22 @@ export const adminUserActions = {
    * After a change worked: reread the list, or redraw the old one if the reread fails.
    * @param {{ failure: (error: any) => void }} feedback the change's own, so a failure reads as refresh-failed
    */
-  rereadAfterChange(feedback) {
-    // open() restores the query from the URL, even on a fast action response.
+  async rereadAfterChange(feedback) {
     this.searchDebounce.flush();
-    const reread = this.reloadAdminUsers();
-    // Read after the reread starts, since its open() bumps visit; a later bump means the user left.
     const visit = this.visit;
-    return reread.catch((error) => {
-      if (error?.name === "AbortError" || visit !== this.visit) return;
-      // Render the saved account even if refreshing the full list failed.
-      this.render();
+    const request = ++this.userRefresh;
+    const current = () => visit === this.visit && request === this.userRefresh;
+    try {
+      const result = await adminApi.listAdminUsers();
+      if (!current()) return;
+      this.state.adminUsers = result.users || [];
+      this.state.adminUserDirectoryMode = result.directoryMode || "cognito";
+    } catch (error) {
+      if (!current() || error?.name === "AbortError") return;
       feedback.failure(error);
-    });
+    }
+    // Use the latest filters and leave the input, focus and selection intact.
+    this.renderUserResults();
   },
   /**
    * Put a changed account in the list, so a failed reread still shows the change.
@@ -99,19 +103,9 @@ export const adminUserActions = {
       "username",
     );
   },
-  /** Reread the list after a change, as a fresh visit would. */
-  async reloadAdminUsers() {
-    // <admin-app> reloads whatever route is now on screen, even if the user moved on.
-    if (this.reopenRoute) return this.reopenRoute();
-    if (!(await this.open(currentRoute()))) return;
-    this.render();
-    this.focusOnOpen();
-  },
-  // Keep each account locked through its write and the subsequent list refresh.
+  // Keep each account locked through its write and subsequent list refresh.
   async saveUserChange(username, action, request, feedback) {
     if (this.pendingUserActions.has(username)) return;
-    // Another account's successful refresh increments visit while this write
-    // is pending. Only refresh if the list is still on screen.
     const onList = () => this.route?.name === "administrators";
     this.pendingUserActions.set(username, action);
     this.syncPendingUserActions();
@@ -126,7 +120,7 @@ export const adminUserActions = {
       feedback.failure(error);
       this.reportError(error);
       // Restore the saved role after a failed change.
-      if (action === "role" && onList()) this.render();
+      if (action === "role" && onList()) this.renderUserResults();
     } finally {
       this.pendingUserActions.delete(username);
       this.syncPendingUserActions();

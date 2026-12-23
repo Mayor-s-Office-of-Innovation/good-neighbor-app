@@ -6,10 +6,7 @@ import { showFormSaveError, syncDirtyForm } from "../../form-state.js";
 import { addExtension, removeExtension } from "../../phone-extension.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { withSaveFeedback } from "../../save-feedback.js";
-import {
-  adminInvitationError,
-  adminUserResults,
-} from "./admin-user.templates.js";
+import { adminInvitationError } from "./admin-user.templates.js";
 
 /**
  * @typedef {import("./admin-users-page.js").AdminUsersPageElement} AdminUsersPageElement
@@ -20,10 +17,8 @@ import {
  * @param {AdminUsersPageElement} page @param {boolean} [typing] */
 function filterUsers(page, typing = false) {
   const state = page.state;
-  const results = page.querySelector("#admin-user-results");
   const clear = page.querySelector("#clear-admin-user-search");
-  if (results) results.innerHTML = adminUserResults(state.adminUsers, state);
-  if (page.pendingUserActions.size) page.syncPendingUserActions();
+  page.renderUserResults();
   if (clear instanceof HTMLElement) clear.hidden = !state.adminUserSearch;
   page.searchDebounce.cancel();
   if (typing) page.searchDebounce.schedule();

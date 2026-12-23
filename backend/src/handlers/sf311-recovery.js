@@ -40,19 +40,66 @@ export function canRecover(event) {
   );
 }
 
-/** @param {Row | undefined} task @param {Row[]} rows @param {Row} lock @param {Row} control @param {string} siteId */
-export function recoveryEligibility(task, rows, lock, control, siteId) {
+/** An open-task link completes the original jobs without a closure follow-up.
+ * They share one immutable audit record, keyed by decision time and ID.
+ * @param {Row[]} rows */
+export function linkAuditKeys(rows) {
+  if (
+    !rows.some((j) => ["retry", "failed"].includes(j.status)) ||
+    rows.some((j) => j.failureReason === "linked_review_closure")
+  )
+    return [];
+  const keys = new Set(
+    rows
+      .filter(
+        (j) =>
+          j.status === "complete" &&
+          j.recoveryDisposition === "link" &&
+          j.recoveryDecidedAt &&
+          j.recoveryId,
+      )
+      .map((j) => j.recoveryDecidedAt + "#" + j.recoveryId),
+  );
+  return [...keys].map((sk) => ({ pk: "SF311_RECOVERY", sk }));
+}
+
+/** @param {Row | undefined} task @param {Row[]} rows @param {Row} lock @param {Row} control @param {string} siteId @param {Map<string,Row>} [audits] */
+export function recoveryEligibility(
+  task,
+  rows,
+  lock,
+  control,
+  siteId,
+  audits = new Map(),
+) {
   const jobs = rows.filter((j) => ["retry", "failed"].includes(j.status));
   const history = rows.filter((j) => j.status === "complete");
   const testSite = (process.env.SF311_TEST_SITE_IDS || "")
     .split(",")
     .includes(siteId);
+  const links = linkAuditKeys(rows)
+    .map((key) => audits.get(key.sk))
+    .filter(
+      (/** @type {Row|undefined} */ audit) =>
+        audit?.siteId === siteId &&
+        audit?.taskId === task?.taskId &&
+        audit?.action === "link" &&
+        audit.confirmed === true &&
+        history.some(
+          (j) =>
+            j.recoveryDisposition === "link" &&
+            j.recoveryDecidedAt + "#" + j.recoveryId === audit.sk &&
+            Array.isArray(audit.jobIds) &&
+            audit.jobIds.includes(j.sk),
+        ),
+    );
   const { ticket, actions } = recoveryOptions(
     task,
     jobs,
     lock,
     testSite,
     history,
+    links,
   );
   const enabled =
     is311SubmissionEnabled() &&
@@ -238,12 +285,14 @@ export const recover311 = (event) =>
     if (!lease || rows.Items.some(blocksRecovery)) return conflict();
     if (task && task.taskId !== taskId) return conflict();
     const control = await readSilent311Control();
+    const audits = await batchGet(linkAuditKeys(rows.Items));
     const { jobs, ticket, allowed, unavailableReason } = recoveryEligibility(
       task,
       rows.Items,
       lock,
       control,
       siteId,
+      new Map(audits.map((row) => [row.sk, row])),
     );
     if (!jobs.length) return conflict();
     const version = recoveryVersion([

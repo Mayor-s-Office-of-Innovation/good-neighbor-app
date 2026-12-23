@@ -1,6 +1,7 @@
 import {
   activeEnrollment,
-  activeProviderSites,
+  canAddProviderSite,
+  providerDiscoverySites,
   providerSiteState,
   enrollmentCheck,
   providerBindingId,
@@ -69,13 +70,18 @@ async function discover(physicalDeviceId) {
         (/** @type {any} */ entry) => entry.siteId,
       ),
     );
-    const sites = await activeProviderSites(binding.providerId);
+    const sites = await providerDiscoverySites(binding.providerId);
     for (const site of sites) {
       const bindingId = providerBindingId(
         binding.providerEnrollmentId,
         site.siteId,
       );
-      if (original.has(site.siteId) || known.has(bindingId)) continue;
+      if (
+        original.has(site.siteId) ||
+        known.has(bindingId) ||
+        !canAddProviderSite(enrollment, site)
+      )
+        continue;
       const publicBinding = {
         ...source.publicBinding,
         bindingId,
