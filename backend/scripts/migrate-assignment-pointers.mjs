@@ -146,6 +146,7 @@ async function restoreCleanupRetry(
   sites,
   enrollmentId,
   apply,
+  marker,
 ) {
   if (root.status !== "revoked" || root.cleanupPending === true) return false;
   for (const row of sites) {
@@ -182,10 +183,15 @@ async function restoreCleanupRetry(
                 Update: {
                   TableName,
                   Key: { pk: root.pk, sk: root.sk },
-                  UpdateExpression: "SET cleanupPending = :pending",
-                  ConditionExpression: "enrollmentId = :id AND #s = :revoked",
+                  UpdateExpression: marker
+                    ? marker.UpdateExpression + ", cleanupPending = :pending"
+                    : "SET cleanupPending = :pending",
+                  ConditionExpression:
+                    (marker?.ConditionExpression ?? "enrollmentId = :id") +
+                    " AND #s = :revoked",
                   ExpressionAttributeNames: { "#s": "status" },
                   ExpressionAttributeValues: {
+                    ...marker?.ExpressionAttributeValues,
                     ":id": enrollmentId,
                     ":revoked": "revoked",
                     ":pending": true,
@@ -259,42 +265,33 @@ async function backfillSelections(
           }),
         );
       }
-    if (!legacy) {
-      if (
-        await restoreCleanupRetry(
-          client,
+    // Publish a legacy marker with the retry only while a current binding
+    // still needs cleanup. Otherwise leave the existing cleanup flag alone.
+    const marker = legacy
+      ? {
           TableName,
-          root,
-          sites,
-          enrollmentId,
-          apply,
-        )
-      )
-        missingCleanupRetries++;
-      continue;
-    }
-    if (!apply) continue;
-    // Legacy roots publish their marker and any retry together.
-    const retry =
-      root.status === "revoked" &&
-      root.cleanupPending !== true &&
-      sites.some((row) => row.status === "active");
-    await client.send(
-      new UpdateCommand({
+          Key: { pk: root.pk, sk: root.sk },
+          UpdateExpression: "SET selectionIndexVersion = :version",
+          ConditionExpression:
+            "enrollmentId = :id AND (attribute_not_exists(selectionIndexVersion) OR selectionIndexVersion = :version)",
+          ExpressionAttributeValues: { ":id": enrollmentId, ":version": 1 },
+        }
+      : undefined;
+    if (
+      await restoreCleanupRetry(
+        client,
         TableName,
-        Key: { pk: root.pk, sk: root.sk },
-        UpdateExpression:
-          "SET selectionIndexVersion = :version" +
-          (retry ? ", cleanupPending = :pending" : ""),
-        ConditionExpression:
-          "enrollmentId = :id AND (attribute_not_exists(selectionIndexVersion) OR selectionIndexVersion = :version)",
-        ExpressionAttributeValues: {
-          ":id": enrollmentId,
-          ":version": 1,
-          ...(retry ? { ":pending": true } : {}),
-        },
-      }),
-    );
+        root,
+        sites,
+        enrollmentId,
+        apply,
+        marker,
+      )
+    ) {
+      missingCleanupRetries++;
+    } else if (apply && marker) {
+      await client.send(new UpdateCommand(marker));
+    }
   }
   return { missingSelections, unindexedEnrollments, missingCleanupRetries };
 }

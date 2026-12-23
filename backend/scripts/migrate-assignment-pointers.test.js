@@ -347,7 +347,10 @@ it("resumes historical selections across scan pages and marks the root only afte
           : { Items: bindings, LastEvaluatedKey: { pk: "x", sk: "y" } };
       if (command instanceof GetCommand) {
         expect(command.input.ConsistentRead).toBe(true);
-        return { Item: saved.get(id(Key)) };
+        return {
+          Item:
+            saved.get(id(Key)) ?? bindings.find((row) => id(row) === id(Key)),
+        };
       }
       if (command instanceof PutCommand) {
         if (interrupt && Item.siteId === "inactive")
@@ -356,9 +359,9 @@ it("resumes historical selections across scan pages and marks the root only afte
         saved.set(id(Item), Item);
         return {};
       }
-      if (command instanceof UpdateCommand) {
+      if (command instanceof TransactWriteCommand) {
         expect(saved.size).toBe(2);
-        mark(command.input);
+        mark(command.input.TransactItems[1].Update);
         return {};
       }
       throw new Error("unexpected command");
@@ -379,7 +382,10 @@ it("resumes historical selections across scan pages and marks the root only afte
   expect(mark).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       Key: { pk: root.pk, sk: root.sk },
+      UpdateExpression:
+        "SET selectionIndexVersion = :version, cleanupPending = :pending",
       ExpressionAttributeValues: {
+        ":revoked": "revoked",
         ":id": "e",
         ":version": 1,
         ":pending": true,
@@ -449,38 +455,58 @@ it("restores a hidden retry after the last selection was repaired but the indexe
   expect(rows).toHaveLength(3);
 });
 
-it("does not reopen cleanup if the binding is retired during the repair", async () => {
-  const pk = providerSelectionPartition("e");
-  const root = {
-    pk: "PROVIDER#old",
-    sk: pk,
-    status: "revoked",
-    selectionIndexVersion: 1,
-    cleanupPending: false,
-  };
-  const binding = {
-    pk: "SITE#moved",
-    sk: "DEVICE_BINDING#" + providerBindingId("e", "moved"),
-    providerEnrollmentId: "e",
-    status: "active",
-  };
-  const selection = { pk, sk: binding.pk, siteId: "moved" };
-  let attempts = 0;
-  const client = {
-    async send(command) {
-      if (command instanceof ScanCommand)
-        return { Items: [root, selection, { ...binding }] };
-      if (command instanceof GetCommand) return { Item: { ...binding } };
-      if (command instanceof TransactWriteCommand) {
-        attempts++;
-        binding.status = "revoked";
-        throw canceled(["ConditionalCheckFailed", "None"]);
-      }
-      throw new Error("unexpected command");
-    },
-  };
-  await expect(
-    migrateAssignmentPointers({ client, apply: true }),
-  ).resolves.toMatchObject({ missingCleanupRetries: 0 });
-  expect(attempts).toBe(1);
-});
+it.each([
+  ["indexed", false, false],
+  ["legacy", true, false],
+  ["legacy before recheck", true, true],
+])(
+  "does not reopen %s cleanup if the last binding is retired during repair",
+  async (_, legacy, retiredBeforeRead) => {
+    const pk = providerSelectionPartition("e");
+    const root = {
+      pk: "PROVIDER#old",
+      sk: pk,
+      status: "revoked",
+      ...(legacy ? {} : { selectionIndexVersion: 1 }),
+      cleanupPending: false,
+    };
+    const binding = {
+      pk: "SITE#moved",
+      sk: "DEVICE_BINDING#" + providerBindingId("e", "moved"),
+      providerEnrollmentId: "e",
+      status: "active",
+    };
+    const selection = { pk, sk: binding.pk, siteId: "moved" };
+    let attempts = 0;
+    let markers = 0;
+    const client = {
+      async send(command) {
+        if (command instanceof ScanCommand)
+          return { Items: [root, selection, { ...binding }] };
+        if (command instanceof GetCommand) {
+          expect(command.input.ConsistentRead).toBe(true);
+          if (retiredBeforeRead) binding.status = "revoked";
+          return { Item: { ...binding } };
+        }
+        if (command instanceof UpdateCommand) {
+          expect(command.input.UpdateExpression).toBe(
+            "SET selectionIndexVersion = :version",
+          );
+          markers++;
+          return {};
+        }
+        if (command instanceof TransactWriteCommand) {
+          attempts++;
+          binding.status = "revoked";
+          throw canceled(["ConditionalCheckFailed", "None"]);
+        }
+        throw new Error("unexpected command");
+      },
+    };
+    await expect(
+      migrateAssignmentPointers({ client, apply: true }),
+    ).resolves.toMatchObject({ missingCleanupRetries: 0 });
+    expect(attempts).toBe(retiredBeforeRead ? 0 : 1);
+    expect(markers).toBe(legacy ? 1 : 0);
+  },
+);

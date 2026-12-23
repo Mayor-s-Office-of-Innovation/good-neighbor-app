@@ -1840,6 +1840,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         const migrated = await get(root.pk, root.sk);
         assert.equal(migrated.selectionIndexVersion, 1);
         assert.equal(migrated.status, "revoked");
+        assert.equal(migrated.cleanupPending, true);
         assert.equal(await stillTracked(migrated), true);
         // Simulate an interrupted repair after all selection writes landed.
         await put({ ...migrated, cleanupPending: false });
