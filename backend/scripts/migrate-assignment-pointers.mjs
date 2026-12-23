@@ -11,12 +11,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   ScanCommand,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
   TransactGetCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../src/db.js";
 import { getDynamoTableName } from "../src/config.js";
 import { assignmentPointerKey } from "../src/lib/assignment-pointers.js";
+import {
+  providerBindingId,
+  providerSelectionPartition,
+} from "../src/lib/provider-enrollment.js";
 
 const MAX_ATTEMPTS = 5;
 
@@ -129,6 +136,169 @@ async function reconcilePointer(client, tableName, key, apply, now) {
   throw new Error("assignment_pointer_retry_exhausted");
 }
 
+// The last selection write can succeed even if restoring the dashboard retry
+// fails. Reconcile this independently on every pass, including verification.
+// A scan can straddle completed cleanup, so confirm the binding is still active.
+async function restoreCleanupRetry(
+  client,
+  TableName,
+  root,
+  sites,
+  enrollmentId,
+  apply,
+) {
+  if (root.status !== "revoked" || root.cleanupPending === true) return false;
+  for (const row of sites) {
+    if (row.status !== "active") continue;
+    const Key = { pk: row.pk, sk: row.sk };
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const { Item } = await client.send(
+        new GetCommand({ TableName, Key, ConsistentRead: true }),
+      );
+      if (
+        Item?.status !== "active" ||
+        Item.providerEnrollmentId !== enrollmentId
+      )
+        break;
+      if (!apply) return true;
+      try {
+        await client.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                ConditionCheck: {
+                  TableName,
+                  Key,
+                  ConditionExpression:
+                    "#s = :active AND providerEnrollmentId = :id",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":active": "active",
+                    ":id": enrollmentId,
+                  },
+                },
+              },
+              {
+                Update: {
+                  TableName,
+                  Key: { pk: root.pk, sk: root.sk },
+                  UpdateExpression: "SET cleanupPending = :pending",
+                  ConditionExpression: "enrollmentId = :id AND #s = :revoked",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":id": enrollmentId,
+                    ":revoked": "revoked",
+                    ":pending": true,
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        return true;
+      } catch (error) {
+        if (!isConcurrentChange(error) || attempt === MAX_ATTEMPTS - 1)
+          throw error;
+        await delay(10 * 2 ** attempt);
+      }
+    }
+  }
+  return false;
+}
+
+// Share the deployment scan with assignment repair. The canonical binding
+// persists across transfers even when the physical-device pointer is lost.
+// First selections made during the scan already write their index atomically.
+async function backfillSelections(
+  client,
+  TableName,
+  roots,
+  bindings,
+  indexed,
+  apply,
+) {
+  let missingSelections = 0,
+    unindexedEnrollments = 0,
+    missingCleanupRetries = 0;
+  for (const root of roots) {
+    const enrollmentId = root.sk.slice("PROVIDER_MANAGER_ENROLLMENT#".length);
+    const pk = providerSelectionPartition(enrollmentId);
+    const sites = bindings.get(enrollmentId) ?? [];
+    const missing = [];
+    for (const row of sites) {
+      const key = { pk, sk: row.pk };
+      if (indexed.has(id(key))) continue;
+      // A scan may see a newly committed binding after passing its index key.
+      const { Item } = await client.send(
+        new GetCommand({ TableName, Key: key, ConsistentRead: true }),
+      );
+      if (Item?.siteId !== row.pk.slice("SITE#".length)) missing.push(row);
+    }
+    missingSelections += missing.length;
+    const legacy = root.selectionIndexVersion == null;
+    if (legacy) unindexedEnrollments++;
+    if (apply)
+      for (const row of missing) {
+        const siteId = row.pk.slice("SITE#".length);
+        if (
+          row.sk !==
+          "DEVICE_BINDING#" + providerBindingId(enrollmentId, siteId)
+        )
+          throw new Error("invalid_provider_selection_key");
+        await client.send(
+          new PutCommand({
+            TableName,
+            Item: {
+              pk,
+              sk: row.pk,
+              type: "providerEnrollmentSelection",
+              siteId,
+            },
+            ConditionExpression: "attribute_not_exists(pk) OR siteId = :site",
+            ExpressionAttributeValues: { ":site": siteId },
+          }),
+        );
+      }
+    if (!legacy) {
+      if (
+        await restoreCleanupRetry(
+          client,
+          TableName,
+          root,
+          sites,
+          enrollmentId,
+          apply,
+        )
+      )
+        missingCleanupRetries++;
+      continue;
+    }
+    if (!apply) continue;
+    // Legacy roots publish their marker and any retry together.
+    const retry =
+      root.status === "revoked" &&
+      root.cleanupPending !== true &&
+      sites.some((row) => row.status === "active");
+    await client.send(
+      new UpdateCommand({
+        TableName,
+        Key: { pk: root.pk, sk: root.sk },
+        UpdateExpression:
+          "SET selectionIndexVersion = :version" +
+          (retry ? ", cleanupPending = :pending" : ""),
+        ConditionExpression:
+          "enrollmentId = :id AND (attribute_not_exists(selectionIndexVersion) OR selectionIndexVersion = :version)",
+        ExpressionAttributeValues: {
+          ":id": enrollmentId,
+          ":version": 1,
+          ...(retry ? { ":pending": true } : {}),
+        },
+      }),
+    );
+  }
+  return { missingSelections, unindexedEnrollments, missingCleanupRetries };
+}
+
 /**
  * @param {{ apply?: boolean, client?: { send: (command: any) => Promise<any> }, now?: string }} [options]
  */
@@ -142,6 +312,9 @@ export async function migrateAssignmentPointers({
   const assignments = [];
   /** @type {Array<Record<string, any> & { pk: string, sk: string }>} */
   const pointers = [];
+  const roots = [],
+    bindings = new Map(),
+    indexed = new Set();
   let cursor;
   do {
     const page = await client.send(
@@ -149,7 +322,9 @@ export async function migrateAssignmentPointers({
         TableName: tableName,
         ExclusiveStartKey: cursor,
         ConsistentRead: true,
-        ProjectionExpression: "pk, sk, programId, userId, siteId",
+        ProjectionExpression:
+          "pk, sk, programId, userId, siteId, providerEnrollmentId, selectionIndexVersion, cleanupPending, #status",
+        ExpressionAttributeNames: { "#status": "status" },
       }),
     );
     for (const row of page.Items || []) {
@@ -159,6 +334,25 @@ export async function migrateAssignmentPointers({
         assignments.push(row);
       else if (pk.startsWith("PROGRAM#") && sk.startsWith("USER_SITE#"))
         pointers.push(row);
+      else if (
+        pk.startsWith("PROVIDER#") &&
+        sk.startsWith("PROVIDER_MANAGER_ENROLLMENT#")
+      )
+        roots.push(row);
+      else if (
+        pk.startsWith("PROVIDER_MANAGER_ENROLLMENT#") &&
+        sk === "SITE#" + row.siteId
+      )
+        indexed.add(id(row));
+      else if (
+        pk.startsWith("SITE#") &&
+        sk.startsWith("DEVICE_BINDING#pm-") &&
+        row.providerEnrollmentId
+      ) {
+        if (!bindings.has(row.providerEnrollmentId))
+          bindings.set(row.providerEnrollmentId, []);
+        bindings.get(row.providerEnrollmentId).push(row);
+      }
     }
     cursor = page.LastEvaluatedKey;
   } while (cursor);
@@ -200,6 +394,14 @@ export async function migrateAssignmentPointers({
     assignments: assignments.length,
     pointers: pointers.length,
     ...confirmed,
+    ...(await backfillSelections(
+      client,
+      tableName,
+      roots,
+      bindings,
+      indexed,
+      apply,
+    )),
     unlinkable,
   };
 }

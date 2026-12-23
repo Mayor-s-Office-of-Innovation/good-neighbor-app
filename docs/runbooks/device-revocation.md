@@ -27,7 +27,12 @@ revoked binding or lowers a credential generation.
   After that write, the API retires the original and later binding, Device and pointer
   records in batches of up to 33 Sites. If interrupted, reload the Provider access page
   and select **Retry cleanup** on the revoked device. The row disappears when cleanup
-  finishes. Missing Device rows or physical pointers stay absent and do not prevent
+  finishes. During a deployment, older enrollments can return 409 after access
+  has been blocked. Wait for the assignment-pointer migration to finish indexing
+  historical selections before retrying. For existing local databases, run
+  `node --env-file=../.env.local scripts/migrate-assignment-pointers.mjs --apply`
+  from the backend directory with the local DynamoDB endpoint configured.
+  Missing Device rows or physical pointers stay absent and do not prevent
   cleanup of the remaining records. If a record belongs to a different enrollment
   or device, the batch stops. Investigate the conflicting ownership before retrying.
   Physical device previews ignore these bindings

@@ -23,6 +23,15 @@ A live sibling on that same enrollment can open a fresh session for a previously
 Site or one that returned to the Provider. The replacement invalidates old sessions
 and keeps the original expiration. Site credential resets still require re-enrollment.
 Revocation closes the root before retiring all linked records in retryable batches.
+First selection writes a separate record under the enrollment in the same transaction
+as the binding. Reassignment leaves this record intact. New roots start with
+`selectionIndexVersion: 1`. The deployment assignment-pointer migration uses its
+existing scan to rebuild older selections from canonical Site bindings, then marks
+each root once its selection records are complete. It reopens cleanup for revoked
+roots with active later bindings. Until the marker exists, revocation still blocks
+access and leaves cleanup pending for retry. Cleanup reads the original bindings,
+the device pointers, and the enrollment's selections, then verifies ownership
+against canonical records. It does not depend on a reporting directory.
 
 ## Original context
 

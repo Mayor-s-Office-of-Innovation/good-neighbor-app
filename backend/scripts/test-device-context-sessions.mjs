@@ -269,6 +269,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       membershipId: "member",
       physicalDeviceId: "physical",
       enrollmentId: "enrollment",
+      selectionIndexVersion: 1,
       createdAt: now,
       membershipGeneration: 1,
       siteBindings: [
@@ -1790,6 +1791,70 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         assert.equal((await revoke()).statusCode, 409);
         assert.deepEqual(await get(pointer.pk, pointer.sk), unrelated);
         await remove(pointer);
+        // Reassignment removes the old provider's index. The site was first
+        // selected after enrollment and now also lacks its physical pointer.
+        const movedId = pointer.siteId;
+        const moved = await get("SITE#" + movedId, "#META");
+        await put({
+          ...moved,
+          providerId: "other",
+          providerAccessGeneration: moved.providerAccessGeneration + 1,
+        });
+        await remove({ pk: "PROVIDER#provider", sk: "SITE#" + movedId });
+        await put({
+          pk: "PROVIDER#other",
+          sk: "SITE#" + movedId,
+          siteId: movedId,
+          status: "active",
+        });
+        const stillTracked = async (enrollment) =>
+          (await enrollmentBindings("provider", enrollment)).some(
+            (b) => b.bindingId === pointer.bindingId,
+          );
+        assert.equal(
+          await stillTracked({ ...root, selectionIndexVersion: 1 }),
+          true,
+        );
+        // Simulate a historical selection that predates the selection index.
+        await remove({
+          pk: "PROVIDER_MANAGER_ENROLLMENT#" + root.enrollmentId,
+          sk: "SITE#" + movedId,
+        });
+        // No STATUS_SITES record exists. Before migration, revocation must
+        // remain pending instead of completing from an incomplete index.
+        const legacy = await get(root.pk, root.sk);
+        delete legacy.selectionIndexVersion;
+        await put(legacy);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.equal((await dashboard()).cleanupPending, true);
+        // Also recover the retry for a previously reported false success.
+        await put({ ...legacy, cleanupPending: false });
+        const { migrateAssignmentPointers } = await import(
+          "./migrate-assignment-pointers.mjs"
+        );
+        const dry = await migrateAssignmentPointers();
+        assert.equal(dry.missingSelections, 1);
+        assert.equal(dry.unindexedEnrollments, 1);
+        assert.equal(await stillTracked(legacy), false);
+        await migrateAssignmentPointers({ apply: true });
+        const migrated = await get(root.pk, root.sk);
+        assert.equal(migrated.selectionIndexVersion, 1);
+        assert.equal(migrated.status, "revoked");
+        assert.equal(await stillTracked(migrated), true);
+        // Simulate an interrupted repair after all selection writes landed.
+        await put({ ...migrated, cleanupPending: false });
+        assert.equal(
+          (await migrateAssignmentPointers()).missingCleanupRetries,
+          1,
+        );
+        const replay = await migrateAssignmentPointers({ apply: true });
+        assert.equal(replay.missingCleanupRetries, 1);
+        assert.equal(
+          (await migrateAssignmentPointers()).missingCleanupRetries,
+          0,
+        );
+        assert.equal(replay.missingSelections, 0);
+        assert.equal(replay.unindexedEnrollments, 0);
         const pending = await dashboard();
         assert.equal(pending.status, "revoked");
         assert.equal(pending.activeSiteCount, 0);

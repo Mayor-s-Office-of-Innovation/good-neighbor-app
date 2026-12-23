@@ -333,6 +333,7 @@ jobs:
       # Program-staff assignment pointers (backend/src/lib/assignment-pointers.js):
       # backfill once, then repair any drift on every deploy. Person edits
       # depend on them to find every Site a person is shown at. Counts only.
+      # The same scan indexes historical provider site selections before cleanup.
       - name: Check assignment pointers
         working-directory: ${{ github.workspace }}
         env:
@@ -353,7 +354,7 @@ jobs:
           set -euo pipefail
           node backend/scripts/migrate-assignment-pointers.mjs > "$RUNNER_TEMP/assignment-pointer-verification.json"
           cat "$RUNNER_TEMP/assignment-pointer-verification.json"
-          jq -e '.missing == 0 and .orphaned == 0' "$RUNNER_TEMP/assignment-pointer-verification.json"
+          jq -e '.missing == 0 and .orphaned == 0 and .missingSelections == 0 and .unindexedEnrollments == 0 and .missingCleanupRetries == 0' "$RUNNER_TEMP/assignment-pointer-verification.json"
 
       # Shared by dev and prod; complete the one-time Site rollout before
       # publishing the frontend. Replays preserve later explicit rollbacks.

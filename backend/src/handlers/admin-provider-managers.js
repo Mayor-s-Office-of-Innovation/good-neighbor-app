@@ -719,6 +719,12 @@ export const revokeProviderManagerEnrollment = (event) =>
           }),
         );
       }
+      // The deployment backfill publishes this marker only after every
+      // historical selection is indexed. Never report partial cleanup as done.
+      if (enrollment.selectionIndexVersion !== 1)
+        return jsonResponse(409, {
+          error: "provider_manager_enrollment_conflict",
+        });
       const bindings = (
         await enrollmentBindings(providerId, enrollment)
       ).filter((b) => b.status === "active");
