@@ -2113,6 +2113,7 @@
   "care.photo.expired": "Ảnh đã hết hạn sau 30 ngày. Nhật ký công việc vẫn còn.",
   "care.photo.limit": "Chọn tối đa 5 ảnh JPEG, PNG hoặc WebP, mỗi ảnh không quá 10 MiB và tổng cộng không quá 25 MiB.",
   "care.photo.remove": "Xóa ảnh {index}",
+  "care.photo.restoreError": "Chúng tôi không thể khôi phục ảnh của bạn. Hãy thêm lại ảnh hoặc lưu mà không có ảnh.",
   "care.photo.unavailable": "Không thể tải một số ảnh. Vui lòng mở lại nhật ký này.",
   "care.queueLoadError": "Một số mục đang chờ tải lên có thể không xuất hiện trong danh sách này. Vui lòng thử lại.",
   "care.retry": "Thử lại",

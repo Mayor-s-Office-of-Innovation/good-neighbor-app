@@ -154,6 +154,7 @@ test.describe("proactive care", () => {
     await expect(saved).toHaveCount(1);
     for (const submission of submissions)
       expect(submission).toEqual(submissions[0]);
+    await expectSingleCareLog(id, submissions[0].createdAt);
   });
 });
 
@@ -231,6 +232,48 @@ test("proactive care lets the user remove an invalid photo after validation fail
   await page.locator("[data-remove]").click();
   const work = await save(page);
   expect(work.photoCount).toBe(0);
+});
+
+test("a damaged offline photo list requires an explicit edit before submission", async ({
+  page,
+}) => {
+  const note = "Swept the entry steps";
+  const workId = await page.evaluate(async (note) => {
+    const path = "/src/db.js";
+    const db = await import(/* @vite-ignore */ path);
+    const site = await db.getSite();
+    const workId = window.crypto.randomUUID();
+    await db.saveCareSubmission(
+      {
+        workId,
+        siteId: site.siteId,
+        deviceId: site.deviceId,
+        status: "pending",
+        kind: "other",
+        note,
+        createdAt: new Date().toISOString(),
+        files: null,
+        payload: null,
+      },
+      "insert",
+      site,
+    );
+    return workId;
+  }, note);
+  await openLogs(page);
+  const edit = page.locator(`[data-edit-work="${workId}"]`);
+  await expect(edit).toBeVisible();
+  await expect(page.locator(`[data-retry-work="${workId}"]`)).toHaveCount(0);
+  await page.reload();
+  await edit.press("Enter");
+  await expect(page.locator("[data-error]")).toHaveText(
+    t("care.photo.restoreError"),
+  );
+  await expect(page.locator("#care-note textarea")).toHaveValue(note);
+  await page.locator("#care-photo-input").setInputFiles(PHOTO_CLEAR);
+  await expect(page.locator("[data-error]")).toBeHidden();
+  const work = await save(page);
+  expect(work).toMatchObject({ workId, note, photoCount: 1 });
 });
 
 test("proactive care combines all pages into newest-first rows with an exact count", async ({
@@ -341,21 +384,51 @@ test("proactive care preserves read-only notes when photos expire and recovers a
   expect(mediaRequests).toBe(0);
 });
 
-/** Expire only this test's unique work ID in the dedicated local test table.
- * @param {string} workId
- */
-async function expireCareReservations(workId) {
+async function careTableClient() {
   const { DynamoDBClient } = await import("@aws-sdk/client-dynamodb");
-  const { DynamoDBDocumentClient, ScanCommand, PutCommand } = await import(
-    "@aws-sdk/lib-dynamodb"
-  );
-  const client = DynamoDBDocumentClient.from(
+  const { DynamoDBDocumentClient } = await import("@aws-sdk/lib-dynamodb");
+  return DynamoDBDocumentClient.from(
     new DynamoDBClient({
       endpoint: E2E_URLS.ddb,
       region: "us-east-1",
       credentials: { accessKeyId: "local", secretAccessKey: "local" },
     }),
   );
+}
+
+/**
+ * The UI merges local and remote entries by ID. Check the stored headers too.
+ * @param {string} workId
+ * @param {string} createdAt
+ */
+async function expectSingleCareLog(workId, createdAt) {
+  const { paginateScan } = await import("@aws-sdk/lib-dynamodb");
+  const client = await careTableClient();
+  try {
+    const logs = [];
+    const pages = paginateScan(
+      { client },
+      {
+        TableName: "gnp-local-e2e",
+        ConsistentRead: true,
+        FilterExpression: "sk = :work",
+        ExpressionAttributeValues: { ":work": `CARE_WORK#${workId}` },
+        ProjectionExpression: "workId, createdAt",
+      },
+    );
+    for await (const page of pages) logs.push(...(page.Items || []));
+    expect(logs).toEqual([{ workId, createdAt }]);
+  } finally {
+    client.destroy();
+  }
+}
+
+/** Expire only this test's unique work ID in the dedicated local test table.
+ * @param {string} workId
+ */
+async function expireCareReservations(workId) {
+  const { ScanCommand, PutCommand } = await import("@aws-sdk/lib-dynamodb");
+  const client = await careTableClient();
   try {
     /** @type {Record<string, any> | undefined} */
     let cursor;
@@ -487,6 +560,7 @@ test("proactive care replays an uncertain saved payload even after its reservati
   await save(page, true);
   expect(submissions).toHaveLength(2);
   expect(submissions[1]).toEqual(submissions[0]);
+  await expectSingleCareLog(submissions[0].workId, submissions[0].createdAt);
 });
 
 test("proactive care renews an expired reservation after an interrupted PUT", async ({

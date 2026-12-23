@@ -22,6 +22,11 @@
   records to persist pending uploads and retries; no service worker is involved.
 */
 
+import {
+  canWriteCareSubmission,
+  ownsCareSubmission,
+} from "./domain/care-submission.js";
+
 const DB_NAME = "conditions-reporter";
 // v6: added the `review` store (just-submitted check awaiting Continue, kept out of
 // `draft` so it isn't offered as a resumable walk). v5: dropped the unused `checks`
@@ -806,24 +811,11 @@ export async function saveCareSubmission(
     "readwrite",
     async (siteStore, transaction) => {
       const site = await reqToPromise(siteStore.get("current"));
-      if (
-        !site ||
-        site.siteId !== record.siteId ||
-        site.deviceId !== record.deviceId ||
-        (binding && site.localSessionId !== binding.localSessionId)
-      )
+      if (!ownsCareSubmission(record, site, binding))
         throw new Error("Care submission session changed");
       const os = transaction.objectStore("review");
       const current = await reqToPromise(os.get(key));
-      if (
-        mode === "insert"
-          ? Boolean(current)
-          : !current ||
-            (current.revision || 0) !== (record.revision || 0) ||
-            current.deviceId !== record.deviceId ||
-            (mode === "edit" &&
-              (current.status !== "failed" || !current.editable))
-      ) {
+      if (!canWriteCareSubmission(current, record, mode)) {
         throw Object.assign(new Error("Care submission changed"), {
           code: "care_conflict",
         });
