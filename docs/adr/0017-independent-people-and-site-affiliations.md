@@ -25,8 +25,8 @@ transaction limit fail without partial writes; they require a separate larger-sc
 reconciliation design. Missing historical projections are skipped; mismatched person
 identities fail closed. Membership and device generations are unchanged by edits.
 
-Only supervisors change affiliations, transfer provider managers, or reassign a
-site's lead provider/program. Assigned compliance managers retain site-scoped manager
+Both compliance roles can transfer provider managers. Only supervisors change
+other affiliations or reassign a site's lead provider/program. Assigned compliance managers retain site-scoped manager
 assignment capabilities; shared contact changes must satisfy the applicable scope
 checks. Creating or changing an affiliation never creates a device binding.
 

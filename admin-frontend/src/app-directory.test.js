@@ -11,6 +11,7 @@ import {
   routeTo,
   settle,
   tick,
+  toastCount,
   userEvent,
   window,
 } from "../test-support/admin-dom.js";
@@ -744,6 +745,19 @@ test("legacy staff join the directory through an email-only Site membership", as
     /North Site/,
   );
   assert.ok(!directoryRows().some((row) => row.includes("Former Staff")));
+});
+
+test("one toast counts all sites saved in a batch", async () => {
+  const { api } = await openDirectoryPage("/sites", { data: managerData() });
+  const sites = api.data.sites.filter((site) => site.status !== "inactive");
+  assert.equal(sites.length, 2);
+  await click("[data-open-311-list]");
+  await fill("[data-311-input]", sites.map((site) => site.name).join("\n"));
+  await click("[data-preview-311]");
+  await click("[data-preview-311]");
+  await click("[data-save-311]");
+  assert.equal(toastCount(t("admin.batch311.saved", { count: 2 })), 1);
+  assert.equal(toastCount(t("admin.batch311.savedOne")), 0);
 });
 
 test("a pasted 311 list stages only matched sites and requires a separate save", async () => {

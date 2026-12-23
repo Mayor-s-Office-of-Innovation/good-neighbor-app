@@ -9,7 +9,7 @@ import {
   showFormSaveError,
   syncDirtyForm,
 } from "../../form-state.js";
-import { currentRoute, navigate } from "../../router.js";
+import { navigate } from "../../router.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { upsertRecord } from "../../save-feedback.js";
 
@@ -60,6 +60,8 @@ export const adminUserActions = {
       );
       if (visit !== this.visit) return;
       this.state.adminUserStatusFilter = "all";
+      this.state.adminUserRoleFilter = "all";
+      this.state.adminUserSearch = "";
       navigate("/administrators", { state: { filtersApplied: true } });
     } catch (error) {
       feedback.failure(error);
@@ -70,16 +72,22 @@ export const adminUserActions = {
    * After a change worked: reread the list, or redraw the old one if the reread fails.
    * @param {{ failure: (error: any) => void }} feedback the change's own, so a failure reads as refresh-failed
    */
-  rereadAfterChange(feedback) {
-    const reread = this.reloadAdminUsers();
-    // Read after the reread starts, since its open() bumps visit; a later bump means the user left.
+  async rereadAfterChange(feedback) {
+    this.searchDebounce.flush();
     const visit = this.visit;
-    reread.catch((error) => {
-      if (error?.name === "AbortError" || visit !== this.visit) return;
-      // Redrawn, so a button left on "Working…" is usable again.
-      this.render();
+    const request = ++this.userRefresh;
+    const current = () => visit === this.visit && request === this.userRefresh;
+    try {
+      const result = await adminApi.listAdminUsers();
+      if (!current()) return;
+      this.state.adminUsers = result.users || [];
+      this.state.adminUserDirectoryMode = result.directoryMode || "cognito";
+    } catch (error) {
+      if (!current() || error?.name === "AbortError") return;
       feedback.failure(error);
-    });
+    }
+    // Use the latest filters and leave the input, focus and selection intact.
+    this.renderUserResults();
   },
   /**
    * Put a changed account in the list, so a failed reread still shows the change.
@@ -95,13 +103,28 @@ export const adminUserActions = {
       "username",
     );
   },
-  /** Reread the list after a change, as a fresh visit would. */
-  async reloadAdminUsers() {
-    // <admin-app> reloads whatever route is now on screen, even if the user moved on.
-    if (this.reopenRoute) return this.reopenRoute();
-    if (!(await this.open(currentRoute()))) return;
-    this.render();
-    this.focusOnOpen();
+  // Keep each account locked through its write and subsequent list refresh.
+  async saveUserChange(username, action, request, feedback) {
+    if (this.pendingUserActions.has(username)) return;
+    const onList = () => this.route?.name === "administrators";
+    this.pendingUserActions.set(username, action);
+    this.syncPendingUserActions();
+    try {
+      const result = await request();
+      this.keepChangedUser(result?.user);
+      if (action !== "role") this.catalog.invalidate("programManagers");
+      feedback.success();
+      this.state.adminUserMessage = "";
+      if (onList()) await this.rereadAfterChange(feedback);
+    } catch (error) {
+      feedback.failure(error);
+      this.reportError(error);
+      // Restore the saved role after a failed change.
+      if (action === "role" && onList()) this.renderUserResults();
+    } finally {
+      this.pendingUserActions.delete(username);
+      this.syncPendingUserActions();
+    }
   },
   /** @param {HTMLButtonElement} button */
   runAdminUserAction(button) {
@@ -121,56 +144,19 @@ export const adminUserActions = {
         reset: "admin.toast.passwordReset",
       }[action],
     );
-    const request = requests[action]?.();
-    if (!request) return;
-    const visit = this.visit;
-    const label = button.textContent;
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    button.textContent = "Working…";
-    request.then(
-      (result) => {
-        this.keepChangedUser(result?.user);
-        this.catalog.invalidate("programManagers");
-        feedback.success();
-        this.state.adminUserMessage = "";
-        // A reread after the user left would redraw the page they moved to.
-        if (visit !== this.visit) return;
-        this.rereadAfterChange(feedback);
-      },
-      (error) => {
-        // The row stays on screen after a failure, so the user can try again.
-        button.disabled = false;
-        button.removeAttribute("aria-busy");
-        button.textContent = label;
-        feedback.failure(error);
-        this.reportError(error);
-      },
-    );
+    if (requests[action])
+      void this.saveUserChange(username, action, requests[action], feedback);
   },
   /** @param {HTMLElement & { value: string }} select */
   changeAdminRole(select) {
-    const feedback = actionFeedback("admin.toast.roleUpdated");
-    const visit = this.visit;
-    adminApi
-      .updateAdminUserRole(
-        dataAttr(select, "data-username"),
-        String(select.value),
-      )
-      .then(
-        (result) => {
-          this.keepChangedUser(result?.user);
-          feedback.success();
-          if (visit !== this.visit) return;
-          this.rereadAfterChange(feedback);
-        },
-        (error) => {
-          feedback.failure(error);
-          this.reportError(error);
-          // Redrawn, so the select shows the saved role again, not the failed one.
-          if (visit === this.visit) this.render();
-        },
-      );
+    const username = dataAttr(select, "data-username");
+    const role = String(select.value);
+    void this.saveUserChange(
+      username,
+      "role",
+      () => adminApi.updateAdminUserRole(username, role),
+      actionFeedback("admin.toast.roleUpdated"),
+    );
   },
   /** @param {HTMLFormElement} profileForm */
   async saveMyProfile(profileForm) {

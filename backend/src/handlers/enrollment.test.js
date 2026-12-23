@@ -5,6 +5,7 @@ vi.mock("./code-attempt-limit.js", () => ({
 import { enrollmentCodeVerifier } from "./enrollment-codes.js";
 import { mintAccessToken, mintRefreshToken } from "../lib/device-token.js";
 import {
+  BatchGetCommand,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -53,8 +54,17 @@ afterEach(() => {
 
 describe("Manager enrollment redemption", () => {
   it.each(["link", "code"])(
-    "atomically enrolls a Provider Manager at every active Site (%s)",
+    "enrolls a Provider Manager with one persisted session and all site choices (%s)",
     async (deliveryMode) => {
+      const activeSites = Array.from({ length: 105 }, (_, i) => ({
+        pk: "SITE#site-" + String(i + 1).padStart(3, "0"),
+        sk: "#META",
+        providerId: "provider-1",
+        siteId: "site-" + String(i + 1).padStart(3, "0"),
+        name: "Site " + (i + 1),
+        status: "active",
+        siteCredentialGeneration: 2,
+      }));
       const token =
         deliveryMode === "code" ? "A1B2C3" : "provider-wide-secret-token";
       const tokenHash = /^[A-Z0-9]{6}$/.test(token)
@@ -109,26 +119,20 @@ describe("Manager enrollment redemption", () => {
           ],
         })
         .mockResolvedValueOnce({
-          Items: [
-            {
-              siteId: "site-1",
-              siteName: "Site One",
-              status: "active",
-              siteCredentialGeneration: 2,
-            },
-          ],
-          LastEvaluatedKey: { pk: "PROVIDER#provider-1", sk: "SITE#site-1" },
+          Items: activeSites.slice(0, 50),
+          LastEvaluatedKey: { pk: "PROVIDER#provider-1", sk: "SITE#site-050" },
         })
         .mockResolvedValueOnce({
           Items: [
-            {
-              siteId: "site-2",
-              siteName: "Site Two",
-              status: "active",
-              siteCredentialGeneration: 4,
-            },
+            ...activeSites.slice(50),
             { siteId: "site-old", status: "inactive" },
           ],
+        })
+        .mockResolvedValueOnce({
+          Responses: { "gnp-test-app": activeSites.slice(0, 100) },
+        })
+        .mockResolvedValueOnce({
+          Responses: { "gnp-test-app": activeSites.slice(100) },
         })
         .mockResolvedValueOnce({})
         .mockResolvedValueOnce({});
@@ -144,22 +148,23 @@ describe("Manager enrollment redemption", () => {
       expect(response.statusCode).toBe(201);
       const body = JSON.parse(String(response.body));
       expect(body).toMatchObject({
-        siteCount: 2,
+        siteCount: 105,
         provider: { providerId: "provider-1", name: "Provider One" },
       });
       expect(
         body.bindings.map((/** @type {any} */ binding) => binding.siteId),
-      ).toEqual(["site-1", "site-2"]);
+      ).toEqual(activeSites.map((s) => s.siteId));
+      expect(body.bindings[104].bindingId).toMatch(/^pm-/);
       expect(send.mock.calls[3][0]).toBeInstanceOf(QueryCommand);
       expect(send.mock.calls[4][0]).toBeInstanceOf(QueryCommand);
-      const transaction = send.mock.calls[6][0];
+      const transaction = send.mock.calls[8][0];
       expect(transaction).toBeInstanceOf(TransactWriteCommand);
-      expect(transaction.input.TransactItems).toHaveLength(16);
+      expect(transaction.input.TransactItems).toHaveLength(12);
       const siteConditions = transaction.input.TransactItems.filter(
         (/** @type {any} */ item) =>
           item.ConditionCheck?.Key?.pk?.startsWith("SITE#"),
       );
-      expect(siteConditions).toHaveLength(2);
+      expect(siteConditions).toHaveLength(1);
       expect(siteConditions[0].ConditionCheck.ConditionExpression).toContain(
         "siteCredentialGeneration = :siteGeneration",
       );
@@ -168,18 +173,18 @@ describe("Manager enrollment redemption", () => {
           (/** @type {any} */ item) =>
             item.ConditionCheck.ExpressionAttributeValues[":siteGeneration"],
         ),
-      ).toEqual([2, 4]);
+      ).toEqual([2]);
       expect(
         transaction.input.TransactItems.filter(
           (/** @type {any} */ item) =>
             item.Put?.Item?.authorityScope === "provider",
         ),
-      ).toHaveLength(4);
+      ).toHaveLength(2);
       expect(sendProviderManagerSecurityNotification).toHaveBeenCalledWith({
         to: "alex@example.org",
         managerName: "Alex Rivera",
         providerName: "Provider One",
-        siteCount: 2,
+        siteCount: 105,
         deviceLabel: "Alex's tablet",
         clientDescription: "unknown browser on unknown device",
         enrolledAt: expect.any(String),
@@ -897,6 +902,19 @@ it("enrolls a provider manager on a new device when an existing id comes without
             email: "alex@example.org",
           },
         ],
+      };
+    if (command instanceof BatchGetCommand)
+      return {
+        Responses: {
+          "gnp-test-app": [
+            {
+              siteId: "site-1",
+              name: "Site One",
+              status: "active",
+              providerId: "provider-1",
+            },
+          ],
+        },
       };
     if (values?.[":prefix"] === "SITE#")
       return {

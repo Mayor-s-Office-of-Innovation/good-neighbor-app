@@ -1,3 +1,4 @@
+import { activeEnrollment } from "../lib/provider-enrollment.js";
 // API Gateway (HTTP API v2) REQUEST authorizer for the device tokens (Option 4
 // device auth — docs/adr/0010-device-token-auth.md). Verifies the Bearer JWT
 // (signature + expiry via lib/device-token.js), checks it against the DEVICE#
@@ -123,6 +124,8 @@ export const handler = async (event) => {
     ) {
       return DENY({ reason: "revoked" });
     }
+    if (device.providerEnrollmentId && !(await activeEnrollment(device)))
+      return DENY({ reason: "revoked" });
     const [providerResult, membershipResult] = await Promise.all([
       ddb.send(
         new GetCommand({

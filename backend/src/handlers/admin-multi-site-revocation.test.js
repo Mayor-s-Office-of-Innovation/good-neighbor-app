@@ -83,6 +83,13 @@ describe("emergency multi-Site revocation", () => {
       pk: "SITE#site-2",
       sk: "#META",
     });
+    for (const index of [0, 4]) {
+      const update = transaction.input.TransactItems[index].Update;
+      expect(update.UpdateExpression).toContain("siteCredentialResetAt = :now");
+      expect(update.ExpressionAttributeValues[":now"]).toBe(
+        transaction.input.TransactItems[index + 1].Put.Item.createdAt,
+      );
+    }
     expect(transaction.input.TransactItems[3].Put.Item).toMatchObject({
       entityType: "REVOCATION_OUTBOX",
       siteId: "site-1",

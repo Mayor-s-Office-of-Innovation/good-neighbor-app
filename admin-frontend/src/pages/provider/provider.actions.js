@@ -1,3 +1,4 @@
+import { providerManagerValues } from "./provider-manager-dialog.js";
 import { returnAfterSave, correctionLink } from "../../management-return.js";
 // Provider actions, mixed into <admin-provider-page> so tests can mount it alone.
 import { actionFeedback } from "../../action-feedback.js";
@@ -89,14 +90,7 @@ export const providerActions = {
     try {
       if (!this.state.provider) return;
       const data = new FormData(form);
-      const values = {
-        ...(form.dataset.personId ? { personId: form.dataset.personId } : {}),
-        firstName: formValue(data, "provider-manager-first-name"),
-        lastName: formValue(data, "provider-manager-last-name"),
-        email: formValue(data, "provider-manager-email"),
-        phone: formValue(data, "provider-manager-phone"),
-        phoneExtension: formValue(data, "provider-manager-extension"),
-      };
+      const values = providerManagerValues(form, data);
       const membershipId = formValue(data, "provider-manager-membership-id");
       const providerId = this.state.provider.providerId;
       const result = membershipId

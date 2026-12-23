@@ -284,6 +284,66 @@ describe("311 recovery", () => {
       failures: ["noteUnknown"],
     });
   });
+  it("checks completed filing history without adding it to the failure timeline", async () => {
+    const request = event("compliance-supervisor,sf311-recovery");
+    request.requestContext.authorizer.jwt.claims.sub = "sample";
+    const ticket = {
+      serviceCode: "1.2.3",
+      sourceRequestId: "first",
+      responsibleAgency: "76",
+      creationState: "pending",
+    };
+    const filing = {
+      code: "create_311_ticket",
+      payload: {
+        executionTrigger: "task_created",
+        resolvedServiceCodes: ["1.2.3", "2.3.4"],
+        tickets: [ticket],
+      },
+    };
+    const history = structuredClone(filing);
+    send.mockImplementation(async ({ input }) => {
+      if (input.Key) return { Item: { ready: true } };
+      if (input.RequestItems)
+        return {
+          Responses: {
+            table: [
+              {
+                sk: "TASK#task",
+                taskId: "task",
+                status: "open",
+                appActionResults: [filing],
+              },
+            ],
+          },
+        };
+      if (input.ExpressionAttributeValues[":pk"] === "STATUS_SITES")
+        return { Items: [{ siteId: "one", name: "Sample" }] };
+      expect(input.FilterExpression).toContain("attribute_exists(#results)");
+      return {
+        Items: [
+          {
+            sk: "SF311_JOB#task#created",
+            status: "complete",
+            results: [history],
+          },
+          { sk: "SF311_JOB#task#edited", status: "failed", results: [filing] },
+        ],
+      };
+    });
+    const readCase = async () =>
+      JSON.parse((await invoke(get311Recovery, request)).body).cases[0];
+    expect((await readCase()).unavailableReason).toBeUndefined();
+    history.payload.tickets.push({
+      ...ticket,
+      serviceCode: "2.3.4",
+      sourceRequestId: "second",
+    });
+    const blocked = await readCase();
+    expect(blocked.unavailableReason).toBe("records");
+    expect(blocked.timeline).toHaveLength(1);
+  });
+
   it("reports blocked cases without listing ordinary pending jobs or disclosing locks", async () => {
     const request = event("compliance-supervisor,sf311-recovery");
     request.requestContext.authorizer.jwt.claims.sub = "sample";

@@ -311,7 +311,7 @@ function defaultReply(data, role, request) {
         capabilities: {
           manageAdminUsers: supervisor,
           createEntities: supervisor,
-          manageProviderManagers: supervisor,
+          manageProviderManagers: true,
           // admin-auth.js gives both admin roles Insights.
           viewInsights: true,
         },
@@ -473,8 +473,6 @@ const supervisorRoutes = [
   /^DELETE programs\/[^/]+\/users\/[^/]+$/,
   // admin-site-config.js
   /^PUT sites\/[^/]+\/(compliance-managers|deliberate-311)$/,
-  // admin-provider-managers.js: every route.
-  /^[A-Z]+ providers\/[^/]+\/(manager-memberships|manager-grants|grants|manager-enrollments)(\/|$)/,
   // admin-users.js: every admin-users route.
   /^[A-Z]+ admin-users(\/|$)/,
   // admin-site-imports.js: every route.

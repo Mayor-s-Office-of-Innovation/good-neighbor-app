@@ -174,6 +174,24 @@ export async function getSite() {
 
 const bindingKey = (siteId) => `bound:${siteId}`;
 
+/** Keep a discovered manager choice when a different general session
+ * refreshes or the user switches away. Full discovery owns removals.
+ * @param {IDBObjectStore} os @param {Record<string,any>} record */
+async function saveSessionBinding(os, record) {
+  const id = bindingKey(record.siteId);
+  if (record.physicalDeviceId && record.accessLevel === "general") {
+    const choice = await reqToPromise(os.get(id));
+    if (
+      choice?.physicalDeviceId === record.physicalDeviceId &&
+      choice.accessLevel === "manager" &&
+      choice.bindingId &&
+      choice.bindingId !== record.deviceId
+    )
+      return;
+  }
+  os.put({ ...record, id });
+}
+
 /** All site sessions saved on this device, including a legacy current-only binding. */
 export async function listBoundSites() {
   const records = await tx("site", "readonly", (os) =>
@@ -201,7 +219,7 @@ export async function activateSiteBinding(siteId) {
     if (!saved?.token || !saved?.refreshToken) return null;
     const selected = { ...saved, id: "current" };
     if (current?.siteId) {
-      os.put({ ...current, id: bindingKey(current.siteId) });
+      await saveSessionBinding(os, current);
     }
     os.put(selected);
     return selected;
@@ -253,10 +271,10 @@ export async function setSite(name, meta = {}) {
   await tx("site", "readwrite", async (os) => {
     const previous = await reqToPromise(os.get("current"));
     if (previous?.siteId && previous.siteId !== record.siteId) {
-      os.put({ ...previous, id: bindingKey(previous.siteId) });
+      await saveSessionBinding(os, previous);
     }
     os.put(record);
-    if (record.siteId) os.put({ ...record, id: bindingKey(record.siteId) });
+    if (record.siteId) await saveSessionBinding(os, record);
   });
   return record;
 }
@@ -305,12 +323,26 @@ export async function saveDiscoveredBindings(
           os.delete(record.id);
       }
     }
+    // A device can hold both a site grant and provider access. Resolve
+    // duplicates within this response only, so later downgrades still apply.
+    const preferred = new Map();
     for (const binding of bindings) {
       if (!binding?.siteId || !binding.bindingId) continue;
+      if (
+        preferred.get(binding.siteId)?.accessLevel === "manager" &&
+        binding.accessLevel !== "manager"
+      )
+        continue;
+      preferred.set(binding.siteId, binding);
+    }
+    for (const binding of preferred.values()) {
       const id = bindingKey(binding.siteId);
       const existing = await reqToPromise(os.get(id));
+      const sameBinding =
+        existing?.physicalDeviceId === physicalDeviceId &&
+        existing?.deviceId === binding.bindingId;
       os.put({
-        ...(existing || {}),
+        ...(sameBinding ? existing : {}),
         id,
         siteId: binding.siteId,
         name: binding.siteName || existing?.name || binding.siteId,
@@ -422,7 +454,7 @@ export async function saveSiteSettings(
   // record is gone or belongs to another site — a settings answer that
   // outlived a sign-out or site switch must not resurrect or rename it.
   return tx("site", "readwrite", (os) =>
-    reqToPromise(os.get("current")).then((stored) => {
+    reqToPromise(os.get("current")).then(async (stored) => {
       if (
         expectedSiteId &&
         (!stored ||
@@ -456,7 +488,7 @@ export async function saveSiteSettings(
         name: String(settings.name || current.name || "Your site").trim(),
       };
       os.put(record);
-      if (record.siteId) os.put({ ...record, id: bindingKey(record.siteId) });
+      if (record.siteId) await saveSessionBinding(os, record);
       return record;
     }),
   );
@@ -484,7 +516,7 @@ export async function clearSiteSession() {
  */
 export async function prepareRefreshAttempt(siteId, refreshToken) {
   return tx("site", "readwrite", (os) =>
-    reqToPromise(os.get("current")).then((current) => {
+    reqToPromise(os.get("current")).then(async (current) => {
       if (
         !current ||
         current.siteId !== siteId ||
@@ -495,7 +527,7 @@ export async function prepareRefreshAttempt(siteId, refreshToken) {
         return current.refreshAttempt.id;
       const refreshAttempt = { id: crypto.randomUUID(), refreshToken };
       os.put({ ...current, refreshAttempt });
-      os.put({ ...current, refreshAttempt, id: bindingKey(siteId) });
+      await saveSessionBinding(os, { ...current, refreshAttempt });
       return refreshAttempt.id;
     }),
   );
@@ -517,7 +549,7 @@ export async function updateSiteSession(
   // Read and write in one transaction: a site switch must not let a late
   // refresh overwrite the newly selected site's credentials.
   return tx("site", "readwrite", (os) =>
-    reqToPromise(os.get("current")).then((current) => {
+    reqToPromise(os.get("current")).then(async (current) => {
       if (
         !current ||
         current.siteId !== expectedSiteId ||
@@ -536,7 +568,7 @@ export async function updateSiteSession(
       };
       delete record.refreshAttempt;
       os.put(record);
-      os.put({ ...record, id: bindingKey(expectedSiteId) });
+      await saveSessionBinding(os, record);
       return record;
     }),
   );

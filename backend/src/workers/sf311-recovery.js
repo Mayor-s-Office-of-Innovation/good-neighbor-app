@@ -104,6 +104,8 @@ export async function executeRecovery({
     if (
       ticket.srNum ||
       ticket.creationState !== "rejected" ||
+      (Array.isArray(filing.payload?.resolvedServiceCodes) &&
+        filing.payload.resolvedServiceCodes.length > 1) ||
       task.actionOverride ||
       !current.appActions?.some((/** @type {any} */ a) =>
         sameAppAction(a, filing),

@@ -62,29 +62,76 @@ export function administratorView(users, state) {
   const statusFilter = state.adminUserStatusFilter || "all";
   const message = state.adminUserMessage || "";
   const directoryMode = state.adminUserDirectoryMode || "cognito";
-  const filteredUsers = users.filter(
-    (user) =>
-      statusFilter === "all" || adminUserLifecycleStatus(user) === statusFilter,
-  );
+  const roleFilter = state.adminUserRoleFilter || "all";
+  const search = state.adminUserSearch || "";
+  const label = escapeHtml(t("admin.users.search"));
   return `<section class="panel admin-accounts" aria-labelledby="administrators-title">
     <a class="site-back-link" href="/sites" data-route><wa-icon name="chevron-left" aria-hidden="true"></wa-icon> ${escapeHtml(t("admin.breadcrumb.admin"))}</a>
     <div class="panel__head"><div><h1 id="administrators-title" tabindex="-1">Manage users</h1><p class="muted">Invite, suspend, reinstate, or manage user access.</p></div><button class="btn-primary" type="button" data-navigate="/administrators/new">${escapeHtml(t("admin.users.add"))}</button></div>
     ${directoryMode === "local" ? '<p class="admin-local-directory" role="note"><strong>Local test directory.</strong> Changes reset when the backend restarts, and no emails are sent.</p>' : ""}
     ${message ? `<p class="success admin-user-toast" role="status">${escapeHtml(message)}</p>` : ""}
     <div class="admin-user-filter">
-      <wa-select id="admin-user-status-filter" data-filter="userStatus" label="Filter by status" value="${escapeHtml(statusFilter)}">
-        <wa-option value="all">All statuses</wa-option>
-        <wa-option value="active">Active</wa-option>
-        <wa-option value="invited">Invited</wa-option>
-        <wa-option value="suspended">Suspended</wa-option>
-      </wa-select>
+      <div class="directory-search" role="search">
+        <div class="directory-search__controls">
+          <wa-input id="admin-user-search" type="search" maxlength="200" value="${escapeHtml(search)}" placeholder="${label}" pill with-clear><span slot="label" class="visually-hidden">${label}</span><wa-icon name="magnifying-glass" slot="start" aria-hidden="true"></wa-icon></wa-input>
+          <button class="btn-link" id="clear-admin-user-search" type="button" ${search ? "" : "hidden"}>${escapeHtml(t("admin.users.clear"))}</button>
+        </div>
+      </div>
+      <div class="directory-filters">
+        <wa-select id="admin-user-role-filter" data-filter="userRole" label="${escapeHtml(t("admin.users.role"))}" placeholder="${escapeHtml(t("admin.users.allRoles"))}" size="s" pill value="${escapeHtml(roleFilter)}">
+          <wa-option value="all">${escapeHtml(t("admin.users.allRoles"))}</wa-option>
+          <wa-option value="compliance-manager">${escapeHtml(t("admin.users.managerRole"))}</wa-option>
+          <wa-option value="compliance-supervisor">${escapeHtml(t("admin.users.supervisorRole"))}</wa-option>
+        </wa-select>
+        <wa-select id="admin-user-status-filter" data-filter="userStatus" label="${escapeHtml(t("admin.users.columnStatus"))}" placeholder="${escapeHtml(t("admin.users.allStatuses"))}" size="s" pill value="${escapeHtml(statusFilter)}">
+          <wa-option value="all">${escapeHtml(t("admin.users.allStatuses"))}</wa-option>
+          <wa-option value="active">${escapeHtml(t("admin.users.statusActive"))}</wa-option>
+          <wa-option value="invited">${escapeHtml(t("admin.users.statusInvited"))}</wa-option>
+          <wa-option value="suspended">${escapeHtml(t("admin.users.statusSuspended"))}</wa-option>
+        </wa-select>
+      </div>
     </div>
-    <div class="table-wrap"><table class="admin-accounts__table" role="table"><thead><tr>${accountColumns.map((key) => `<th scope="col">${escapeHtml(t(key))}</th>`).join("")}</tr></thead><tbody>
-      ${filteredUsers.map(adminUserRow).join("")}
-    </tbody></table></div>
-    ${filteredUsers.length ? "" : '<p class="empty-state">No administrators match this status.</p>'}
+    <div id="admin-user-results">${adminUserResults(users, state)}</div>
     ${adminRoleHelpDialog()}
   </section>`;
+}
+
+function userName(user) {
+  return user.name || [user.firstName, user.lastName].filter(Boolean).join(" ");
+}
+
+// Older accounts may have only a display name, or only an email address.
+function surname(user) {
+  return user.lastName?.trim() || user.name?.trim().split(/\s+/).at(-1) || "";
+}
+
+export function adminUserResults(users, state) {
+  const query = state.adminUserSearch?.trim().toLocaleLowerCase() || "";
+  const filteredUsers = users
+    .filter(
+      (user) =>
+        (state.adminUserStatusFilter === "all" ||
+          adminUserLifecycleStatus(user) === state.adminUserStatusFilter) &&
+        (state.adminUserRoleFilter === "all" ||
+          user.role === state.adminUserRoleFilter) &&
+        [userName(user), user.email || user.username].some((value) =>
+          value?.toLocaleLowerCase().includes(query),
+        ),
+    )
+    .sort((a, b) => {
+      const left = surname(a),
+        right = surname(b);
+      return (
+        Number(!left) - Number(!right) ||
+        left.localeCompare(right) ||
+        userName(a).localeCompare(userName(b)) ||
+        (a.email || a.username).localeCompare(b.email || b.username)
+      );
+    });
+  return `<div class="table-wrap"><table class="admin-accounts__table" role="table"><thead><tr>${accountColumns.map((key) => `<th scope="col">${escapeHtml(t(key))}</th>`).join("")}</tr></thead><tbody>
+      ${filteredUsers.map(adminUserRow).join("")}
+    </tbody></table></div>
+    ${filteredUsers.length ? "" : `<p class="empty-state" role="status">${escapeHtml(t("admin.users.noMatches"))}</p>`}`;
 }
 
 export function newAdministratorView(state) {
@@ -165,7 +212,7 @@ function adminUserRow(user) {
             ? action("reset", "admin.users.resetPassword")
             : "") + action("suspend", "admin.users.suspend");
   return `<tr>
-    <td>${escapeHtml(user.name || "—")}</td>
+    <td>${escapeHtml(userName(user) || "—")}</td>
     <td>${escapeHtml(account)}</td>
     <td class="admin-user-role" data-label="${escapeHtml(t("admin.users.role"))}"><wa-select label="${escapeHtml(t("admin.users.roleFor", { account }))}" data-admin-role data-username="${username}" value="${escapeHtml(user.role)}"><wa-option value="compliance-manager">${escapeHtml(t("admin.users.managerRole"))}</wa-option><wa-option value="compliance-supervisor">${escapeHtml(t("admin.users.supervisorRole"))}</wa-option></wa-select></td>
     <td data-label="${escapeHtml(t("admin.users.columnStatus"))}">${escapeHtml(statusKey ? t(statusKey) : status)}</td>
@@ -198,6 +245,10 @@ function adminRoleHelpDialog() {
 
 function adminUserLifecycleStatus(user) {
   if (user.lifecycleStatus) return user.lifecycleStatus;
-  if (user.enabled === false) return "suspended";
-  return user.status === "FORCE_CHANGE_PASSWORD" ? "invited" : "active";
+  if (user.enabled === false || user.status === "suspended") return "suspended";
+  return ["FORCE_CHANGE_PASSWORD", "UNCONFIRMED", "invited"].includes(
+    user.status,
+  )
+    ? "invited"
+    : "active";
 }

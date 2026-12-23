@@ -1,3 +1,4 @@
+import { notifyAdmin } from "../../action-feedback.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml } from "../../dom.js";
 
@@ -63,7 +64,7 @@ export function sync311Batch(root, state) {
   const sync = () => {
     if (!header.isConnected) return;
     const drafts = [...batch.drafts.values()];
-    header.innerHTML = `<div role="status">${batch.saved ? escapeHtml(t("admin.batch311.saved", { count: batch.saved })) : ""}</div>
+    header.innerHTML = `<div role="status">${batch.saved ? escapeHtml(t(batch.saved === 1 ? "admin.batch311.savedOne" : "admin.batch311.saved", { count: batch.saved })) : ""}</div>
       ${
         drafts.length
           ? `<div class="site-311-banner"><p role="status">${escapeHtml(t("admin.batch311.unsaved", { count: drafts.length }))}</p>
@@ -191,12 +192,19 @@ export async function click311Batch(root, state, api, catalog, target) {
     batch.refresh?.();
     header.querySelector("[data-save-311]")?.focus();
   } else if (target.hasAttribute("data-save-311")) {
+    if (batch.saving) return;
     await save311Batch(
       batch,
       api,
       (site) => catalog.updateSite(site.siteId, site),
       () => batch.refresh?.(),
     );
+    if (batch.saved)
+      notifyAdmin(
+        batch.saved === 1 ? "admin.batch311.savedOne" : "admin.batch311.saved",
+        "success",
+        { count: batch.saved },
+      );
     header
       .querySelector("[data-save-311]:not([disabled]), [data-review-311]")
       ?.focus();

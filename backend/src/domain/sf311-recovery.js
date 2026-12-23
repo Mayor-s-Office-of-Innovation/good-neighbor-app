@@ -34,10 +34,30 @@ export function blocksRecovery(job) {
 
 export const queuedDecisions = ["retry", "photo", "resolve", "cancel"];
 
+/** @param {Row} ticket @param {Row} other */
+function sameCreation(ticket, other) {
+  return Boolean(
+    other &&
+      !isSimulated311Ticket(other) &&
+      other.sourceRequestId === ticket.sourceRequestId &&
+      other.serviceCode === ticket.serviceCode &&
+      (other.responsibleAgency == null ||
+        String(other.responsibleAgency) === GOOD_NEIGHBOR_AGENCY),
+  );
+}
+
 /** Only one unambiguous silent filing may be changed at a time. Retain
  * unrelated or conflicting checkpoints for investigation instead of guessing.
- * @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock */
-export function recoveryOptions(task, jobs, lock, testSite = false) {
+ * @param {Row | undefined} task @param {Row[]} jobs @param {Row} lock
+ * @param {boolean} [testSite] @param {Row[]} [history] @param {(Row|undefined)[]} [links] */
+export function recoveryOptions(
+  task,
+  jobs,
+  lock,
+  testSite = false,
+  history = [],
+  links = [],
+) {
   const actions = ["defer"];
   const review = {
     actions,
@@ -71,23 +91,43 @@ export function recoveryOptions(task, jobs, lock, testSite = false) {
   if (
     filings.length !== 1 ||
     filing.payload?.executionTrigger !== "task_created" ||
-    filing.payload?.tickets?.length !== 1 ||
-    filing.payload.resolvedServiceCodes?.length > 1
+    !Array.isArray(filing.payload?.tickets) ||
+    filing.payload.tickets.length !== 1
   )
     return review;
   const ticket = filing.payload.tickets[0];
   if (
+    !ticket ||
     isSimulated311Ticket(ticket) ||
     String(ticket.responsibleAgency) !== GOOD_NEIGHBOR_AGENCY ||
     !/^\d+(?:\.\d+)+$/.test(ticket.serviceCode) ||
     !ticket.sourceRequestId
   )
     return review;
+  // Completed checkpoints can predate a link or attachment update. Compare
+  // creation identity only, without requiring the old delivery state to match.
+  for (const job of history) {
+    for (const result of job.results || []) {
+      if (result.code !== "create_311_ticket") continue;
+      const prior = result.payload?.tickets ?? [];
+      if (
+        !Array.isArray(prior) ||
+        prior.length > 1 ||
+        (result.externalId && String(result.externalId) !== ticket.srNum)
+      )
+        return review;
+      for (const t of prior) {
+        if (!sameCreation(ticket, t) || (t.srNum && t.srNum !== ticket.srNum))
+          return review;
+      }
+    }
+  }
   const records = [
     ...task.appActionResults,
     ...jobs.flatMap((j) => j.results || []),
     ...(lock.results || []),
   ];
+  let multipleCodes = false;
   for (const r of records) {
     if (
       r.code === "close_311_ticket" &&
@@ -98,16 +138,22 @@ export function recoveryOptions(task, jobs, lock, testSite = false) {
     )
       return review;
     if (r.code !== "create_311_ticket") continue;
+    const tickets = r.payload?.tickets ?? [];
+    if (!Array.isArray(tickets) || tickets.length > 1) return review;
+    const codes = r.payload?.resolvedServiceCodes;
+    if (codes?.length > 1) {
+      if (!Array.isArray(codes) || !codes.includes(ticket.serviceCode))
+        return review;
+      multipleCodes = true;
+    }
     if (
       !sameAppAction(r, filing) ||
       (r.externalId && String(r.externalId) !== String(ticket.srNum))
     )
       return review;
-    for (const t of r.payload?.tickets || []) {
+    for (const t of tickets) {
       if (
-        isSimulated311Ticket(t) ||
-        t.serviceCode !== ticket.serviceCode ||
-        t.sourceRequestId !== ticket.sourceRequestId ||
+        !sameCreation(ticket, t) ||
         t.srNum !== ticket.srNum ||
         t.creationState !== ticket.creationState ||
         recoveryVersion(t.attachments || []) !==
@@ -115,6 +161,34 @@ export function recoveryOptions(task, jobs, lock, testSite = false) {
       )
         return review;
     }
+  }
+  // The classifier saves its full plan before the first City call. Only the
+  // recorded pending attempt can be linked; never replay the remaining codes.
+  if (multipleCodes && ticket.srNum) {
+    // Closure attempts replace recoveryId and complete the link follow-up.
+    // Its saved filing remains evidence for this specific ticket and SR.
+    const linked =
+      links.some(
+        (audit) =>
+          audit &&
+          audit.srNum === ticket.srNum &&
+          audit.serviceCode === ticket.serviceCode &&
+          audit.sourceRequestId === ticket.sourceRequestId,
+      ) ||
+      [...jobs, ...history].some(
+        (j) =>
+          j.failureReason === "linked_review_closure" &&
+          j.recoveryAction === "link" &&
+          j.results?.some((/** @type {Row} */ result) => {
+            if (result.code !== "create_311_ticket") return false;
+            const saved = result.payload?.tickets?.[0];
+            return sameCreation(ticket, saved) && saved.srNum === ticket.srNum;
+          }),
+      );
+    if (!linked || (!ended && !deleted) || ticket.creationState) return review;
+  } else if (multipleCodes) {
+    if (ticket.creationState !== "pending") return review;
+    return { actions: [...actions, "link"], ticket };
   }
   if (!ticket.srNum) {
     if (!["pending", "rejected"].includes(ticket.creationState)) return review;

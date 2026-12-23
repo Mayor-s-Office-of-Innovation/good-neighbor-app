@@ -64,7 +64,7 @@ export const siteRecordActions = {
     const select = form.querySelector(
       'wa-select[name="deliberate-311-enabled"]',
     );
-    const feedback = actionFeedback("admin.toast.siteSaved");
+    const feedback = actionFeedback("admin.batch311.savedOne");
     return withSaveFeedback(
       form,
       async () => {

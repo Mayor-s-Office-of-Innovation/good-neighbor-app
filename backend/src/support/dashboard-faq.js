@@ -68,7 +68,7 @@ export const dashboardSources = [
   [
     "14",
     "How do I manage a Provider Manager?",
-    "Compliance supervisors can open Provider managers under Manage or open the Provider record. Verify the Provider and the person's membership before issuing or revoking enrollment. Provider Manager enrollment applies to the Provider's active Sites.",
+    "Compliance managers and supervisors can open Provider managers under Manage or open the Provider record. Verify the Provider and the person's membership before issuing or revoking enrollment. Provider Manager enrollment applies to the Provider's active Sites.",
   ],
   [
     "15",

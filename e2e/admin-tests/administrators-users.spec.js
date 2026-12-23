@@ -1,4 +1,5 @@
-import { test, expect, mockAdmin, settle } from "./admin-mock.js";
+import AxeBuilder from "@axe-core/playwright";
+import { test, expect, gate, mockAdmin, settle } from "./admin-mock.js";
 import { setControl } from "./directory-helpers.js";
 import { t } from "../helpers/i18n.js";
 
@@ -77,4 +78,64 @@ test("the profile saves changed names and shows the result", async ({
     lastName: "Manager",
     phoneExtension: "",
   });
+});
+
+test("user directory controls retain keyboard focus and have accessible labels", async ({
+  page,
+}) => {
+  await mockAdmin(page);
+  await page.goto("/administrators");
+  const search = page.getByRole("searchbox", { name: t("admin.users.search") });
+  await search.focus();
+  await page.keyboard.type("DANA");
+  await expect(search).toBeFocused();
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await page.keyboard.press("Tab");
+  await page
+    .getByRole("button", { name: t("admin.users.clear"), exact: true })
+    .press("Enter");
+  await expect(search).toBeFocused();
+  await expect(page.locator("tbody tr")).toHaveCount(2);
+  const audit = await new AxeBuilder({ page })
+    .include(".admin-user-filter")
+    .analyze();
+  expect(
+    audit.violations.flatMap((v) => v.nodes.map((node) => [v.id, node.html])),
+  ).toEqual([]);
+});
+
+test("search keeps a pending re-invitation disabled and survives the refresh", async ({
+  page,
+}) => {
+  const api = await mockAdmin(page);
+  const held = gate();
+  api.on("POST", /reinvite$/, async () => {
+    await held.promise;
+    return { json: {} };
+  });
+  await page.goto("/administrators");
+  const button = page.locator('[data-admin-user-action="reinvite"]');
+  await button.click();
+  const search = page.getByRole("searchbox", { name: t("admin.users.search") });
+  await search.fill("el");
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  const refresh = gate();
+  api.on("GET", /^admin-users$/, async () => {
+    await refresh.promise;
+    return undefined;
+  });
+  held.release();
+  await expect.poll(() => api.calls("GET", /^admin-users$/).length).toBe(2);
+  await page.keyboard.type("i");
+  await search.press("ArrowLeft");
+  refresh.release();
+  await expect(button).toBeEnabled();
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await expect(search).toHaveValue("ei");
+  await page.keyboard.type("l");
+  await expect(search).toHaveValue("eli");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  expect(api.calls("POST", /reinvite$/)).toHaveLength(1);
 });
