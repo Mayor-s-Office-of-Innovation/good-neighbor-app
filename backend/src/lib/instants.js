@@ -31,7 +31,10 @@ export function parseInstant(value) {
     !Number.isFinite(instant.getTime())
   )
     return "";
-  return instant.toISOString();
+  const iso = instant.toISOString();
+  // An offset can carry year 0000 or 9999 over the edge, where the ISO form
+  // grows a sign and two digits and no longer sorts or parses as an instant.
+  return iso.length === 24 ? iso : "";
 }
 
 /**
