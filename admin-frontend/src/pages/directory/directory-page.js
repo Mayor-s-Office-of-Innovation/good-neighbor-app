@@ -57,7 +57,10 @@ export class DirectoryPage extends HTMLElement {
   }
 
   connectedCallback() {
-    this.stopListening = listenForControls(this, directoryEvents);
+    this.stopListening = listenForControls(this, directoryEvents, [
+      "cancel",
+      "close",
+    ]);
     this.render();
   }
 

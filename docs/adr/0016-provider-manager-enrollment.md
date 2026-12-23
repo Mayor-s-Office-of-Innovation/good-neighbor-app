@@ -5,7 +5,26 @@
 Accepted (2026-10-13). Extends
 [ADR 0015](./0015-device-bindings-and-manager-enrollment.md).
 
-## Context
+## December 2026 amendment
+
+This amendment supersedes the transaction size limit and fixed Site list below.
+Redemption creates the enrollment and initial Site session together. Online discovery
+checks current ownership and exposes the Provider’s other active Sites on startup and
+when the app returns to the foreground. Existing enrollments use the same path without
+a migration. A live binding on the enrolled device is required.
+
+First selection persists the additional binding with the original expiration and a
+stable ID for that enrollment and Site. Conditional writes prevent replacing a revoked
+or suspended binding. The original Site list protects older random binding IDs from
+being recreated. Revocation of the enrollment root invalidates every derived session,
+including those created after redemption. Grant history retains the count at redemption.
+The device list and training checks use Device activity, including token refreshes.
+A live sibling on that same enrollment can open a fresh session for a previously idle
+Site or one that returned to the Provider. The replacement invalidates old sessions
+and keeps the original expiration. Site credential resets still require re-enrollment.
+Revocation closes the root before retiring all linked records in retryable batches.
+
+## Original context
 
 Some Provider Managers work across every Site operated by one Provider. Issuing
 and redeeming a separate Site link is error-prone, while granting access from a
@@ -15,9 +34,9 @@ those Site boundaries.
 
 ## Decision
 
-- Only a Compliance Supervisor may create, update, deactivate, reinstate, or
-  enroll a Provider Manager. A Compliance Manager has no provider-wide
-  lifecycle or enrollment capability.
+- Compliance Managers and Compliance Supervisors may create, update, transfer,
+  deactivate, reinstate, or enroll a Provider Manager. This provider-wide
+  permission is independent of assigned Site administration.
 - A provider enrollment link is valid for 24 hours and is single use. Its
   redemption resolves the Provider's active Sites at redemption time, not at
   issuance time.
@@ -34,7 +53,7 @@ those Site boundaries.
   revalidate the membership and the Site's current Provider relationship. A
   Site that leaves the Provider therefore stops authorizing immediately.
 - Deactivation advances the Provider membership generation, invalidating every
-  derived binding. Reinstatement does not restore old bindings. A Supervisor
+  derived binding. Reinstatement does not restore old bindings. Either compliance role
   may also revoke one provider enrollment, atomically revoking all of its Site
   binding projections.
 - Enrollment history uses a directly addressable root for revocation. Admin

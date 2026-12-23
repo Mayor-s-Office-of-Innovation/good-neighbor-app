@@ -15,7 +15,11 @@ const views = [
   ].map((page) => [page, "/" + page, "q=Example"]),
   ["training-progress", "/training?view=progress", "q=Example"],
   ["status-checks", "/system-status/checks", "state=finished"],
-  ["administrators", "/administrators", "userStatus=suspended"],
+  [
+    "administrators",
+    "/administrators",
+    "userStatus=suspended&userRole=compliance-manager&q=sample",
+  ],
   ["insights", "/insights", "show=all"],
   [
     "insights-site",

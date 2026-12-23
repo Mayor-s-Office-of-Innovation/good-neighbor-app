@@ -198,6 +198,26 @@ describe("summarizeCheckDays", () => {
     expect(totals).toMatchObject({ possible: 3, completed: 1, missed: 2 });
   });
 
+  it("uses the Pacific finish day for a legacy check without a start, even if it syncs later", () => {
+    const { days, totals } = summarizeCheckDays({
+      checks: [
+        {
+          checkId: "legacy",
+          status: "completed",
+          completedAt: "2026-09-29T06:59:59.999Z", // Sep 28, 23:59 PDT
+          receivedAt: "2026-09-29T15:00:00.000Z",
+        },
+        completed("exempt", "2026-09-29T16:00:00.000Z"),
+      ],
+      dayKeys: ["2026-09-28", "2026-09-29"],
+      today,
+      requirement: { ...THREE_A_DAY, periodEnd: "2026-09-28" },
+    });
+    expect(days[0]).toMatchObject({ checkIds: ["legacy"], status: "partial" });
+    expect(days[1]).toMatchObject({ checkIds: ["exempt"], status: "exempt" });
+    expect(totals).toMatchObject({ recorded: 2, completed: 1, missed: 2 });
+  });
+
   it("judges each day by the terms version in force then", () => {
     // Cadence 2 through Sep 28, then 3 from Sep 29; the projection only
     // knows the current cadence.

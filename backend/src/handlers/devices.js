@@ -1,3 +1,4 @@
+import { activeEnrollment } from "../lib/provider-enrollment.js";
 // Device registration and refresh. Tokens are scoped to a Site and managed
 // device; optional sid selects an independent browser-container session.
 // Legacy refresh is single-use. A durable attempt ID enables bounded recovery
@@ -471,6 +472,8 @@ export async function bindingLifecycleValid(
       Number(device.providerAccessGeneration ?? 0) !==
         Number(site.providerAccessGeneration ?? 0)
     )
+      return false;
+    if (device.providerEnrollmentId && !(await activeEnrollment(device)))
       return false;
     const [providerResult, membership] = await Promise.all([
       ddb.send(

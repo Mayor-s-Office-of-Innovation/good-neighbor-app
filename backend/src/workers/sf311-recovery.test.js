@@ -93,6 +93,18 @@ it.each([
     expect(attach).not.toHaveBeenCalled();
   },
 );
+it("refuses a multi-code retry even with matching task and result snapshots", async () => {
+  const ctx = fixture();
+  Object.assign(ctx.results[0].payload, {
+    resolvedServiceCodes: [serviceCode, "2.3.4"],
+  });
+  ctx.job.expectedTask = recoveryVersion(ctx.task);
+  ctx.job.expectedResults = recoveryVersion(ctx.results);
+  await expect(executeRecovery(ctx)).rejects.toThrow("recovery_changed");
+  expect(execute).not.toHaveBeenCalled();
+  expect(ctx.checkpoint).not.toHaveBeenCalled();
+});
+
 it("pins a retry to the saved code and restores classifier identity", async () => {
   const result = await executeRecovery(fixture());
   expect(execute.mock.calls[0][0][0].payload.serviceCodeOrAction).toBe(

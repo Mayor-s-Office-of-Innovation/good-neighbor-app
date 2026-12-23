@@ -94,6 +94,12 @@ describe("pacificDayStartIso", () => {
 });
 
 describe("pacificWallTimeIso", () => {
+  it("preserves one millisecond after Pacific midnight", () => {
+    expect(pacificWallTimeIso("2026-07-01", 1)).toBe(
+      "2026-07-01T07:00:00.001Z",
+    );
+  });
+
   it("converts local noon on the fall-back day to the standard-time instant", () => {
     expect(pacificWallTimeIso("2026-11-01", 12 * 3_600_000)).toBe(
       "2026-11-01T20:00:00.000Z",

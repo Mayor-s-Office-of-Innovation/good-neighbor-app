@@ -56,7 +56,7 @@ const openProviderPage = (path, options = {}) =>
 const openManagerDirectory = (path, options = {}) =>
   mountPage("admin-directory-page", path, {
     calls: [
-      /^GET providers\/[^/]+\/manager-memberships$/,
+      /^(GET|POST) providers\/[^/]+\/manager-memberships$/,
       // A search in the URL reads the manager directory, which makes these calls.
       /^GET programs\/[^/]+$/,
       /^GET sites\/[^/]+\/manager-memberships$/,
@@ -79,7 +79,7 @@ const fillIn = (scope, name, value) =>
   fill(`${scope} wa-input[name='${name}']`, value);
 
 async function fillNewManager() {
-  await click("#add-provider-manager");
+  await click("[data-add-provider-manager]");
   await fillIn(dialogForm, "provider-manager-first-name", "Jordan");
   await fillIn(dialogForm, "provider-manager-last-name", "Sample");
   await fillIn(dialogForm, "provider-manager-email", "jordan@example.org");
@@ -543,11 +543,20 @@ test("the provider manager directory lists, searches and links managers", async 
   assert.ok(pageText().includes(t("admin.providerManagers.none")));
 });
 
-test("a compliance manager cannot open the provider manager list", async () => {
-  await openManagerDirectory("/provider-managers", {
+test("a compliance manager can read the roster, create a manager and open the editor", async () => {
+  const { api } = await openManagerDirectory("/provider-managers", {
     role: "compliance-manager",
+    setup: (api) =>
+      api.on("POST", managers, { json: { manager: { membershipId: "m9" } } }),
   });
-  assert.equal(url(), "/sites");
+  assert.equal(api.calls("GET", managers).length, 1);
+  await fillNewManager();
+  await fill(`${dialogForm} wa-select[name="provider-id"]`, "v1");
+  await click(`${dialogForm} button[type='submit']`);
+  assert.equal(api.calls("POST", managers)[0].body.email, "jordan@example.org");
+  assert.ok(missing("#add-provider-manager-dialog[open]"));
+  assert.ok(toastText().includes(t("admin.toast.providerManagerCreated")));
+  assert.equal(url(), "/provider-managers/v1/m9");
 });
 
 test("a directory of one manager counts one, and a sparse reply adds none", async () => {

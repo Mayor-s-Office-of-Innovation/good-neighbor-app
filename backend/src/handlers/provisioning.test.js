@@ -1,6 +1,7 @@
 import { URLSearchParams } from "node:url";
 import { createHash } from "node:crypto";
 import {
+  BatchGetCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -1490,6 +1491,16 @@ function seedSite() {
 /** @param {any} command */
 async function table(command) {
   const { input } = command;
+  if (command instanceof BatchGetCommand) {
+    const keys = input.RequestItems["provisioning-test"].Keys;
+    return {
+      Responses: {
+        "provisioning-test": keys
+          .map((/** @type {Record<string, string>} */ k) => rows.get(key(k)))
+          .filter(Boolean),
+      },
+    };
+  }
   if (command instanceof GetCommand) return { Item: rows.get(key(input.Key)) };
   if (command instanceof PutCommand) {
     rows.set(key(input.Item), input.Item);

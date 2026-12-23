@@ -289,15 +289,17 @@ test("a provider list that fails to reload after deactivation shows the error", 
   assert.equal(pageError(), t("admin.toast.requestFailed"));
 });
 
-test("a compliance manager sees provider details without management tools", async () => {
+test("a compliance manager can manage provider access but cannot deactivate the provider", async () => {
   const { api } = await openProviderPage("/providers/v1?section=access", {
     role: "compliance-manager",
   });
   assert.equal(title(), "Example Provider");
-  assert.ok(missing("a[href$='section=access']"));
-  assert.ok(missing("#add-provider-manager"));
+  assert.ok(!missing("a[href$='section=access']"));
   assert.ok(missing("[data-deactivate-provider]"));
-  assert.deepEqual(api.calls("GET", /manager-memberships|grants|^people$/), []);
+  assert.equal(
+    api.calls("GET", /manager-memberships|grants|^people$/).length,
+    3,
+  );
 });
 
 test("creating a provider opens its record", async () => {
@@ -474,6 +476,7 @@ test("empty list replies after adopting or deactivating leave empty lists", asyn
 test("a compliance manager can't rename a provider or add or create its Programs", async () => {
   await openProviderPage("/providers/v1", { role: "compliance-manager" });
   assert.equal(title(), "Example Provider");
+  assert.ok(!missing("#add-provider-manager"));
   // Renaming is supervisor-only on the server, so the form isn't offered.
   assert.ok(missing("#provider-details-form"));
   assert.ok(missing("#provider-program-form"));

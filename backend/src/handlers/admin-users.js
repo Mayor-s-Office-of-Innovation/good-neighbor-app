@@ -897,6 +897,7 @@ function publicUser(user, role) {
     username: user.Username ?? "",
     subject: attrs.sub ?? "",
     email: attrs.email ?? user.Username ?? "",
+    lastName: attrs.family_name ?? "",
     name:
       attrs.name ??
       [attrs.given_name, attrs.family_name].filter(Boolean).join(" ") ??

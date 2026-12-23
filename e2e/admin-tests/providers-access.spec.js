@@ -46,3 +46,43 @@ test("emailing a link invitation reports delivery accepted", async ({
     deliveryMode: "link",
   });
 });
+
+test("a failed revocation can resume cleanup after reload", async ({
+  page,
+}) => {
+  const data = providerData();
+  const [done, pending] = data.providerEnrollments;
+  done.status = "revoked";
+  const api = await mockAdmin(page, { data });
+  const revoke = /^providers\/v1\/manager-enrollments\/e2\/revoke$/;
+  api.on("POST", revoke, () => {
+    if (!pending.cleanupPending) {
+      pending.status = "revoked";
+      pending.cleanupPending = true;
+      return { status: 500, json: { error: "revoke_failed" } };
+    }
+    pending.cleanupPending = false;
+    return { json: { revoked: true } };
+  });
+  await page.goto("/providers/v1?section=access");
+  const button = page.locator("[data-revoke-provider-enrollment='e2']");
+  await button.click();
+  await expect.poll(() => pending.cleanupPending).toBe(true);
+  await page.reload();
+  await expect(page.locator("[data-revoke-provider-enrollment]")).toHaveCount(
+    1,
+  );
+  await expect(
+    page.getByText(t("admin.providerManagers.cleanupPending")),
+  ).toBeVisible();
+  await expect(button).toHaveAccessibleName(
+    t("admin.providerManagers.retryCleanup"),
+  );
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByText(t("admin.providerManagers.noDevices")),
+  ).toBeVisible();
+  await expect(button).toHaveCount(0);
+  expect(api.calls("POST", revoke)).toHaveLength(2);
+});

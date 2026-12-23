@@ -193,7 +193,7 @@ function siteEditor(state) {
 function siteDeliberate311View(state) {
   if (state.capabilities.createEntities !== true || !state.site) return "";
   const enabled = state.site.deliberate311ProductionEnabled !== false;
-  return `<section class="subsection" aria-labelledby="site-deliberate-311-title">
+  return `<section aria-labelledby="site-deliberate-311-title">
     <h2 id="site-deliberate-311-title">${escapeHtml(t("admin.sites.deliberate311.title"))}</h2>
     <form id="site-deliberate-311-form" class="site-details-form" data-dirty-form aria-labelledby="site-deliberate-311-title">
       <div class="form-grid form-grid--one">

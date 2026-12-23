@@ -1,3 +1,4 @@
+import { reflectEnrollmentRevocations } from "../lib/provider-enrollment.js";
 import { cancelPendingSiteGrants } from "../lib/pending-site-grants.js";
 import { getPerson } from "../lib/people.js";
 import { queryAllItems } from "../lib/query-all-items.js";
@@ -565,7 +566,7 @@ export const revokeAllSiteDeviceBindings = (event) =>
                 TableName: tableName,
                 Key: { pk: `SITE#${siteId}`, sk: "#META" },
                 UpdateExpression:
-                  "SET siteCredentialGeneration = :next, updatedAt = :now",
+                  "SET siteCredentialGeneration = :next, siteCredentialResetAt = :now, updatedAt = :now",
                 ConditionExpression:
                   "attribute_exists(pk) AND (attribute_not_exists(siteCredentialGeneration) OR siteCredentialGeneration = :current)",
                 ExpressionAttributeValues: {
@@ -700,51 +701,12 @@ async function loadPhysicalDevicePreview(tableName, physicalDeviceId) {
   ]);
   const physical = physicalResult.Item;
   if (!physical) return null;
-  const resolved = await Promise.all(
-    pointerPage.items.map(async (pointer) => {
-      const [bindingResult, siteResult] = await Promise.all([
-        ddb.send(
-          new GetCommand({
-            TableName: tableName,
-            Key: {
-              pk: `SITE#${pointer.siteId}`,
-              sk: `DEVICE_BINDING#${pointer.bindingId}`,
-            },
-            ConsistentRead: true,
-          }),
-        ),
-        ddb.send(
-          new GetCommand({
-            TableName: tableName,
-            Key: { pk: `SITE#${pointer.siteId}`, sk: "#META" },
-          }),
-        ),
-      ]);
-      const binding = bindingResult.Item;
-      if (
-        !binding ||
-        binding.status === "revoked" ||
-        binding.physicalDeviceId !== physicalDeviceId
-      ) {
-        return null;
-      }
-      return {
-        binding,
-        siteName: String(siteResult.Item?.name ?? pointer.siteId),
-      };
-    }),
-  );
-  /** @type {Array<{binding:Record<string, any>, siteName:string}>} */
-  const bindings = [];
-  for (const entry of resolved) {
-    if (entry) bindings.push(entry);
-  }
   return {
     physicalDeviceId,
     label: String(physical.label || "Unnamed device"),
     status: String(physical.status || "active"),
     bindingLimitExceeded: pointerPage.bindingLimitExceeded,
-    bindings,
+    bindings: pointerPage.items,
   };
 }
 
@@ -773,8 +735,46 @@ async function queryPhysicalBindingPointers(tableName, physicalDeviceId) {
         ...(ExclusiveStartKey ? { ExclusiveStartKey } : {}),
       }),
     );
+    const resolved = await Promise.all(
+      (page.Items ?? [])
+        .filter((pointer) => pointer.status !== "revoked")
+        .map(async (pointer) => {
+          const [bindingResult, siteResult] = await Promise.all([
+            ddb.send(
+              new GetCommand({
+                TableName: tableName,
+                Key: {
+                  pk: `SITE#${pointer.siteId}`,
+                  sk: `DEVICE_BINDING#${pointer.bindingId}`,
+                },
+                ConsistentRead: true,
+              }),
+            ),
+            ddb.send(
+              new GetCommand({
+                TableName: tableName,
+                Key: { pk: `SITE#${pointer.siteId}`, sk: "#META" },
+              }),
+            ),
+          ]);
+          const binding = bindingResult.Item;
+          if (
+            !binding ||
+            binding.status === "revoked" ||
+            binding.physicalDeviceId !== physicalDeviceId
+          ) {
+            return null;
+          }
+          return {
+            binding,
+            siteName: String(siteResult.Item?.name ?? pointer.siteId),
+          };
+        }),
+    );
+    const present = resolved.filter((entry) => entry !== null);
+    await reflectEnrollmentRevocations(present.map((entry) => entry.binding));
     items.push(
-      ...(page.Items ?? []).filter((pointer) => pointer.status !== "revoked"),
+      ...present.filter((entry) => entry.binding.status !== "revoked"),
     );
     if (items.length > MAX_PHYSICAL_BINDINGS) {
       return {

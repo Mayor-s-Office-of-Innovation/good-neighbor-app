@@ -63,13 +63,39 @@ test("provider-wide device revocation keeps manager assignments intact", async (
   ]);
 });
 
+test("bulk removal tries live devices before cleanup and continues after each failure", async () => {
+  const calls = [];
+  const api = {
+    listProviderManagers: async () => ({
+      enrollments: [
+        { enrollmentId: "pending", status: "revoked", cleanupPending: true },
+        { enrollmentId: "first", status: "active" },
+        { enrollmentId: "second", status: "partially_revoked" },
+        { enrollmentId: "last", status: "revoked", cleanupPending: true },
+        { enrollmentId: "done", status: "revoked" },
+      ],
+    }),
+    revokeProviderManagerEnrollment: async (_, id) => {
+      calls.push(id);
+      if (id === "first" || id === "pending") throw new Error(id);
+    },
+  };
+  await assert.rejects(revokeProviderDevices(api, "p"), /first/);
+  assert.deepEqual(calls, ["first", "second", "pending", "last"]);
+});
+
 test("individual removal retains the record and revokes only its devices after unlinking", async () => {
   const calls = [];
   const api = {
     deactivateProviderManager: async (p, m) => calls.push(["unlink", p, m]),
     listProviderManagers: async () => ({
       enrollments: [
-        { enrollmentId: "a", membershipId: "m1", status: "active" },
+        {
+          enrollmentId: "a",
+          membershipId: "m1",
+          status: "revoked",
+          cleanupPending: true,
+        },
         { enrollmentId: "b", membershipId: "m2", status: "active" },
       ],
     }),
@@ -92,7 +118,12 @@ test("retry reloads remaining devices and does not swallow real failures", async
   const api = {
     listProviderManagers: async () => ({ enrollments: remaining }),
     revokeProviderManagerEnrollment: async (p, id) => {
-      if (id === "b" && fail) throw new Error("network");
+      if (id === "b" && fail) {
+        remaining = [
+          { enrollmentId: id, status: "revoked", cleanupPending: true },
+        ];
+        throw new Error("network");
+      }
       remaining = remaining.filter((row) => row.enrollmentId !== id);
     },
   };

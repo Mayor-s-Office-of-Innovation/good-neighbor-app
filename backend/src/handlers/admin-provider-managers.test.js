@@ -20,6 +20,7 @@ vi.mock("../integrations/email.js", () => ({
 }));
 
 const {
+  createProviderManager,
   createProviderManagerGrant,
   listProviderManagers,
   revokeProviderManagerEnrollment,
@@ -37,67 +38,43 @@ beforeEach(() => {
 });
 
 describe("Provider Manager administration", () => {
-  it("rejects a Compliance manager before reading provider data", async () => {
+  it("allows compliance managers to create a provider manager without issuing a grant", async () => {
+    const request = (extra = {}) =>
+      event(
+        {
+          firstName: "Jordan",
+          lastName: "Sample",
+          email: "jordan@example.org",
+          phone: "4155550199",
+          ...extra,
+        },
+        { providerId: "provider-1" },
+        "compliance-manager",
+      );
+    send
+      .mockResolvedValueOnce({ Item: { providerId: "provider-1" } })
+      .mockResolvedValue({});
+    const result = await call(createProviderManager, request());
+    expect(result.statusCode).toBe(201);
+    expect(JSON.parse(String(result.body)).manager.email).toBe(
+      "jordan@example.org",
+    );
+    expect(sendProviderManagerEnrollmentEmail).not.toHaveBeenCalled();
+  });
+  it("rejects non-admin callers before reading provider data", async () => {
     const response = await call(
       listProviderManagers,
-      event(undefined, { providerId: "provider-1" }, "compliance-manager"),
+      event(undefined, { providerId: "provider-1" }, "site-staff"),
     );
 
     expect(response.statusCode).toBe(403);
     expect(JSON.parse(String(response.body))).toEqual({
-      error: "supervisor_required",
+      error: "forbidden",
     });
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("rejects a grant when a Provider has more than 21 active Sites", async () => {
-    send
-      .mockResolvedValueOnce({
-        Item: { providerId: "provider-1", name: "Provider One" },
-      })
-      .mockResolvedValueOnce({
-        Items: [
-          {
-            membershipId: "membership-1",
-            status: "active",
-            generation: 2,
-            name: "Alex Rivera",
-            email: "alex@example.org",
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        Items: Array.from({ length: 22 }, (_, index) => ({
-          siteId: `site-${index + 1}`,
-          status: "active",
-        })),
-      })
-      .mockResolvedValueOnce({});
-
-    const response = await call(
-      createProviderManagerGrant,
-      event(
-        { membershipId: "membership-1" },
-        { providerId: "provider-1" },
-        "compliance-supervisor",
-      ),
-    );
-
-    expect(response.statusCode).toBe(409);
-    expect(JSON.parse(String(response.body))).toEqual({
-      error: "provider_site_limit_exceeded",
-      siteCount: 22,
-      limit: 21,
-    });
-    expect(
-      send.mock.calls.some(
-        ([command]) => command instanceof TransactWriteCommand,
-      ),
-    ).toBe(false);
-    expect(sendProviderManagerEnrollmentEmail).not.toHaveBeenCalled();
-  });
-
-  it("counts every Site query page before enforcing the enrollment limit", async () => {
+  it("issues a grant across every page for more than 21 sites", async () => {
     send.mockImplementation(async (command) => {
       if (command instanceof GetCommand) {
         if (command.input.Key?.sk === "#META") {
@@ -141,6 +118,11 @@ describe("Provider Manager administration", () => {
           };
         }
       }
+      if (
+        command instanceof TransactWriteCommand ||
+        command.constructor.name === "UpdateCommand"
+      )
+        return {};
       throw new Error(`Unexpected command ${command.constructor.name}`);
     });
 
@@ -153,8 +135,8 @@ describe("Provider Manager administration", () => {
       ),
     );
 
-    expect(response.statusCode).toBe(409);
-    expect(JSON.parse(String(response.body)).siteCount).toBe(22);
+    expect(response.statusCode).toBe(201);
+    expect(JSON.parse(String(response.body)).grant.siteCount).toBe(22);
     const siteQueries = send.mock.calls
       .map(([command]) => command)
       .filter(
@@ -239,7 +221,9 @@ describe("Provider Manager administration", () => {
             ...(deliveryMode === "screen" ? { deliveryChannel: "screen" } : {}),
           },
           { providerId: "provider-1" },
-          "compliance-supervisor",
+          deliveryMode === "screen"
+            ? "compliance-supervisor"
+            : "compliance-manager",
         ),
       );
 
@@ -324,6 +308,7 @@ describe("Provider Manager administration", () => {
                 },
               };
         }
+        if (prefix === "SITE#") return { Items: [] };
         if (prefix === "PROVIDER_MANAGER_ENROLLMENT#") {
           return {
             Items: [
@@ -362,7 +347,7 @@ describe("Provider Manager administration", () => {
 
     const response = await call(
       listProviderManagers,
-      event(undefined, { providerId: "provider-1" }, "compliance-supervisor"),
+      event(undefined, { providerId: "provider-1" }, "compliance-manager"),
     );
     const body = JSON.parse(String(response.body));
     expect(body.managers).toHaveLength(2);
@@ -374,41 +359,69 @@ describe("Provider Manager administration", () => {
     });
   });
 
-  it("uses the direct enrollment key and skips already-revoked bindings", async () => {
+  it("revokes later selections in bounded batches, excluding prior revocations and unrelated bindings", async () => {
+    const enrollment = {
+      pk: "PROVIDER#provider-1",
+      sk: "PROVIDER_MANAGER_ENROLLMENT#enrollment-1",
+      enrollmentId: "enrollment-1",
+      membershipId: "membership-1",
+      membershipGeneration: 1,
+      physicalDeviceId: "physical-1",
+      status: "active",
+      siteBindings: [{ siteId: "site-0", bindingId: "binding-0" }],
+    };
+    const rows = Array.from({ length: 36 }, (_, i) => ({
+      siteId: "site-" + i,
+      bindingId: "binding-" + i,
+      authorityScope: "provider",
+      providerId: "provider-1",
+      providerMembershipId: "membership-1",
+      providerMembershipGeneration: 1,
+      physicalDeviceId: "physical-1",
+      providerEnrollmentId: i === 35 ? "other" : "enrollment-1",
+      status: i === 0 ? "revoked" : "active",
+    }));
     send
+      .mockResolvedValueOnce({ Item: enrollment })
+      .mockResolvedValueOnce({})
       .mockResolvedValueOnce({
-        Item: {
-          pk: "PROVIDER#provider-1",
-          sk: "PROVIDER_MANAGER_ENROLLMENT#enrollment-1",
-          enrollmentId: "enrollment-1",
-          membershipId: "membership-1",
-          physicalDeviceId: "physical-1",
-          status: "active",
-          siteBindings: [
-            { siteId: "site-1", bindingId: "binding-1" },
-            { siteId: "site-2", bindingId: "binding-2" },
-          ],
+        Items: rows.slice(1, 21),
+        LastEvaluatedKey: {
+          pk: "PHYSICAL_DEVICE#physical-1",
+          sk: "BINDING#binding-20",
         },
       })
-      .mockResolvedValueOnce({ Item: { status: "revoked" } })
-      .mockResolvedValueOnce({ Item: { status: "active" } })
-      .mockResolvedValueOnce({});
-
+      .mockResolvedValueOnce({ Items: rows.slice(21) })
+      .mockResolvedValueOnce({ Responses: { "gnp-test-app": rows } })
+      .mockResolvedValue({});
     const response = await call(
       revokeProviderManagerEnrollment,
       event(
         undefined,
         { providerId: "provider-1", enrollmentId: "enrollment-1" },
-        "compliance-supervisor",
+        "compliance-manager",
       ),
     );
-
     expect(response.statusCode).toBe(200);
-    expect(JSON.parse(String(response.body)).revokedBindingCount).toBe(1);
-    const transaction = send.mock.calls[3][0];
-    expect(transaction).toBeInstanceOf(TransactWriteCommand);
-    expect(transaction.input.TransactItems).toHaveLength(5);
-    expect(send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
+    expect(JSON.parse(String(response.body)).revokedBindingCount).toBe(34);
+    const commands = send.mock.calls.map(([c]) => c);
+    expect(commands[1].input.TransactItems[0].Update.Key.sk).toBe(
+      enrollment.sk,
+    );
+    expect(commands[4].input.RequestItems["gnp-test-app"].Keys).toHaveLength(
+      36,
+    );
+    const batches = commands.slice(5).map((c) => c.input.TransactItems);
+    expect(batches.map((b) => b.length)).toEqual([100, 4]);
+    expect(
+      batches.map(
+        (batch) => batch[0].Update.ExpressionAttributeValues[":pending"],
+      ),
+    ).toEqual([true, false]);
+    const keys = batches.flat().map((item) => item.Update.Key.sk);
+    expect(keys).toContain("BINDING#binding-34");
+    expect(keys).not.toContain("BINDING#binding-35");
+    expect(keys).not.toContain("BINDING#binding-0");
   });
 });
 

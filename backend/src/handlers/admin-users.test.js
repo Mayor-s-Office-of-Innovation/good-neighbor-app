@@ -1156,7 +1156,7 @@ describe("account filters", () => {
     }
   });
   it.each([
-    ["administrators", "userStatus=suspended"],
+    ["administrators", "userStatus=suspended&userRole=compliance-manager"],
     ["policies", "q=Example"],
     ["insights-reports", "reportType=export"],
     ["insights-site", "responseState=&severityBand=minor"],
@@ -1180,6 +1180,8 @@ describe("account filters", () => {
         query: "reportType=report&reportType=invalid",
       },
       { page: "administrators", query: "userStatus=invalid" },
+      { page: "administrators", query: "userRole=invalid" },
+      { page: "sites", query: "userRole=compliance-manager" },
       { page: "insights-site", query: "concern=invalid" },
       { subject: "other" },
       { page: "insights-trends", trend: { site: Array(51).fill("s") } },

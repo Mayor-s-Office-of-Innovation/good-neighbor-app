@@ -22,11 +22,19 @@ revoked binding or lowers a credential generation.
 - Emergency multi-Site revocation previews every current binding for 2–20 selected Sites and
   requires the generated phrase. One transaction advances every selected Site generation
   before one asynchronous reconciliation job is queued per Site.
-- Provider Manager enrollment revocation is Supervisor-only and atomically revokes the
-  canonical binding, compatibility Device row, and physical pointer for every Site in that
-  enrollment (maximum 21). Deactivating the Provider Manager instead advances the membership
+- Compliance Managers and Compliance Supervisors can revoke a Provider Manager enrollment.
+  Revocation disables the enrollment root for all Sites, including those selected later.
+  After that write, the API retires the original and later binding, Device and pointer
+  records in batches of up to 33 Sites. If interrupted, reload the Provider access page
+  and select **Retry cleanup** on the revoked device. The row disappears when cleanup
+  finishes. Physical device previews ignore these bindings
+  as soon as the enrollment is revoked.
+  Use the Provider enrollment action even when the device exceeds the separate
+  physical-device-wide operation limit. Deactivating the Provider Manager instead advances the membership
   generation, denying derived bindings on their next live authority check; reinstatement does not reactivate
-  those older bindings.
+  those older bindings. The dashboard keeps those enrollments available for cleanup.
+  Bulk removal attempts live devices first, then pending cleanup. If any request fails,
+  it continues with the other devices and reports the first error. Reload to see what remains.
 - Unmigrated legacy dev devices do not understand the Site generation, so the same request
   explicitly revokes their Device rows. A partial legacy reconciliation requires immediate
   follow-up.

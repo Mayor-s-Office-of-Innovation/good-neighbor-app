@@ -30,3 +30,15 @@ test("navigation or immediate submission cancels a pending search", () => {
   vi.advanceTimersByTime(300);
   assert.equal(calls, 1);
 });
+
+test("flushing runs only a pending search and clears its timer", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const callback = vi.fn();
+  const search = debounce(callback, 300);
+  search.flush();
+  search.schedule();
+  search.flush();
+  search.flush();
+  vi.advanceTimersByTime(300);
+  assert.equal(callback.mock.calls.length, 1);
+});

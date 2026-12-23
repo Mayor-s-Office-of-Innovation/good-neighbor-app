@@ -164,3 +164,106 @@ for (const bindings of [
     expect(result.current.refreshToken).toBe("synthetic-refresh");
   });
 }
+
+test("manager access wins in either discovery order and a later downgrade clears old credentials", async ({
+  page,
+}) => {
+  await openStoragePage(page);
+  const result = await page.evaluate(async () => {
+    const url = "/src/db.js";
+    const db = await import(url);
+    const general = {
+      siteId: "overlap",
+      siteName: "Shared site",
+      bindingId: "staff",
+      accessLevel: "general",
+    };
+    const manager = {
+      ...general,
+      bindingId: "provider",
+      accessLevel: "manager",
+    };
+    await db.setSite("Shared site", {
+      siteId: "overlap",
+      physicalDeviceId: "phone",
+      deviceId: "provider",
+      bindingId: "provider",
+      token: "synthetic-token",
+      refreshToken: "synthetic-refresh",
+    });
+    const expectedSession = await db.setSite("Current", {
+      siteId: "current",
+      physicalDeviceId: "phone",
+      deviceId: "current",
+    });
+    const results = [];
+    for (const bindings of [
+      [manager, general],
+      [general, manager],
+      [general],
+    ]) {
+      await db.saveDiscoveredBindings(bindings, "phone", { expectedSession });
+      results.push(
+        (await db.listBoundSites()).find(
+          (/** @type {{siteId:string}} */ s) => s.siteId === "overlap",
+        ),
+      );
+    }
+    return results;
+  });
+  for (const row of result.slice(0, 2))
+    expect(row).toMatchObject({
+      bindingId: "provider",
+      accessLevel: "manager",
+    });
+  expect(result[2]).toMatchObject({
+    bindingId: "staff",
+    accessLevel: "general",
+  });
+  expect(result[2].token).toBeUndefined();
+  expect(result[2].refreshToken).toBeUndefined();
+});
+
+test("leaving a general session preserves a discovered manager choice on that site", async ({
+  page,
+}) => {
+  await openStoragePage(page);
+  const result = await page.evaluate(async () => {
+    const url = "/src/db.js";
+    const db = await import(url);
+    const expectedSession = await db.setSite("Shared", {
+      siteId: "shared",
+      physicalDeviceId: "phone",
+      bindingId: "staff",
+      deviceId: "staff",
+      accessLevel: "general",
+      refreshToken: "synthetic-refresh",
+    });
+    const shared = { siteId: "shared", siteName: "Shared" };
+    await db.saveDiscoveredBindings(
+      [
+        { ...shared, bindingId: "provider", accessLevel: "manager" },
+        { ...shared, bindingId: "staff", accessLevel: "general" },
+      ],
+      "phone",
+      { expectedSession },
+    );
+    await db.prepareRefreshAttempt("shared", "synthetic-refresh");
+    const active = await db.getSite();
+    await db.setSite("Next", {
+      siteId: "next",
+      physicalDeviceId: "phone",
+      deviceId: "next",
+    });
+    const saved = (await db.listBoundSites()).find(
+      (/** @type {{siteId:string}} */ s) => s.siteId === "shared",
+    );
+    return { active, saved };
+  });
+  expect(result.active.accessLevel).toBe("general");
+  expect(result.saved).toMatchObject({
+    bindingId: "provider",
+    accessLevel: "manager",
+  });
+  expect(result.saved.refreshToken).toBeUndefined();
+});

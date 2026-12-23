@@ -16,9 +16,13 @@ const event = (role = "compliance-supervisor") => ({
     authorizer: { jwt: { claims: { sub: "actor", "cognito:groups": [role] } } },
   },
 });
-it.each([3, undefined])(
-  "transfers provider authority with generation %s, retaining identity and requiring fresh enrollment",
-  async (generation) => {
+it.each([
+  [3, "compliance-manager"],
+  [3, "compliance-supervisor"],
+  [undefined, "compliance-supervisor"],
+])(
+  "transfers provider authority with generation %s as %s, retaining identity and requiring fresh enrollment",
+  async (generation, role) => {
     const manager = {
       pk: "PROVIDER#old",
       sk: "PROVIDER_MANAGER#m",
@@ -47,7 +51,7 @@ it.each([3, undefined])(
     });
     const result = /** @type {any} */ (
       await transferProviderManager(
-        /** @type {any} */ (event()),
+        /** @type {any} */ (event(role)),
         /** @type {any} */ ({}),
         () => {},
       )
@@ -78,10 +82,10 @@ it.each([3, undefined])(
     expect(JSON.stringify(items)).not.toContain("MANAGER_MEMBERSHIP#");
   },
 );
-it("denies provider transfer to compliance managers before reading records", async () => {
+it("denies provider transfer to non-admin callers before reading records", async () => {
   const result = /** @type {any} */ (
     await transferProviderManager(
-      /** @type {any} */ (event("compliance-manager")),
+      /** @type {any} */ (event("site-staff")),
       /** @type {any} */ ({}),
       () => {},
     )

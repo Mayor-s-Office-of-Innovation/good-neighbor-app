@@ -24,9 +24,10 @@ const NO_CAPABILITIES = Object.freeze({
   runImports: false,
   viewInsights: false,
 });
-// Compliance managers read citywide reporting but keep their edit limits.
+// Provider Manager administration spans the Provider’s active Sites.
 const MANAGER_CAPABILITIES = Object.freeze({
   ...NO_CAPABILITIES,
+  manageProviderManagers: true,
   viewInsights: true,
 });
 

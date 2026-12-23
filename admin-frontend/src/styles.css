@@ -382,7 +382,8 @@ body {
 }
 
 .admin-user-filter {
-  width: min(16rem, 100%);
+  display: grid;
+  gap: 1rem;
   margin-block: 1.5rem 1rem;
 }
 

@@ -1,3 +1,4 @@
+import { reflectEnrollmentRevocations } from "../lib/provider-enrollment.js";
 import { isUsPhoneValid } from "../lib/us-phone.js";
 import { provisioningOrSupervisor } from "../lib/admin-auth.js";
 import {
@@ -1644,6 +1645,7 @@ export const listDevices = (event) =>
       memberships.map((member) => [member.membershipId, member]),
     );
     const grants = new Map(staffGrants.map((grant) => [grant.grantId, grant]));
+    await reflectEnrollmentRevocations(bindings);
     const providerEmails = new Map();
     for (const binding of bindings) {
       if (!binding.providerId || !binding.providerMembershipId) continue;

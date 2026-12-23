@@ -1,6 +1,10 @@
+import { providerManagerDialog } from "./provider-manager-dialog.js";
 import { trainingAttendancePanel } from "../training/training-progress.js";
 import { managerRoles } from "../person-roles.js";
-import { providerManagerPath } from "../../provider-manager-directory.js";
+import {
+  needsEnrollmentRevocation,
+  providerManagerPath,
+} from "../../provider-manager-directory.js";
 import { t } from "../../../../frontend/src/i18n/i18n.js";
 import { escapeHtml, formatTimestamp } from "../../dom.js";
 import { enrollmentCodePanel } from "../../enrollment-code-view.js";
@@ -124,21 +128,7 @@ function providerManagerPanel(state) {
       .join(
         "",
       )}</wa-select><button class="btn-secondary" type="submit">${escapeHtml(t("admin.relationships.assignPerson"))}</button></form>
-    <dialog id="add-provider-manager-dialog" class="places-modal" data-provider-manager-dialog aria-labelledby="add-provider-manager-title">
-      <form class="places-modal__card site-details-form" data-provider-manager-form>
-        <h2 id="add-provider-manager-title">${escapeHtml(t("admin.providers.addManager"))}</h2>
-        <div class="form-grid">
-          ${formInput("provider-manager-first-name", "First name", "", { required: true, autocomplete: "given-name" })}
-          ${formInput("provider-manager-last-name", "Last name", "", { required: true, autocomplete: "family-name" })}
-          ${formInput("provider-manager-email", "Email", "", { required: true, type: "email", autocomplete: "email" })}
-          ${phoneInput("provider-manager-phone", "Phone", "", { required: true, type: "tel", autocomplete: "tel" })}
-        </div>
-        <div class="places-modal__actions">
-          <button class="btn-primary" type="submit">${escapeHtml(t("admin.providers.addManager"))}</button>
-          <button class="btn-outline" type="button" data-close-dialog>${escapeHtml(t("common.cancel"))}</button>
-        </div>
-      </form>
-    </dialog>
+    ${providerManagerDialog()}
   </section>`;
 }
 
@@ -229,16 +219,16 @@ function providerManagerGrantList(grants) {
 }
 
 function providerManagerEnrollmentList(enrollments, managers) {
-  const active = enrollments.filter((item) => item.status !== "revoked");
-  if (!active.length)
+  const actionable = enrollments.filter(needsEnrollmentRevocation);
+  if (!actionable.length)
     return `<p class="empty-state">${escapeHtml(t("admin.providerManagers.noDevices"))}</p>`;
   const names = new Map(
     managers.map((manager) => [manager.membershipId, manager.name]),
   );
-  return `<div class="table-wrap"><table><thead><tr><th>Provider Manager</th><th>Device</th><th>Sites</th><th>Enrolled</th><th>Action</th></tr></thead><tbody>${active
+  return `<div class="table-wrap"><table><thead><tr><th>Provider Manager</th><th>Device</th><th>Sites</th><th>Enrolled</th><th>Action</th></tr></thead><tbody>${actionable
     .map(
       (enrollment) =>
-        `<tr><td>${escapeHtml(names.get(enrollment.membershipId) || "Provider Manager")}</td><td>ID ${escapeHtml(shortOpaqueId(enrollment.physicalDeviceId))}</td><td>${escapeHtml(enrollment.activeSiteCount ?? enrollment.siteCount ?? 0)} of ${escapeHtml(enrollment.siteCount || 0)} active</td><td>${escapeHtml(formatTimestamp(enrollment.createdAt))}</td><td><button class="btn-danger" type="button" data-revoke-provider-enrollment="${escapeHtml(enrollment.enrollmentId)}">Revoke device</button></td></tr>`,
+        `<tr><td>${escapeHtml(names.get(enrollment.membershipId) || "Provider Manager")}</td><td>ID ${escapeHtml(shortOpaqueId(enrollment.physicalDeviceId))}</td><td>${escapeHtml(enrollment.cleanupPending ? t("admin.providerManagers.cleanupPending") : t("admin.providerManagers.activeSites", { active: enrollment.activeSiteCount ?? enrollment.siteCount ?? 0, total: enrollment.siteCount || 0 }))}</td><td>${escapeHtml(formatTimestamp(enrollment.createdAt))}</td><td><button class="btn-danger" type="button" data-revoke-provider-enrollment="${escapeHtml(enrollment.enrollmentId)}">${escapeHtml(t(enrollment.cleanupPending ? "admin.providerManagers.retryCleanup" : "admin.providerManagers.revokeDevice"))}</button></td></tr>`,
     )
     .join("")}</tbody></table></div>`;
 }

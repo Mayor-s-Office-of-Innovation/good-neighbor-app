@@ -19,7 +19,7 @@ export const filterPages = new Set([
   "insights-site",
 ]);
 export const filterFields = new Set(
-  "q manager department system program site managerId providerId programId siteIds period from to show sort dir group issueStatus category severityBand responseState state activityType reportType userStatus concern".split(
+  "q manager department system program site managerId providerId programId siteIds period from to show sort dir group issueStatus category severityBand responseState state activityType reportType userStatus userRole concern".split(
     " ",
   ),
 );

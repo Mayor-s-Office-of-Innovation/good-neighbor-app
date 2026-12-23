@@ -65,7 +65,7 @@ export const startEmergencySiteRevocation = (event) =>
             TableName: tableName,
             Key: { pk: `SITE#${site.siteId}`, sk: "#META" },
             UpdateExpression:
-              "SET siteCredentialGeneration = :next, updatedAt = :now",
+              "SET siteCredentialGeneration = :next, siteCredentialResetAt = :now, updatedAt = :now",
             ConditionExpression:
               "attribute_exists(pk) AND #status = :active AND (attribute_not_exists(siteCredentialGeneration) OR siteCredentialGeneration = :current)",
             ExpressionAttributeNames: { "#status": "status" },

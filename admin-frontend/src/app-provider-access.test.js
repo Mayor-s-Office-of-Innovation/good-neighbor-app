@@ -141,6 +141,7 @@ for (const [mode, status, message] of [
   test(`emailing a ${mode} invitation reports delivery ${status}`, async () => {
     const data = providerData();
     const { api } = await openProviderPage(ACCESS, {
+      role: "compliance-manager",
       data,
       setup: (api) =>
         api.on("POST", grants, () => {
@@ -272,9 +273,10 @@ test("a failed cancellation shows the error", async () => {
   assert.equal(pageError(), t("admin.enrollment.conflict"));
 });
 
-test("revoking one enrolled device refreshes the device list", async () => {
+test("a compliance manager can revoke an enrolled device and refresh the device list", async () => {
   const data = providerData();
   await openProviderPage(ACCESS, {
+    role: "compliance-manager",
     data,
     setup: (api) =>
       api.on("POST", /manager-enrollments\/e2\/revoke$/, () => {
@@ -330,7 +332,7 @@ test("removing all provider access revokes every live device and skips ones alre
   assert.deepEqual(api.calls("DELETE", /manager-memberships/), []);
 });
 
-test("a device revocation that fails part way stops and reports it", async () => {
+test("a failed revocation reports the error after attempting the remaining devices", async () => {
   const { api } = await openProviderPage(ACCESS, {
     setup: (api) =>
       api.fail(
@@ -347,7 +349,7 @@ test("a device revocation that fails part way stops and reports it", async () =>
     ).textContent.trim(),
     t("admin.toast.requestFailed"),
   );
-  assert.deepEqual(api.calls("POST", /e2\/revoke$/), []);
+  assert.equal(api.calls("POST", /e2\/revoke$/).length, 1);
 });
 
 test("access refreshes that land after leaving the provider are dropped", async () => {

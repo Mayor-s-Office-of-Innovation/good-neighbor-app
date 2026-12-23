@@ -302,8 +302,6 @@ test("a Compliance manager is sent away from Supervisor-only pages", async () =>
     "/administrators",
     "/administrators/new",
     "/system-status",
-    "/provider-managers",
-    "/provider-managers/v1/m1",
   ]) {
     await mountAdmin(path, { role: "compliance-manager" });
     assert.equal(url(), "/sites", path);
