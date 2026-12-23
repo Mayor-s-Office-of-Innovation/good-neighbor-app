@@ -1770,23 +1770,26 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           revokeProviderManagerEnrollment(
             supervisor({ providerId: "provider", enrollmentId: "enrollment" }),
           );
-        // A missing projection makes the cleanup transaction fail after the
-        // root commits. Reloading must expose a retry without restoring access.
-        const device = await get(
-          persisted[0].pk,
-          "DEVICE#" + persisted[0].bindingId,
+        // Ownership conflicts must abort the entire batch without rolling
+        // back root revocation. Removing a bad projection must unblock retry
+        // without requiring an administrator to reconstruct it.
+        const device = await get("SITE#a", "DEVICE#binding-a");
+        const pointer = await get(
+          "PHYSICAL_DEVICE#physical",
+          "BINDING#" + addedSession.bindingId,
         );
-        await ddb.send(
-          new DeleteCommand({
-            TableName: table,
-            Key: { pk: device.pk, sk: device.sk },
-          }),
-        );
-        try {
-          assert.equal((await revoke()).statusCode, 409);
-        } finally {
-          await put(device);
-        }
+        const remove = async ({ pk, sk }) =>
+          ddb.send(new DeleteCommand({ TableName: table, Key: { pk, sk } }));
+        const foreign = { ...device, providerEnrollmentId: "different" };
+        await put(foreign);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.deepEqual(await get(device.pk, device.sk), foreign);
+        await remove(device);
+        const unrelated = { ...pointer, siteId: "unrelated" };
+        await put(unrelated);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.deepEqual(await get(pointer.pk, pointer.sk), unrelated);
+        await remove(pointer);
         const pending = await dashboard();
         assert.equal(pending.status, "revoked");
         assert.equal(pending.activeSiteCount, 0);
@@ -1802,16 +1805,20 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           persisted.length,
         );
         for (const b of persisted) {
-          for (const prefix of ["DEVICE#", "DEVICE_BINDING#"])
-            assert.equal(
-              (await get(b.pk, prefix + b.bindingId)).status,
-              "revoked",
-            );
           assert.equal(
-            (await get("PHYSICAL_DEVICE#physical", "BINDING#" + b.bindingId))
-              .status,
+            (await get(b.pk, "DEVICE_BINDING#" + b.bindingId)).status,
             "revoked",
           );
+          const session = await get(b.pk, "DEVICE#" + b.bindingId);
+          const link = await get(
+            "PHYSICAL_DEVICE#physical",
+            "BINDING#" + b.bindingId,
+          );
+          if (b.bindingId === device.bindingId)
+            assert.equal(session, undefined);
+          else assert.equal(session.status, "revoked");
+          if (b.bindingId === pointer.bindingId) assert.equal(link, undefined);
+          else assert.equal(link.status, "revoked");
         }
         assert.equal(await allowed(addedSession.token), false);
         assert.equal(

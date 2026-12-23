@@ -27,7 +27,10 @@ revoked binding or lowers a credential generation.
   After that write, the API retires the original and later binding, Device and pointer
   records in batches of up to 33 Sites. If interrupted, reload the Provider access page
   and select **Retry cleanup** on the revoked device. The row disappears when cleanup
-  finishes. Physical device previews ignore these bindings
+  finishes. Missing Device rows or physical pointers stay absent and do not prevent
+  cleanup of the remaining records. If a record belongs to a different enrollment
+  or device, the batch stops. Investigate the conflicting ownership before retrying.
+  Physical device previews ignore these bindings
   as soon as the enrollment is revoked.
   Use the Provider enrollment action even when the device exceeds the separate
   physical-device-wide operation limit. Deactivating the Provider Manager instead advances the membership

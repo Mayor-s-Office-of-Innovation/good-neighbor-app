@@ -224,18 +224,29 @@ export function providerSiteState(
  * physical device may have other enrollments or independent site access.
  * @param {string} providerId @param {Record<string,any>} enrollment */
 export async function enrollmentBindings(providerId, enrollment) {
-  const { Items } = await queryAllItems({
-    TableName: getDynamoTableName(),
-    ConsistentRead: true,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-    ExpressionAttributeValues: {
-      ":pk": "PHYSICAL_DEVICE#" + enrollment.physicalDeviceId,
-      ":prefix": "BINDING#",
-    },
-  });
+  const list = (/** @type {string} */ pk, /** @type {string} */ prefix) =>
+    queryAllItems({
+      TableName: getDynamoTableName(),
+      ConsistentRead: true,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: { ":pk": pk, ":prefix": prefix },
+    });
+  const [pointers, sites] = await Promise.all([
+    list("PHYSICAL_DEVICE#" + enrollment.physicalDeviceId, "BINDING#"),
+    list("PROVIDER#" + providerId, "SITE#"),
+  ]);
   const ids = new Map();
-  for (const row of [...(enrollment.siteBindings ?? []), ...Items]) {
+  for (const row of pointers.Items) {
     if (row.siteId && row.bindingId) ids.set(row.bindingId, row.siteId);
+  }
+  // A missing pointer must not hide a later selection. Derive its canonical
+  // key from the site directory, retaining original IDs for older enrollments.
+  for (const { siteId } of sites.Items) {
+    if (siteId)
+      ids.set(providerBindingId(enrollment.enrollmentId, siteId), siteId);
+  }
+  for (const { siteId, bindingId } of enrollment.siteBindings ?? []) {
+    if (siteId && bindingId) ids.set(bindingId, siteId);
   }
   const rows = await batchGet(
     [...ids].map(([id, site]) => ({

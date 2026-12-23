@@ -732,33 +732,7 @@ export const revokeProviderManagerEnrollment = (event) =>
         offset += 33
       ) {
         const batch = bindings.slice(offset, offset + 33);
-        const updates = batch.flatMap(({ siteId, bindingId }) => [
-          revokeBinding(
-            "SITE#" + siteId,
-            "DEVICE_BINDING#" + bindingId,
-            now,
-            actor,
-          ),
-          revokeBinding("SITE#" + siteId, "DEVICE#" + bindingId, now, actor),
-          {
-            Update: {
-              TableName,
-              Key: {
-                pk: "PHYSICAL_DEVICE#" + enrollment.physicalDeviceId,
-                sk: "BINDING#" + bindingId,
-              },
-              UpdateExpression:
-                "SET #s = :revoked, revokedAt = :now, updatedAt = :now",
-              ConditionExpression: "siteId = :site",
-              ExpressionAttributeNames: { "#s": "status" },
-              ExpressionAttributeValues: {
-                ":revoked": "revoked",
-                ":now": now,
-                ":site": siteId,
-              },
-            },
-          },
-        ]);
+        const updates = await enrollmentCleanupWrites(batch, now, actor);
         await ddb.send(
           new TransactWriteCommand({
             TransactItems: [
@@ -1006,25 +980,94 @@ function publicEnrollment(item) {
   };
 }
 
-/** @param {string} pk @param {string} sk @param {string} now @param {string} actor */
-function revokeBinding(pk, sk, now, actor) {
-  return {
-    Update: {
-      TableName: getDynamoTableName(),
-      Key: { pk, sk },
-      UpdateExpression:
-        "SET #status = :revoked, revokedAt = :now, updatedAt = :now, revokedReason = :reason, revokedBy = :actor ADD tokenGeneration :one",
-      ConditionExpression: "attribute_exists(pk)",
-      ExpressionAttributeNames: { "#status": "status" },
-      ExpressionAttributeValues: {
-        ":revoked": "revoked",
-        ":now": now,
-        ":reason": "provider_manager_enrollment_revoked",
-        ":actor": actor,
-        ":one": 1,
-      },
+/** Read optional projections consistently and check their presence again at
+ * commit. A missing row stays absent, and a replacement cannot be revoked.
+ * @param {Record<string,any>[]} bindings @param {string} now @param {string} actor */
+async function enrollmentCleanupWrites(bindings, now, actor) {
+  const TableName = getDynamoTableName();
+  const targets = bindings.map((binding) => ({
+    binding,
+    device: { pk: "SITE#" + binding.siteId, sk: "DEVICE#" + binding.bindingId },
+    pointer: {
+      pk: "PHYSICAL_DEVICE#" + binding.physicalDeviceId,
+      sk: "BINDING#" + binding.bindingId,
     },
-  };
+  }));
+  const rows = await batchGet(
+    targets.flatMap(({ device, pointer }) => [device, pointer]),
+  );
+  const rowKey = (/** @type {Record<string,any>} */ row) =>
+    JSON.stringify([row.pk, row.sk]);
+  const present = new Set(rows.map(rowKey));
+  return targets.flatMap(({ binding, device, pointer }) => {
+    const identity = {
+      ":site": binding.siteId,
+      ":binding": binding.bindingId,
+      ":physical": binding.physicalDeviceId,
+      ":enrollment": binding.providerEnrollmentId,
+    };
+    const sameBinding =
+      "siteId = :site AND bindingId = :binding AND physicalDeviceId = :physical";
+    const revoke = (
+      /** @type {{pk:string,sk:string}} */ Key,
+      isDevice = false,
+    ) => ({
+      Update: {
+        TableName,
+        Key,
+        UpdateExpression:
+          "SET #status = :revoked, revokedAt = :now, updatedAt = :now, revokedReason = :reason, revokedBy = :actor ADD tokenGeneration :one",
+        ConditionExpression:
+          sameBinding +
+          " AND providerEnrollmentId = :enrollment AND authorityScope = :scope AND providerId = :provider AND providerMembershipId = :member AND providerMembershipGeneration = :generation" +
+          (isDevice ? " AND deviceId = :binding" : " AND #status = :active"),
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ...identity,
+          ":scope": "provider",
+          ":provider": binding.providerId,
+          ":member": binding.providerMembershipId,
+          ":generation": binding.providerMembershipGeneration,
+          ...(isDevice ? {} : { ":active": "active" }),
+          ":revoked": "revoked",
+          ":now": now,
+          ":actor": actor,
+          ":reason": "provider_manager_enrollment_revoked",
+          ":one": 1,
+        },
+      },
+    });
+    const absent = (/** @type {{pk:string,sk:string}} */ Key) => ({
+      ConditionCheck: {
+        TableName,
+        Key,
+        ConditionExpression: "attribute_not_exists(pk)",
+      },
+    });
+    return [
+      revoke({ pk: device.pk, sk: "DEVICE_BINDING#" + binding.bindingId }),
+      present.has(rowKey(device)) ? revoke(device, true) : absent(device),
+      present.has(rowKey(pointer))
+        ? {
+            Update: {
+              TableName,
+              Key: pointer,
+              UpdateExpression:
+                "SET #status = :revoked, revokedAt = :now, updatedAt = :now",
+              ConditionExpression:
+                sameBinding +
+                " AND (attribute_not_exists(providerEnrollmentId) OR providerEnrollmentId = :enrollment)",
+              ExpressionAttributeNames: { "#status": "status" },
+              ExpressionAttributeValues: {
+                ...identity,
+                ":revoked": "revoked",
+                ":now": now,
+              },
+            },
+          }
+        : absent(pointer),
+    ];
+  });
 }
 
 /** @param {Record<string, any>} manager @param {string} now */
@@ -1152,12 +1195,24 @@ async function reconcileEnrollmentStatus(
   providerId,
   enabled,
 ) {
-  const candidates = enrollments.filter((item) => item.status !== "revoked");
-  if (!candidates.length) return enrollments;
-  const sites = enabled ? await providerDiscoverySites(providerId) : [];
+  const byMembership = new Map(managers.map((m) => [m.membershipId, m]));
+  // Deactivation invalidates the enrollment before its cleanup starts. Keep
+  // these rows actionable without reading every site for an obsolete grant.
+  const eligible = new Set(
+    enrollments.filter((item) => {
+      const manager = byMembership.get(item.membershipId);
+      return (
+        item.status !== "revoked" &&
+        manager?.status === "active" &&
+        manager.generation === item.membershipGeneration
+      );
+    }),
+  );
+  const sites =
+    enabled && eligible.size ? await providerDiscoverySites(providerId) : [];
   const requested = new Map();
   const coverage = new Map();
-  for (const item of candidates) {
+  for (const item of eligible) {
     const pk = "PHYSICAL_DEVICE#" + item.physicalDeviceId;
     requested.set(pk, { pk, sk: "#META" });
     const originals = new Map(
@@ -1189,17 +1244,25 @@ async function reconcileEnrollmentStatus(
   );
   return enrollments.map((item) => {
     if (item.status === "revoked") return item;
-    const manager = managers.find((m) => m.membershipId === item.membershipId);
+    if (!eligible.has(item)) {
+      const manager = byMembership.get(item.membershipId);
+      return {
+        ...item,
+        status: "revoked",
+        activeBindingCount: 0,
+        cleanupPending:
+          item.status === "active" &&
+          manager != null &&
+          (manager.status === "inactive" ||
+            manager.generation > item.membershipGeneration),
+      };
+    }
     const physical = records.get(
       "PHYSICAL_DEVICE#" + item.physicalDeviceId + "|#META",
     );
     let live = 0,
       available = 0;
-    if (
-      physical?.status === "active" &&
-      manager?.status === "active" &&
-      manager.generation === item.membershipGeneration
-    ) {
+    if (physical?.status === "active") {
       for (const { site, original, key, device, pointer } of coverage.get(
         item,
       )) {
@@ -1222,20 +1285,7 @@ async function reconcileEnrollmentStatus(
       : activeBindingCount < sites.length
         ? "partially_revoked"
         : "active";
-    // Deactivation advances the membership generation before the dashboard
-    // lists devices. The old root still needs revocation, even after reinstatement.
-    const cleanupPending =
-      item.status === "active" &&
-      manager != null &&
-      (manager.status === "inactive" ||
-        manager.generation > item.membershipGeneration);
-    return {
-      ...item,
-      status,
-      siteCount: sites.length,
-      activeBindingCount,
-      cleanupPending,
-    };
+    return { ...item, status, siteCount: sites.length, activeBindingCount };
   });
 }
 
