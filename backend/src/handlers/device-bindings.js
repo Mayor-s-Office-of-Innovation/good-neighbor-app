@@ -5,6 +5,7 @@ import {
   providerSiteState,
   enrollmentCheck,
   providerBindingId,
+  providerSelectionPartition,
 } from "../lib/provider-enrollment.js";
 import { boundedReads } from "../lib/admin-site-reads.js";
 import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
@@ -232,10 +233,19 @@ async function prepareProviderBinding(physicalDeviceId, bindingId) {
 /** @param {NonNullable<Awaited<ReturnType<typeof prepareProviderBinding>>>} pending @param {string} TableName */
 function providerSessionWrites(pending, TableName) {
   const { binding, device, pointer, previous } = pending;
-  if (!previous)
-    return [binding, device, pointer].map((Item) => ({
+  if (!previous) {
+    // Keep the cleanup index in the same transaction as first selection.
+    // It never grants access and does not grow the enrollment root.
+    const selection = {
+      pk: providerSelectionPartition(binding.providerEnrollmentId),
+      sk: "SITE#" + binding.siteId,
+      type: "providerEnrollmentSelection",
+      siteId: binding.siteId,
+    };
+    return [binding, device, pointer, selection].map((Item) => ({
       Put: { TableName, Item, ConditionExpression: "attribute_not_exists(pk)" },
     }));
+  }
   // A concurrent refresh, suspension, or site switch must win over a stale read.
   return [
     {

@@ -269,6 +269,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       membershipId: "member",
       physicalDeviceId: "physical",
       enrollmentId: "enrollment",
+      selectionIndexVersion: 1,
       createdAt: now,
       membershipGeneration: 1,
       siteBindings: [
@@ -1770,23 +1771,91 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           revokeProviderManagerEnrollment(
             supervisor({ providerId: "provider", enrollmentId: "enrollment" }),
           );
-        // A missing projection makes the cleanup transaction fail after the
-        // root commits. Reloading must expose a retry without restoring access.
-        const device = await get(
-          persisted[0].pk,
-          "DEVICE#" + persisted[0].bindingId,
+        // Ownership conflicts must abort the entire batch without rolling
+        // back root revocation. Removing a bad projection must unblock retry
+        // without requiring an administrator to reconstruct it.
+        const device = await get("SITE#a", "DEVICE#binding-a");
+        const pointer = await get(
+          "PHYSICAL_DEVICE#physical",
+          "BINDING#" + addedSession.bindingId,
         );
-        await ddb.send(
-          new DeleteCommand({
-            TableName: table,
-            Key: { pk: device.pk, sk: device.sk },
-          }),
+        const remove = async ({ pk, sk }) =>
+          ddb.send(new DeleteCommand({ TableName: table, Key: { pk, sk } }));
+        const foreign = { ...device, providerEnrollmentId: "different" };
+        await put(foreign);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.deepEqual(await get(device.pk, device.sk), foreign);
+        await remove(device);
+        const unrelated = { ...pointer, siteId: "unrelated" };
+        await put(unrelated);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.deepEqual(await get(pointer.pk, pointer.sk), unrelated);
+        await remove(pointer);
+        // Reassignment removes the old provider's index. The site was first
+        // selected after enrollment and now also lacks its physical pointer.
+        const movedId = pointer.siteId;
+        const moved = await get("SITE#" + movedId, "#META");
+        await put({
+          ...moved,
+          providerId: "other",
+          providerAccessGeneration: moved.providerAccessGeneration + 1,
+        });
+        await remove({ pk: "PROVIDER#provider", sk: "SITE#" + movedId });
+        await put({
+          pk: "PROVIDER#other",
+          sk: "SITE#" + movedId,
+          siteId: movedId,
+          status: "active",
+        });
+        const stillTracked = async (enrollment) =>
+          (await enrollmentBindings("provider", enrollment)).some(
+            (b) => b.bindingId === pointer.bindingId,
+          );
+        assert.equal(
+          await stillTracked({ ...root, selectionIndexVersion: 1 }),
+          true,
         );
-        try {
-          assert.equal((await revoke()).statusCode, 409);
-        } finally {
-          await put(device);
-        }
+        // Simulate a historical selection that predates the selection index.
+        await remove({
+          pk: "PROVIDER_MANAGER_ENROLLMENT#" + root.enrollmentId,
+          sk: "SITE#" + movedId,
+        });
+        // No STATUS_SITES record exists. Before migration, revocation must
+        // remain pending instead of completing from an incomplete index.
+        const legacy = await get(root.pk, root.sk);
+        delete legacy.selectionIndexVersion;
+        await put(legacy);
+        assert.equal((await revoke()).statusCode, 409);
+        assert.equal((await dashboard()).cleanupPending, true);
+        // Also recover the retry for a previously reported false success.
+        await put({ ...legacy, cleanupPending: false });
+        const { migrateAssignmentPointers } = await import(
+          "./migrate-assignment-pointers.mjs"
+        );
+        const dry = await migrateAssignmentPointers();
+        assert.equal(dry.missingSelections, 1);
+        assert.equal(dry.unindexedEnrollments, 1);
+        assert.equal(await stillTracked(legacy), false);
+        await migrateAssignmentPointers({ apply: true });
+        const migrated = await get(root.pk, root.sk);
+        assert.equal(migrated.selectionIndexVersion, 1);
+        assert.equal(migrated.status, "revoked");
+        assert.equal(migrated.cleanupPending, true);
+        assert.equal(await stillTracked(migrated), true);
+        // Simulate an interrupted repair after all selection writes landed.
+        await put({ ...migrated, cleanupPending: false });
+        assert.equal(
+          (await migrateAssignmentPointers()).missingCleanupRetries,
+          1,
+        );
+        const replay = await migrateAssignmentPointers({ apply: true });
+        assert.equal(replay.missingCleanupRetries, 1);
+        assert.equal(
+          (await migrateAssignmentPointers()).missingCleanupRetries,
+          0,
+        );
+        assert.equal(replay.missingSelections, 0);
+        assert.equal(replay.unindexedEnrollments, 0);
         const pending = await dashboard();
         assert.equal(pending.status, "revoked");
         assert.equal(pending.activeSiteCount, 0);
@@ -1802,16 +1871,20 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           persisted.length,
         );
         for (const b of persisted) {
-          for (const prefix of ["DEVICE#", "DEVICE_BINDING#"])
-            assert.equal(
-              (await get(b.pk, prefix + b.bindingId)).status,
-              "revoked",
-            );
           assert.equal(
-            (await get("PHYSICAL_DEVICE#physical", "BINDING#" + b.bindingId))
-              .status,
+            (await get(b.pk, "DEVICE_BINDING#" + b.bindingId)).status,
             "revoked",
           );
+          const session = await get(b.pk, "DEVICE#" + b.bindingId);
+          const link = await get(
+            "PHYSICAL_DEVICE#physical",
+            "BINDING#" + b.bindingId,
+          );
+          if (b.bindingId === device.bindingId)
+            assert.equal(session, undefined);
+          else assert.equal(session.status, "revoked");
+          if (b.bindingId === pointer.bindingId) assert.equal(link, undefined);
+          else assert.equal(link.status, "revoked");
         }
         assert.equal(await allowed(addedSession.token), false);
         assert.equal(

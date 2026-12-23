@@ -160,6 +160,16 @@ describe("Manager enrollment redemption", () => {
       const transaction = send.mock.calls[8][0];
       expect(transaction).toBeInstanceOf(TransactWriteCommand);
       expect(transaction.input.TransactItems).toHaveLength(12);
+      expect(transaction.input.TransactItems).toContainEqual(
+        expect.objectContaining({
+          Put: expect.objectContaining({
+            Item: expect.objectContaining({
+              type: "providerManagerEnrollment",
+              selectionIndexVersion: 1,
+            }),
+          }),
+        }),
+      );
       const siteConditions = transaction.input.TransactItems.filter(
         (/** @type {any} */ item) =>
           item.ConditionCheck?.Key?.pk?.startsWith("SITE#"),

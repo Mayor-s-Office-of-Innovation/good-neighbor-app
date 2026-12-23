@@ -797,6 +797,7 @@ async function redeemProviderEnrollment(context) {
     pk: `PROVIDER#${providerId}`,
     sk: `PROVIDER_MANAGER_ENROLLMENT#${enrollmentId}`,
     type: "providerManagerEnrollment",
+    selectionIndexVersion: 1,
     entityType: "PROVIDER_MANAGER_ENROLLMENT",
     enrollmentId,
     providerId,
