@@ -128,7 +128,6 @@ const messages = {
   provider_manager_grant_not_found: "admin.errors.managerInvitationUnavailable",
   provider_manager_not_found: "admin.errors.managerUnavailable",
   provider_manager_required: "admin.errors.badRequest",
-  provider_site_limit_exceeded: "admin.errors.providerSiteLimit",
   reasons_required: "admin.errors.reasonsRequired",
   site_assignment_required: "admin.errors.siteAccessRequired",
   site_manager_not_found: "admin.errors.managerUnavailable",

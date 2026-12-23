@@ -27,7 +27,10 @@ import {
 import { bindingLifecycleValid } from "./devices.js";
 import { deviceSessionMatches } from "../lib/device-context-sessions.js";
 import { deviceLivenessProblem } from "../lib/device-liveness.js";
-import { MAX_PROVIDER_ENROLLMENT_SITES } from "./admin-provider-managers.js";
+import {
+  activeProviderSites,
+  providerBindingId,
+} from "../lib/provider-enrollment.js";
 
 const ACCESS_TTL_SECONDS = 15 * 60;
 const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -600,7 +603,7 @@ async function redeemProviderEnrollment(context) {
         }),
       ),
       findProviderManager(tableName, providerId, membershipId),
-      queryProviderItems(tableName, providerId, "SITE#"),
+      activeProviderSites(providerId),
       requestedPhysicalDeviceId
         ? ddb.send(
             new GetCommand({
@@ -617,9 +620,9 @@ async function redeemProviderEnrollment(context) {
   const provider = providerResult.Item;
   const membership = membershipResult;
   let physical = /** @type {any} */ (physicalResult).Item;
-  const sites = (sitesResult.Items ?? [])
-    .filter((site) => site.status !== "inactive")
-    .sort((a, b) => String(a.siteId).localeCompare(String(b.siteId)));
+  const sites = sitesResult.sort((a, b) =>
+    String(a.siteId).localeCompare(String(b.siteId)),
+  );
   if (
     !provider ||
     provider.status === "inactive" ||
@@ -628,7 +631,6 @@ async function redeemProviderEnrollment(context) {
     Number(membership.generation ?? 0) !==
       Number(grant.membershipGeneration ?? -1) ||
     !sites.length ||
-    sites.length > MAX_PROVIDER_ENROLLMENT_SITES ||
     physical?.status === "revoked"
   ) {
     return rejectEnrollment(event, "access_unavailable", 403, grant);
@@ -661,8 +663,9 @@ async function redeemProviderEnrollment(context) {
     now.getTime() + ABSOLUTE_LIFETIME_MS,
   ).toISOString();
   const enrollmentId = randomUUID();
-  const bindings = sites.map((site) => ({
-    bindingId: randomUUID(),
+  const bindings = sites.map((site, index) => ({
+    bindingId:
+      index === 0 ? randomUUID() : providerBindingId(enrollmentId, site.siteId),
     siteId: String(site.siteId),
     siteName: String(site.siteName ?? site.name),
     siteCredentialGeneration: Number(site.siteCredentialGeneration ?? 0),
@@ -719,77 +722,76 @@ async function redeemProviderEnrollment(context) {
         lastEnrolledAt: nowIso,
       });
 
-  const siteItems = bindings.flatMap((entry, index) => {
-    const common = {
-      bindingId: entry.bindingId,
-      physicalDeviceId,
-      siteId: entry.siteId,
-      accessLevel: "manager",
-      authorityScope: "provider",
-      providerId,
-      providerMembershipId: membershipId,
-      providerMembershipGeneration: Number(membership.generation ?? 1),
-      providerAccessGeneration: entry.providerAccessGeneration,
-      providerEnrollmentId: enrollmentId,
-      siteCredentialGeneration: entry.siteCredentialGeneration,
-      label,
-      status: "active",
-      tokenGeneration: 1,
-      refreshJti: index === 0 ? refresh.jti : "",
-      enrolledAt: nowIso,
-      enrolledByGrantId: grant.grantId,
-      lastSeenAt: nowIso,
-      absoluteExpiresAt,
-      inactivityLimitDays: INACTIVITY_LIMIT_DAYS,
-    };
-    return [
-      {
-        ConditionCheck: {
-          TableName: tableName,
-          Key: { pk: `SITE#${entry.siteId}`, sk: "#META" },
-          ConditionExpression:
-            "#status = :active AND providerId = :providerId AND (providerAccessGeneration = :providerGeneration OR (attribute_not_exists(providerAccessGeneration) AND :providerGeneration = :zero)) AND (siteCredentialGeneration = :siteGeneration OR (attribute_not_exists(siteCredentialGeneration) AND :siteGeneration = :zero))",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: {
-            ":active": "active",
-            ":providerId": providerId,
-            ":siteGeneration": entry.siteCredentialGeneration,
-            ":providerGeneration": entry.providerAccessGeneration,
-            ":zero": 0,
-          },
+  // Only the initial session needs persisted credentials at redemption.
+  const common = {
+    bindingId: initial.bindingId,
+    physicalDeviceId,
+    siteId: initial.siteId,
+    accessLevel: "manager",
+    authorityScope: "provider",
+    providerId,
+    providerMembershipId: membershipId,
+    providerMembershipGeneration: Number(membership.generation ?? 1),
+    providerAccessGeneration: initial.providerAccessGeneration,
+    providerEnrollmentId: enrollmentId,
+    siteCredentialGeneration: initial.siteCredentialGeneration,
+    label,
+    status: "active",
+    tokenGeneration: 1,
+    refreshJti: refresh.jti,
+    enrolledAt: nowIso,
+    enrolledByGrantId: grant.grantId,
+    lastSeenAt: nowIso,
+    absoluteExpiresAt,
+    inactivityLimitDays: INACTIVITY_LIMIT_DAYS,
+  };
+  const siteItems = [
+    {
+      ConditionCheck: {
+        TableName: tableName,
+        Key: { pk: `SITE#${initial.siteId}`, sk: "#META" },
+        ConditionExpression:
+          "#status = :active AND providerId = :providerId AND (providerAccessGeneration = :providerGeneration OR (attribute_not_exists(providerAccessGeneration) AND :providerGeneration = :zero)) AND (siteCredentialGeneration = :siteGeneration OR (attribute_not_exists(siteCredentialGeneration) AND :siteGeneration = :zero))",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":active": "active",
+          ":providerId": providerId,
+          ":siteGeneration": initial.siteCredentialGeneration,
+          ":providerGeneration": initial.providerAccessGeneration,
+          ":zero": 0,
         },
       },
-      put(tableName, {
-        pk: `SITE#${entry.siteId}`,
-        sk: `DEVICE_BINDING#${entry.bindingId}`,
-        type: "deviceBinding",
-        entityType: "DEVICE_BINDING",
-        ...common,
-      }),
-      put(tableName, {
-        pk: `SITE#${entry.siteId}`,
-        sk: `DEVICE#${entry.bindingId}`,
-        type: "device",
-        primarySessionKind:
-          input.sessionKind === "home_screen" ? "home_screen" : "browser",
-        deviceId: entry.bindingId,
-        siteName: entry.siteName,
-        registeredAt: nowIso,
-        ...common,
-      }),
-      put(tableName, {
-        pk: `PHYSICAL_DEVICE#${physicalDeviceId}`,
-        sk: `BINDING#${entry.bindingId}`,
-        type: "physicalDeviceBindingPointer",
-        physicalDeviceId,
-        bindingId: entry.bindingId,
-        siteId: entry.siteId,
-        accessLevel: "manager",
-        status: "active",
-        createdAt: nowIso,
-      }),
-    ];
-  });
+    },
+    put(tableName, {
+      pk: `SITE#${initial.siteId}`,
+      sk: `DEVICE_BINDING#${initial.bindingId}`,
+      type: "deviceBinding",
+      entityType: "DEVICE_BINDING",
+      ...common,
+    }),
+    put(tableName, {
+      pk: `SITE#${initial.siteId}`,
+      sk: `DEVICE#${initial.bindingId}`,
+      type: "device",
+      primarySessionKind:
+        input.sessionKind === "home_screen" ? "home_screen" : "browser",
+      deviceId: initial.bindingId,
+      siteName: initial.siteName,
+      registeredAt: nowIso,
+      ...common,
+    }),
+    put(tableName, {
+      pk: `PHYSICAL_DEVICE#${physicalDeviceId}`,
+      sk: `BINDING#${initial.bindingId}`,
+      type: "physicalDeviceBindingPointer",
+      physicalDeviceId,
+      bindingId: initial.bindingId,
+      siteId: initial.siteId,
+      accessLevel: "manager",
+      status: "active",
+      createdAt: nowIso,
+    }),
+  ];
 
   const enrollment = {
     pk: `PROVIDER#${providerId}`,
@@ -803,11 +805,13 @@ async function redeemProviderEnrollment(context) {
     physicalDeviceId,
     grantId: grant.grantId,
     status: "active",
-    siteBindings: bindings.map((entry) => ({
-      siteId: entry.siteId,
-      siteName: entry.siteName,
-      bindingId: entry.bindingId,
-    })),
+    siteBindings: [
+      {
+        siteId: initial.siteId,
+        siteName: initial.siteName,
+        bindingId: initial.bindingId,
+      },
+    ],
     siteCount: bindings.length,
     activeBindingCount: bindings.length,
     createdAt: nowIso,
@@ -897,7 +901,7 @@ async function redeemProviderEnrollment(context) {
             enrollmentId,
             physicalDeviceId,
             siteCount: bindings.length,
-            siteIds: bindings.map((entry) => entry.siteId),
+            initialSiteId: initial.siteId,
             actor: `physical-device:${physicalDeviceId}`,
             createdAt: nowIso,
           }),

@@ -11,7 +11,12 @@ import {
   CreateTableCommand,
   ListTablesCommand,
 } from "@aws-sdk/client-dynamodb";
-import { PutCommand, GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  DeleteCommand,
+  PutCommand,
+  GetCommand,
+  QueryCommand,
+} from "@aws-sdk/lib-dynamodb";
 
 const portProbe = createServer();
 await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve));
@@ -89,15 +94,14 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
     const { refreshDeviceToken, registerDevice } = await import(
       "../src/handlers/devices.js"
     );
-    const { selectDeviceBinding } = await import(
+    const { listDeviceBindings, selectDeviceBinding } = await import(
       "../src/handlers/device-bindings.js"
     );
     const { listGeneralBindings, revokeGeneralBinding } = await import(
       "../src/handlers/manager-access.js"
     );
-    const { revokeProviderManagerEnrollment } = await import(
-      "../src/handlers/admin-provider-managers.js"
-    );
+    const { listProviderManagers, revokeProviderManagerEnrollment } =
+      await import("../src/handlers/admin-provider-managers.js");
     const now = new Date().toISOString();
     const future = new Date(Date.now() + 365 * 86400000).toISOString();
     const responseBody = (response) => {
@@ -132,7 +136,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         },
       },
     });
-    const seed = async (siteId, id, provider = false) => {
+    const seed = async (siteId, id, provider = false, legacy = false) => {
       const subject = {
         siteId,
         deviceId: id,
@@ -145,8 +149,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       ]);
       const common = {
         siteId,
-        bindingId: id,
-        physicalDeviceId: "physical",
+        ...(legacy ? {} : { bindingId: id, physicalDeviceId: "physical" }),
         label: "Bob's phone",
         accessLevel: subject.accessLevel,
         status: "active",
@@ -186,6 +189,14 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         siteName: "Synthetic site",
         registeredAt: now,
       });
+      // Setup-code re-registration only applies to unbound legacy devices.
+      if (legacy)
+        return {
+          ...subject,
+          legacy,
+          token: access.token,
+          refreshToken: refresh.token,
+        };
       await put({
         ...common,
         pk: `SITE#${siteId}`,
@@ -212,8 +223,14 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       });
       const home = responseBody(response);
       assert.equal(home.deviceId, browser.deviceId);
-      assert.equal(home.bindingId, browser.deviceId);
-      assert.equal(home.physicalDeviceId, "physical");
+      assert.equal(
+        home.bindingId,
+        browser.legacy ? undefined : browser.deviceId,
+      );
+      assert.equal(
+        home.physicalDeviceId,
+        browser.legacy ? undefined : "physical",
+      );
       assert.ok((await verifyDeviceToken(home.token)).sid);
       return home;
     };
@@ -237,6 +254,12 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       status: "active",
       generation: 1,
     });
+    await put({
+      pk: "PROVIDER#provider",
+      sk: "#META",
+      status: "active",
+      providerId: "provider",
+    });
     let browser = await seed("a", "binding-a", true);
     const browserB = await seed("b", "binding-b", true);
     await put({
@@ -245,6 +268,8 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       status: "active",
       membershipId: "member",
       physicalDeviceId: "physical",
+      enrollmentId: "enrollment",
+      membershipGeneration: 1,
       siteBindings: [
         { siteId: "a", bindingId: "binding-a" },
         { siteId: "b", bindingId: "binding-b" },
@@ -961,7 +986,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
       "registration cannot reuse a generation after concurrent refresh",
       async () => {
         const id = "registration-refresh-cas";
-        const source = await seed(id, id);
+        const source = await seed(id, id, false, true);
         await put({
           pk: "SITE_CODE#987654",
           sk: "#META",
@@ -1013,7 +1038,7 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           `${kind}: cached sign-out cannot end re-registration ${timing}`,
           async () => {
             const id = `replace-${kind}-${timing}`;
-            const source = await seed(id, id);
+            const source = await seed(id, id, false, true);
             const session = kind === "browser" ? source : await handoff(source);
             const logout = await eventFor(session.token, { endSession: true });
             await put({
@@ -1448,6 +1473,194 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
         await put(site);
       },
     );
+    let addedSession;
+    await t.test(
+      "existing provider enrollment discovers new sites and selects one without a new grant",
+      async () => {
+        const directory = async () =>
+          responseBody(
+            await listProviderManagers(supervisor({ providerId: "provider" })),
+          ).enrollments[0];
+        const choices = async () =>
+          responseBody(
+            await listDeviceBindings(await eventFor(browser.token)),
+          ).bindings.filter((b) => b.siteId.startsWith("extra-"));
+        const extra = Array.from({ length: 24 }, (_, i) => "extra-" + i);
+        for (const siteId of ["a", "b", ...extra]) {
+          await put({
+            pk: "PROVIDER#provider",
+            sk: "SITE#" + siteId,
+            siteId,
+            status: "active",
+          });
+          if (siteId.startsWith("extra-"))
+            await put({
+              pk: "SITE#" + siteId,
+              sk: "#META",
+              siteId,
+              name: siteId,
+              providerId: siteId === "extra-23" ? "other" : "provider",
+              status: siteId === "extra-22" ? "inactive" : "active",
+              providerAccessGeneration: 2,
+              siteCredentialGeneration: 3,
+            });
+        }
+        const list = await choices();
+        assert.equal(list.length, 22);
+        assert.equal(
+          list.some((b) => ["extra-22", "extra-23"].includes(b.siteId)),
+          false,
+        );
+        assert.equal((await directory()).activeSiteCount, 24);
+        const homeChoice = responseBody(
+          await selectDeviceBinding(
+            await eventFor(home.token, { bindingId: list[1].bindingId }),
+          ),
+        );
+        assert.equal(await allowed(homeChoice.token), true);
+        assert.ok((await verifyDeviceToken(homeChoice.token)).sid);
+        assert.equal(await allowed(browser.token), true);
+        const { bindingId, siteId } = list[0];
+        const select = async () =>
+          selectDeviceBinding(await eventFor(browser.token, { bindingId }));
+        addedSession = responseBody(await select());
+        assert.equal(await allowed(addedSession.token), true);
+        assert.equal(addedSession.site.siteId, siteId);
+        assert.equal(addedSession.absoluteExpiresAt, future);
+        assert.equal(
+          (await choices()).filter((b) => b.siteId === siteId).length,
+          1,
+        );
+        const row = await get("SITE#" + siteId, "DEVICE_BINDING#" + bindingId);
+        await put({ ...row, status: "suspended" });
+        assert.equal(
+          (await choices()).some((b) => b.siteId === siteId),
+          false,
+        );
+        assert.equal((await select()).statusCode, 404);
+        assert.equal((await directory()).activeSiteCount, 23);
+        await put(row);
+      },
+    );
+    const dashboard = async () =>
+      responseBody(
+        await listProviderManagers(supervisor({ providerId: "provider" })),
+      ).enrollments[0];
+    const idleTime = new Date(Date.now() - 61 * 86400000).toISOString();
+    const listed = async () =>
+      responseBody(await listDeviceBindings(await eventFor(browser.token)))
+        .bindings;
+    await t.test(
+      "dashboard uses current device activity even when every binding timestamp is stale",
+      async () => {
+        for (const site of await listed()) {
+          const row = await get(
+            "SITE#" + site.siteId,
+            "DEVICE_BINDING#" + site.bindingId,
+          );
+          if (row?.providerEnrollmentId === "enrollment")
+            await put({ ...row, lastSeenAt: idleTime });
+        }
+        browser = await refresh(browser);
+        assert.equal((await dashboard()).activeSiteCount, 24);
+      },
+    );
+    await t.test(
+      "idle and returned sites get fresh sessions, while credential resets stay blocked",
+      async () => {
+        const { bindingId, site } = addedSession;
+        const pk = "SITE#" + site.siteId;
+        const device = await get(pk, "DEVICE#" + bindingId);
+        const choose = async () =>
+          selectDeviceBinding(await eventFor(browser.token, { bindingId }));
+        await put({ ...device, lastSeenAt: idleTime });
+        assert.equal(await allowed(addedSession.token), false);
+        assert.ok((await listed()).some((b) => b.bindingId === bindingId));
+        assert.equal((await dashboard()).activeSiteCount, 24);
+        const prior = addedSession;
+        addedSession = responseBody(await choose());
+        assert.equal(await allowed(addedSession.token), true);
+        assert.equal(await allowed(prior.token), false);
+        assert.equal(
+          (await recoverRefresh(prior, randomUUID())).statusCode,
+          401,
+        );
+        const meta = await get(pk, "#META");
+        await put({
+          ...meta,
+          providerId: "other",
+          providerAccessGeneration: 3,
+        });
+        assert.equal((await choose()).statusCode, 404);
+        await put({ ...meta, providerAccessGeneration: 4 });
+        assert.equal(await allowed(addedSession.token), false);
+        const beforeReturn = addedSession;
+        addedSession = responseBody(await choose());
+        assert.equal(await allowed(addedSession.token), true);
+        assert.equal(await allowed(beforeReturn.token), false);
+        await put({
+          ...meta,
+          providerAccessGeneration: 4,
+          siteCredentialGeneration: 4,
+        });
+        assert.equal((await choose()).statusCode, 404);
+        await put({ ...meta, providerAccessGeneration: 4 });
+      },
+    );
+    await t.test(
+      "training recognizes subsequently selected sites without borrowing another enrollment",
+      async () => {
+        const { trainingRosterNeedsInvite } = await import(
+          "../src/handlers/training-attendee.js"
+        );
+        const details = {
+          email: "synthetic@example.test",
+          role: "Provider manager",
+          providerId: "provider",
+        };
+        const grant = {
+          pk: "PROVIDER#provider",
+          sk: "PROVIDER_MANAGER_GRANT#training",
+          status: "redeemed",
+          issuedTo: details.email,
+          redeemedEnrollmentId: "enrollment",
+        };
+        await put(grant);
+        const root = await get(
+          "PROVIDER#provider",
+          "PROVIDER_MANAGER_ENROLLMENT#enrollment",
+        );
+        const saved = [];
+        for (const site of await listed()) {
+          if (site.siteId.startsWith("extra-")) continue;
+          const row = await get(
+            "SITE#" + site.siteId,
+            "DEVICE_BINDING#" + site.bindingId,
+          );
+          if (row?.providerEnrollmentId === "enrollment") {
+            saved.push(row);
+            await put({ ...row, status: "revoked" });
+          }
+        }
+        assert.equal(await trainingRosterNeedsInvite(details), false);
+        await put({
+          ...root,
+          sk: "PROVIDER_MANAGER_ENROLLMENT#different",
+          enrollmentId: "different",
+          siteBindings: [],
+        });
+        await put({ ...grant, redeemedEnrollmentId: "different" });
+        assert.equal(await trainingRosterNeedsInvite(details), true);
+        await put(grant);
+        for (const row of saved) await put(row);
+        await ddb.send(
+          new DeleteCommand({
+            TableName: table,
+            Key: { pk: root.pk, sk: "PROVIDER_MANAGER_ENROLLMENT#different" },
+          }),
+        );
+      },
+    );
     await t.test(
       "provider enrollment revocation disables both contexts and refresh paths",
       async () => {
@@ -1461,10 +1674,46 @@ await test("managed device sessions against isolated DynamoDB Local", async (t) 
           )
         ).map(responseBody);
 
-        responseBody(
-          await revokeProviderManagerEnrollment(
-            supervisor({ providerId: "provider", enrollmentId: "enrollment" }),
-          ),
+        const { enrollmentBindings } = await import(
+          "../src/lib/provider-enrollment.js"
+        );
+        const root = await get(
+          "PROVIDER#provider",
+          "PROVIDER_MANAGER_ENROLLMENT#enrollment",
+        );
+        const persisted = (await enrollmentBindings("provider", root)).filter(
+          (b) => b.status === "active",
+        );
+        assert.ok(
+          persisted.some((b) => b.bindingId === addedSession.bindingId),
+        );
+        const revoke = async () =>
+          responseBody(
+            await revokeProviderManagerEnrollment(
+              supervisor({
+                providerId: "provider",
+                enrollmentId: "enrollment",
+              }),
+            ),
+          );
+        assert.equal((await revoke()).revokedBindingCount, persisted.length);
+        assert.equal((await revoke()).revokedBindingCount, persisted.length);
+        for (const b of persisted) {
+          for (const prefix of ["DEVICE#", "DEVICE_BINDING#"])
+            assert.equal(
+              (await get(b.pk, prefix + b.bindingId)).status,
+              "revoked",
+            );
+          assert.equal(
+            (await get("PHYSICAL_DEVICE#physical", "BINDING#" + b.bindingId))
+              .status,
+            "revoked",
+          );
+        }
+        assert.equal(await allowed(addedSession.token), false);
+        assert.equal(
+          (await recoverRefresh(addedSession, randomUUID())).statusCode,
+          401,
         );
         for (let i = 0; i < interrupted.length; i++)
           assert.equal(

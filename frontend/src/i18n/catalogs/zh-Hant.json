@@ -270,7 +270,6 @@
   "admin.errors.providerExists": "已有同名服務提供者。請使用其他名稱，或開啟現有服務提供者。",
   "admin.errors.providerExistsTitle": "服務提供者已存在",
   "admin.errors.providerNoSites": "This provider has no active sites. Add a site before inviting a provider manager.",
-  "admin.errors.providerSiteLimit": "This change covers more than 21 sites, too many at once. Assign the manager to individual sites instead, or contact support to remove their access.",
   "admin.errors.providerUnavailable": "所選服務提供者已無法使用。請選擇有效的服務提供者後再試。",
   "admin.errors.reasonsRequired": "Choose at least one reason checks are required.",
   "admin.errors.requestBlocked": "伺服器已封鎖此請求。如果持續發生，請聯絡支援人員。",

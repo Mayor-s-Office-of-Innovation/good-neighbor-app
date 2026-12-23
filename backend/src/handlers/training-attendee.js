@@ -1,8 +1,8 @@
+import { resolveBinding } from "./device-bindings.js";
 import { randomUUID } from "node:crypto";
 import { providerInvitationAuthority } from "../lib/provider-invitation-authority.js";
 import { deviceLivenessProblem } from "../lib/device-liveness.js";
 import { bindingLifecycleValid } from "./devices.js";
-import { MAX_PROVIDER_ENROLLMENT_SITES } from "./admin-provider-managers.js";
 import { getDynamoTableName } from "../config.js";
 import { jsonResponse } from "../http.js";
 import {
@@ -143,8 +143,25 @@ async function hasUsableTrainingInviteOrAccess(role, target, email) {
           `PROVIDER_MANAGER_ENROLLMENT#${grant.redeemedEnrollmentId}`,
         );
         if (enrollment?.status !== "active") continue;
-        for (const { siteId, bindingId } of enrollment.siteBindings ?? []) {
-          if (await activeTrainingBinding(siteId, bindingId, "manager", now))
+        const physicalId = enrollment.physicalDeviceId;
+        if (!physicalId) continue;
+        const pointers = await trainingRows(
+          "PHYSICAL_DEVICE#" + physicalId,
+          "BINDING#",
+        );
+        const authorities = new Map();
+        for (const pointer of pointers) {
+          const live = await resolveBinding(
+            pointer,
+            physicalId,
+            true,
+            authorities,
+          );
+          if (
+            live?.binding.providerId === target &&
+            live.binding.providerEnrollmentId === grant.redeemedEnrollmentId &&
+            live.enrollment
+          )
             return true;
         }
       } else if (
@@ -221,8 +238,7 @@ async function hasUsableTrainingInviteOrAccess(role, target, email) {
     const sites = (await trainingRows(pk, "SITE#")).filter(
       (site) => site.status !== "inactive",
     );
-    if (sites.length && sites.length <= MAX_PROVIDER_ENROLLMENT_SITES)
-      return true;
+    if (sites.length) return true;
   }
   return false;
 }

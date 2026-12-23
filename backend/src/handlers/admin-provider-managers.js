@@ -1,4 +1,12 @@
 import {
+  activeProviderSites,
+  providerSiteState,
+  enrollmentBindings,
+  providerBindingId,
+} from "../lib/provider-enrollment.js";
+import { batchGet } from "../lib/status-batch-get.js";
+
+import {
   adminOnly,
   adminPrincipal,
   provisioningOrSupervisor,
@@ -24,7 +32,6 @@ import {
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { URLSearchParams } from "node:url";
 import {
-  BatchGetCommand,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -42,7 +49,6 @@ const provisioningOrAdmin = (event, fn) =>
     ? provisioningOrSupervisor(event, fn)
     : adminOnly(event, fn);
 
-export const MAX_PROVIDER_ENROLLMENT_SITES = 21;
 const GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** @type {import("aws-lambda").APIGatewayProxyHandlerV2} */
@@ -61,6 +67,8 @@ export const listProviderManagers = (event) =>
     const enrollments = await reconcileEnrollmentStatus(
       enrollmentsResult.Items ?? [],
       managersResult.Items ?? [],
+      providerId,
+      providerResult.Item.status !== "inactive",
     );
     const counts = new Map();
     for (const enrollment of enrollments) {
@@ -659,112 +667,127 @@ export const revokeProviderManagerEnrollment = (event) =>
         true,
       )
     ).Item;
-    if (!enrollment || enrollment.status !== "active") {
+    if (!enrollment || !["active", "revoked"].includes(enrollment.status)) {
       return jsonResponse(404, {
         error: "provider_manager_enrollment_not_found",
       });
     }
-    const bindings = Array.isArray(enrollment.siteBindings)
-      ? enrollment.siteBindings
-      : [];
-    if (bindings.length > MAX_PROVIDER_ENROLLMENT_SITES) {
-      return jsonResponse(409, { error: "provider_site_limit_exceeded" });
-    }
+    const TableName = getDynamoTableName();
+    const Key = { pk: enrollment.pk, sk: enrollment.sk };
     const now = new Date().toISOString();
     const actor = actorId(event);
-    const currentBindings = await Promise.all(
-      bindings.map((binding) =>
-        get(
-          {
-            pk: `SITE#${binding.siteId}`,
-            sk: `DEVICE_BINDING#${binding.bindingId}`,
-          },
-          true,
-        ),
-      ),
-    );
-    const activeBindings = bindings.filter(
-      (_binding, index) => currentBindings[index].Item?.status === "active",
-    );
-    const updates = activeBindings.flatMap((binding) => [
-      revokeBinding(
-        `SITE#${binding.siteId}`,
-        `DEVICE_BINDING#${binding.bindingId}`,
-        now,
-        actor,
-      ),
-      revokeBinding(
-        `SITE#${binding.siteId}`,
-        `DEVICE#${binding.bindingId}`,
-        now,
-        actor,
-      ),
-      {
-        Update: {
-          TableName: getDynamoTableName(),
-          Key: {
-            pk: `PHYSICAL_DEVICE#${enrollment.physicalDeviceId}`,
-            sk: `BINDING#${binding.bindingId}`,
-          },
-          UpdateExpression:
-            "SET #status = :revoked, revokedAt = :now, updatedAt = :now",
-          ConditionExpression: "attribute_exists(pk)",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: { ":revoked": "revoked", ":now": now },
-        },
-      },
-    ]);
+    const detail = {
+      membershipId: enrollment.membershipId,
+      enrollmentId,
+      physicalDeviceId: enrollment.physicalDeviceId,
+      actor,
+    };
     try {
-      await ddb.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Update: {
-                TableName: getDynamoTableName(),
-                Key: { pk: enrollment.pk, sk: enrollment.sk },
-                UpdateExpression:
-                  "SET #status = :revoked, revokedAt = :now, revokedBy = :actor",
-                ConditionExpression: "#status = :active",
-                ExpressionAttributeNames: { "#status": "status" },
-                ExpressionAttributeValues: {
-                  ":active": "active",
-                  ":revoked": "revoked",
-                  ":now": now,
-                  ":actor": actor,
+      // Close the enrollment before enumerating. Every first selection checks
+      // this same row, so a racing new site is either included or rejected.
+      if (enrollment.status === "active") {
+        await ddb.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Update: {
+                  TableName,
+                  Key,
+                  UpdateExpression:
+                    "SET #s = :revoked, revokedAt = :now, revokedBy = :actor",
+                  ConditionExpression: "#s = :active",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":active": "active",
+                    ":revoked": "revoked",
+                    ":now": now,
+                    ":actor": actor,
+                  },
                 },
               },
-            },
-            put(
-              providerAudit(
-                providerId,
-                "provider_manager_enrollment_revoked",
-                now,
-                {
-                  membershipId: enrollment.membershipId,
-                  enrollmentId,
-                  physicalDeviceId: enrollment.physicalDeviceId,
-                  siteCount: bindings.length,
-                  actor,
-                },
+              put(
+                providerAudit(
+                  providerId,
+                  "provider_manager_enrollment_revoked",
+                  now,
+                  detail,
+                ),
               ),
-            ),
-            ...updates,
-          ],
-        }),
-      );
+            ],
+          }),
+        );
+      }
+      const bindings = (
+        await enrollmentBindings(providerId, enrollment)
+      ).filter((b) => b.status === "active");
+      let count = Number(enrollment.revokedBindingCount ?? 0);
+      // Three projections per site plus one progress update. Retrying after
+      // interruption skips completed batches without double counting them.
+      for (let offset = 0; offset < bindings.length; offset += 33) {
+        const batch = bindings.slice(offset, offset + 33);
+        const updates = batch.flatMap(({ siteId, bindingId }) => [
+          revokeBinding(
+            "SITE#" + siteId,
+            "DEVICE_BINDING#" + bindingId,
+            now,
+            actor,
+          ),
+          revokeBinding("SITE#" + siteId, "DEVICE#" + bindingId, now, actor),
+          {
+            Update: {
+              TableName,
+              Key: {
+                pk: "PHYSICAL_DEVICE#" + enrollment.physicalDeviceId,
+                sk: "BINDING#" + bindingId,
+              },
+              UpdateExpression:
+                "SET #s = :revoked, revokedAt = :now, updatedAt = :now",
+              ConditionExpression: "siteId = :site",
+              ExpressionAttributeNames: { "#s": "status" },
+              ExpressionAttributeValues: {
+                ":revoked": "revoked",
+                ":now": now,
+                ":site": siteId,
+              },
+            },
+          },
+        ]);
+        await ddb.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Update: {
+                  TableName,
+                  Key,
+                  UpdateExpression: "ADD revokedBindingCount :increment",
+                  ConditionExpression:
+                    "#s = :revoked AND (attribute_not_exists(revokedBindingCount) OR revokedBindingCount = :previous)",
+                  ExpressionAttributeNames: { "#s": "status" },
+                  ExpressionAttributeValues: {
+                    ":revoked": "revoked",
+                    ":increment": batch.length,
+                    ":previous": count,
+                  },
+                },
+              },
+              ...updates,
+            ],
+          }),
+        );
+        count += batch.length;
+      }
+      return jsonResponse(200, {
+        revoked: true,
+        enrollmentId,
+        revokedBindingCount: count,
+      });
     } catch (error) {
-      if (isConflict(error)) {
+      if (isConflict(error))
         return jsonResponse(409, {
           error: "provider_manager_enrollment_conflict",
         });
-      }
       throw error;
     }
-    return jsonResponse(200, {
-      revoked: true,
-      enrollmentId,
-      revokedBindingCount: activeBindings.length,
-    });
   });
 
 /** @param {import("aws-lambda").APIGatewayProxyEventV2} event @param {"active"|"inactive"} status */
@@ -870,14 +893,6 @@ async function providerEnrollmentSites(providerId, consistentRead) {
   if (!siteCount)
     return {
       error: jsonResponse(409, { error: "provider_has_no_active_sites" }),
-    };
-  if (siteCount > MAX_PROVIDER_ENROLLMENT_SITES)
-    return {
-      error: jsonResponse(409, {
-        error: "provider_site_limit_exceeded",
-        siteCount,
-        limit: MAX_PROVIDER_ENROLLMENT_SITES,
-      }),
     };
   return { siteCount };
 }
@@ -1119,74 +1134,84 @@ async function query(
  * Resolve enrollment display state from authoritative physical and binding rows.
  * @param {Array<Record<string, any>>} enrollments
  * @param {Array<Record<string, any>>} managers
+ * @param {string} providerId @param {boolean} enabled
  */
-async function reconcileEnrollmentStatus(enrollments, managers) {
+async function reconcileEnrollmentStatus(
+  enrollments,
+  managers,
+  providerId,
+  enabled,
+) {
   const candidates = enrollments.filter((item) => item.status !== "revoked");
-  /** @type {Array<Record<string, any>>} */
-  const requestedKeys = candidates.flatMap((item) => [
-    { pk: `PHYSICAL_DEVICE#${item.physicalDeviceId}`, sk: "#META" },
-    ...(Array.isArray(item.siteBindings)
-      ? item.siteBindings.map((binding) => ({
-          pk: `SITE#${binding.siteId}`,
-          sk: `DEVICE_BINDING#${binding.bindingId}`,
-        }))
-      : []),
-  ]);
-  const keys = [
-    ...new Map(
-      requestedKeys.map((key) => [`${key.pk}|${key.sk}`, key]),
-    ).values(),
-  ];
-  /** @type {Map<string, Record<string, any>>} */
-  const records = new Map();
-  for (let offset = 0; offset < keys.length; offset += 100) {
-    /** @type {Array<Record<string, any>>} */
-    let pending = keys.slice(offset, offset + 100);
-    let attempts = 0;
-    do {
-      attempts += 1;
-      const result = await ddb.send(
-        new BatchGetCommand({
-          RequestItems: {
-            [getDynamoTableName()]: { Keys: pending, ConsistentRead: true },
-          },
-        }),
-      );
-      for (const item of result.Responses?.[getDynamoTableName()] ?? []) {
-        records.set(`${item.pk}|${item.sk}`, item);
-      }
-      pending = result.UnprocessedKeys?.[getDynamoTableName()]?.Keys ?? [];
-      if (pending.length && attempts >= 3) {
-        throw new Error("provider_enrollment_state_unavailable");
-      }
-    } while (pending.length);
+  if (!candidates.length) return enrollments;
+  const sites = enabled ? await activeProviderSites(providerId) : [];
+  const requested = new Map();
+  const coverage = new Map();
+  for (const item of candidates) {
+    const pk = "PHYSICAL_DEVICE#" + item.physicalDeviceId;
+    requested.set(pk, { pk, sk: "#META" });
+    const originals = new Map(
+      (item.siteBindings ?? []).map((/** @type {any} */ b) => [
+        b.siteId,
+        b.bindingId,
+      ]),
+    );
+    coverage.set(
+      item,
+      sites.map((site) => {
+        const original = originals.get(site.siteId);
+        const id =
+          original ?? providerBindingId(item.enrollmentId, site.siteId);
+        const key = { pk: site.pk, sk: "DEVICE_BINDING#" + id };
+        const device = { pk: site.pk, sk: "DEVICE#" + id };
+        const pointer = { pk, sk: "BINDING#" + id };
+        for (const k of [key, device, pointer])
+          requested.set(k.pk + "|" + k.sk, k);
+        return { site, original, key, device, pointer };
+      }),
+    );
   }
+  const records = new Map(
+    (await batchGet([...requested.values()])).map((row) => [
+      row.pk + "|" + row.sk,
+      row,
+    ]),
+  );
   return enrollments.map((item) => {
     if (item.status === "revoked") return item;
-    const manager = managers.find(
-      (row) => row.membershipId === item.membershipId,
-    );
-    if (manager && manager.status !== "active")
-      return { ...item, status: "revoked", activeBindingCount: 0 };
+    const manager = managers.find((m) => m.membershipId === item.membershipId);
     const physical = records.get(
-      `PHYSICAL_DEVICE#${item.physicalDeviceId}|#META`,
+      "PHYSICAL_DEVICE#" + item.physicalDeviceId + "|#META",
     );
-    const bindings = Array.isArray(item.siteBindings) ? item.siteBindings : [];
-    const liveBindingCount = bindings.filter(
-      (binding) =>
-        records.get(
-          `SITE#${binding.siteId}|DEVICE_BINDING#${binding.bindingId}`,
-        )?.status === "active",
-    ).length;
-    const activeBindingCount =
-      physical?.status === "active" ? liveBindingCount : 0;
-    const status =
-      activeBindingCount === 0
-        ? "revoked"
-        : activeBindingCount < bindings.length
-          ? "partially_revoked"
-          : "active";
-    return { ...item, status, activeBindingCount };
+    let live = 0,
+      available = 0;
+    if (
+      physical?.status === "active" &&
+      manager?.status === "active" &&
+      manager.generation === item.membershipGeneration
+    ) {
+      for (const { site, original, key, device, pointer } of coverage.get(
+        item,
+      )) {
+        const row = records.get(key.pk + "|" + key.sk);
+        const session = records.get(device.pk + "|" + device.sk);
+        const link = records.get(pointer.pk + "|" + pointer.sk);
+        if (!original && !row && !session && !link) available++;
+        else {
+          const state = providerSiteState(item, site, row, session, link);
+          if (state === "live") live++;
+          if (state === "renewable") available++;
+        }
+      }
+    }
+    // A live session is required to select a previously unused site.
+    const activeBindingCount = live ? live + available : 0;
+    const status = !activeBindingCount
+      ? "revoked"
+      : activeBindingCount < sites.length
+        ? "partially_revoked"
+        : "active";
+    return { ...item, status, siteCount: sites.length, activeBindingCount };
   });
 }
 

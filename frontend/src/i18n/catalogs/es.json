@@ -270,7 +270,6 @@
   "admin.errors.providerExists": "Ya existe un proveedor con este nombre. Elige otro nombre o abre el proveedor existente.",
   "admin.errors.providerExistsTitle": "El proveedor ya existe",
   "admin.errors.providerNoSites": "This provider has no active sites. Add a site before inviting a provider manager.",
-  "admin.errors.providerSiteLimit": "This change covers more than 21 sites, too many at once. Assign the manager to individual sites instead, or contact support to remove their access.",
   "admin.errors.providerUnavailable": "El proveedor seleccionado ya no está disponible. Elige un proveedor activo e inténtalo de nuevo.",
   "admin.errors.reasonsRequired": "Choose at least one reason checks are required.",
   "admin.errors.requestBlocked": "El servidor bloqueó esta solicitud. Si sigue ocurriendo, comuníquese con soporte.",

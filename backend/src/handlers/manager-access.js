@@ -1,3 +1,4 @@
+import { reflectEnrollmentRevocations } from "../lib/provider-enrollment.js";
 import {
   provisioningCheckpoint,
   provisioningOperation,
@@ -803,6 +804,7 @@ export const listGeneralBindings = async (event) => {
   const bindings = (result.Items ?? []).filter((item) =>
     ["general", "manager"].includes(item.accessLevel),
   );
+  await reflectEnrollmentRevocations(bindings);
   const devices = new Map();
   for (let offset = 0; offset < bindings.length; offset += 100) {
     /** @type {Record<string, any>[]} */

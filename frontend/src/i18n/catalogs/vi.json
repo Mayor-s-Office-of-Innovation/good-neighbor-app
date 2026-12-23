@@ -270,7 +270,6 @@
   "admin.errors.providerExists": "Đã có nhà cung cấp mang tên này. Hãy chọn tên khác hoặc mở nhà cung cấp hiện có.",
   "admin.errors.providerExistsTitle": "Nhà cung cấp đã tồn tại",
   "admin.errors.providerNoSites": "This provider has no active sites. Add a site before inviting a provider manager.",
-  "admin.errors.providerSiteLimit": "This change covers more than 21 sites, too many at once. Assign the manager to individual sites instead, or contact support to remove their access.",
   "admin.errors.providerUnavailable": "Nhà cung cấp đã chọn không còn khả dụng. Hãy chọn nhà cung cấp đang hoạt động và thử lại.",
   "admin.errors.reasonsRequired": "Choose at least one reason checks are required.",
   "admin.errors.requestBlocked": "Máy chủ đã chặn yêu cầu này. Nếu tình trạng này tiếp diễn, hãy liên hệ bộ phận hỗ trợ.",

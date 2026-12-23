@@ -440,10 +440,11 @@ partition, never a body-supplied one. (Demo/test data remains disposable; see
   function/role or per-request tagged-role assumption; a static `SITE#*` condition
   would not isolate one Site from another.
 - A Provider Manager still receives Site-scoped device tokens and independently
-  selectable Site bindings. The provider-wide enrollment link is only a
-  provisioning mechanism: redemption resolves all active Provider Sites in one
-  transaction (maximum 21), and every later authorization/refresh revalidates
-  the Provider membership generation and the Site's current `providerId`.
+  selectable Site bindings. Redemption creates the enrollment and initial session.
+  Discovery includes current active Provider Sites for new and existing devices.
+  First selection creates the additional Site session atomically. Authorization
+  and refresh revalidate the enrollment, physical device, Provider membership
+  generation and the Site's current `providerId`.
   Compliance Managers and Compliance Supervisors have the same Provider Manager
   permissions, including membership transfers, enrollment and device revocation.
   This authority spans all active Sites for the Provider. Other Site and

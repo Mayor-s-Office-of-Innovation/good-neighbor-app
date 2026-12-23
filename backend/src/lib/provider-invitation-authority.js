@@ -1,3 +1,4 @@
+import { activeEnrollment, enrollmentCheck } from "./provider-enrollment.js";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { queryAllItems } from "./query-all-items.js";
@@ -30,6 +31,8 @@ export async function providerInvitationAuthority(
     Number(site.siteCredentialGeneration ?? 0) !==
       Number(binding.siteCredentialGeneration ?? 0)
   )
+    return null;
+  if (binding.providerEnrollmentId && !(await activeEnrollment(binding)))
     return null;
   const snapshot = {
     issuerAuthorityScope: "provider",
@@ -97,6 +100,7 @@ export async function providerInvitationAuthority(
     snapshot,
     siteCheck,
     checks: [
+      ...(binding.providerEnrollmentId ? [enrollmentCheck(binding)] : []),
       {
         ConditionCheck: {
           TableName: tableName,

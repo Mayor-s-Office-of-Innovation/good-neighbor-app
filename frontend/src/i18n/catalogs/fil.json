@@ -270,7 +270,6 @@
   "admin.errors.providerExists": "Mayroon nang provider na may ganitong pangalan. Pumili ng ibang pangalan o buksan ang kasalukuyang provider.",
   "admin.errors.providerExistsTitle": "Mayroon nang ganitong provider",
   "admin.errors.providerNoSites": "This provider has no active sites. Add a site before inviting a provider manager.",
-  "admin.errors.providerSiteLimit": "This change covers more than 21 sites, too many at once. Assign the manager to individual sites instead, or contact support to remove their access.",
   "admin.errors.providerUnavailable": "Hindi na available ang napiling provider. Pumili ng aktibong provider at subukang muli.",
   "admin.errors.reasonsRequired": "Choose at least one reason checks are required.",
   "admin.errors.requestBlocked": "Hinarang ng server ang kahilingang ito. Kung patuloy itong nangyayari, makipag-ugnayan sa suporta.",
