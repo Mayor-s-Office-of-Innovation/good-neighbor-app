@@ -327,25 +327,21 @@ html.wa-dark .analysis-card__clear-copy a {
   line-height: 1.2;
 }
 
-/* The category icon beside the heading, one size always: a wrapped title
-   fills the block beside it, a one-line title centres on the icon. Everything
-   in em: the heading sizes off --wa-font-size-xl and the icon tracks it. */
+/* At a 25px heading size, the 32px artwork includes about 4px of
+   transparent padding per side. Leave 8px between the ink and title. */
 .analysis-card h3:has(.analysis-card__category) {
   position: relative;
-  display: flex;
-  align-items: center;
-  min-height: 1.76em;
   overflow-wrap: anywhere;
-  padding-left: 2.32em;
+  padding-inline-start: 1.28em;
 }
 
 .analysis-card h3 .analysis-card__category {
   position: absolute;
-  left: 0;
-  top: 50%;
+  inset-inline-start: -0.2em;
+  top: 0.5lh;
   translate: 0 -50%;
-  width: 1.76em;
-  height: 1.76em;
+  width: 1.28em;
+  height: 1.28em;
   overflow: hidden;
 }
 
