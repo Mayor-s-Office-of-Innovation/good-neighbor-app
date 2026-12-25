@@ -171,7 +171,7 @@ jobs:
       - name: Setup Java for local harness
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: corretto # Bypass the Adoptium API outage while retaining Java 21.
           java-version: "21"
 
       # The harness self-downloads ~250 MB of emulator binaries (MinIO
@@ -277,7 +277,7 @@ jobs:
       - name: Setup Java for local harness
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: corretto # Bypass the Adoptium API outage while retaining Java 21.
           java-version: "21"
 
       # Its own key, and without the DuckDB folder, which the next step caches by lockfile.
