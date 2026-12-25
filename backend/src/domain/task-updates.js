@@ -100,6 +100,35 @@ export function buildTaskUpdateTransition(task, input, context) {
   let photoKeys = [];
   let text;
 
+  if (type === "undo_auto_proof") {
+    if (
+      task.status !== "completed" ||
+      !task.proofAddedAt ||
+      !task.autoProofUpdateId ||
+      task.autoProofUpdateId !== input.proofUpdateId
+    )
+      return { error: "Automatic proof has changed", statusCode: 409 };
+    return {
+      update: {
+        entityType: "task_update",
+        taskId: context.taskId,
+        updateId: context.updateId,
+        type,
+        actorId: context.actorId,
+        occurredAt: now,
+        documentationState: "closed",
+        proofUpdateId: task.autoProofUpdateId,
+      },
+      task: {
+        ...task,
+        updatedAt: now,
+        latestUpdateId: context.updateId,
+        proofAddedAt: null,
+        autoProofUpdateId: null,
+        autoProofDeclined: true,
+      },
+    };
+  }
   if (type === "issue_resolved") {
     resolved = true;
     label = TASK_UPDATE_LABELS.resolved;

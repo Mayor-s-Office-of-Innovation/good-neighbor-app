@@ -1584,3 +1584,44 @@ it.each(["in_progress", "completed"])(
     expect(view._confirmedTasks.has("a")).toBe(false);
   },
 );
+
+it("undoes only the displayed automatic proof and refreshes History with the saved task", async () => {
+  await import("./today-view.js");
+  const api = await import("../services/api.js");
+  const View = /** @type {any} */ (components.get("today-view"));
+  const view = new View();
+  const task = {
+    taskId: "litter",
+    status: "completed",
+    proofAddedAt: "2026-01-01T12:00:00Z",
+    autoProofUpdateId: "automatic",
+  };
+  const restored = {
+    ...task,
+    proofAddedAt: null,
+    autoProofUpdateId: null,
+    autoProofDeclined: true,
+  };
+  const save = vi
+    .spyOn(api, "createTaskUpdate")
+    .mockResolvedValue({ task: restored });
+  try {
+    view._homeModel = { tasks: [task] };
+    view._run = vi.fn((_card, submit) => submit());
+    view._refreshAfterAction = vi.fn();
+    view._onAction({}, task, {
+      getAttribute: () => "undo-auto-proof",
+      matches: () => false,
+    });
+    await vi.waitFor(() =>
+      expect(view._refreshAfterAction).toHaveBeenCalledOnce(),
+    );
+    expect(save).toHaveBeenCalledWith(task.taskId, {
+      type: "undo_auto_proof",
+      proofUpdateId: "automatic",
+    });
+    expect(view._homeModel.tasks).toEqual([restored]);
+  } finally {
+    save.mockRestore();
+  }
+});

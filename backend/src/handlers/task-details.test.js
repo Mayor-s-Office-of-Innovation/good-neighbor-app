@@ -325,6 +325,12 @@ it("records an unresolved custom action and its timeline transition", async () =
 });
 
 it("atomically records a resolved custom action without executing its prior actions", async () => {
+  put(
+    task("root", {
+      createdAt: "2020-01-01T00:00:00.000Z",
+      sourceArtifactIds: ["photo"],
+    }),
+  );
   const response = await recordCustomTaskAction(
     event("duplicate", {
       text: "Asked a neighbor to help",
@@ -336,6 +342,11 @@ it("atomically records a resolved custom action without executing its prior acti
     resolvedAt: expect.any(String),
     completionMethod: "custom_action",
   });
+  const saved = state.transactions[0].find(
+    (entry) => entry.Put?.Item.sk === "TASK#root",
+  ).Put.Item;
+  expect(saved.gsi2sk).toBe(`${saved.completedAt}#action#1#root`);
+  expect(saved.createdAt).toBe("2020-01-01T00:00:00.000Z");
   expect(state.completions).toHaveLength(0);
   expect(state.transactions).toHaveLength(1);
   expect(

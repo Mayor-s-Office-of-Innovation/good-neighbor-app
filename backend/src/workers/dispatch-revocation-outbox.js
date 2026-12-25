@@ -1,3 +1,4 @@
+import { dispatchAutoProof } from "../task-updates/auto-proof-dispatch.js";
 import { projectStatus } from "../domain/system-status.js";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
@@ -25,6 +26,15 @@ export const handler = async (event) => {
       )
     );
     await projectStatus(item);
+    // Optional proof delivery must never stall the shared stream or replay
+    // unrelated revocations, media registrations or City submissions.
+    try {
+      await dispatchAutoProof(sqs, item, record.dynamodb?.OldImage?.status?.S);
+    } catch (error) {
+      console.error("Auto-proof enqueue failed", {
+        errorName: error instanceof Error ? error.name : "Unknown",
+      });
+    }
     if (record.eventName !== "INSERT") continue;
     // Media registration itself is the durable event: no commit-then-enqueue gap.
     if (item.entityType === "task_update_media") {

@@ -8,6 +8,7 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import {
+  analysisKey,
   checkHeaderKey,
   taskKey,
   taskUpdateKey,
@@ -295,7 +296,7 @@ export async function releaseTaskResolution(input) {
 
 /**
  * Atomically append an update and replace its task snapshot.
- * @param {{ tableName: string, siteId: string, taskId: string, occurredAt: string, update: Record<string, any>, task: Record<string, any>, expectedStatus: string, expectedUpdatedAt?: string, expectedAppActionResults?: unknown, expectedLease?: { attribute: string, value: string } }} input
+ * @param {{ tableName: string, siteId: string, taskId: string, occurredAt: string, update: Record<string, any>, task: Record<string, any>, proofPhotos?: Record<string, any>[], expectedStatus: string, expectedUpdatedAt?: string, expectedAppActionResults?: unknown, expectedLease?: { attribute: string, value: string } }} input
  */
 export async function writeTaskTransition(input) {
   const statusOnly =
@@ -309,12 +310,61 @@ export async function writeTaskTransition(input) {
   await ddb.send(
     new TransactWriteCommand({
       TransactItems: [
+        ...(input.proofPhotos ?? []).map((photo) => ({
+          ConditionCheck: {
+            TableName: input.tableName,
+            Key: { pk: photo.pk, sk: photo.sk },
+            ConditionExpression: "s3Key = :key AND capturedAt = :capture",
+            ExpressionAttributeValues: {
+              ":key": photo.s3Key,
+              ":capture": photo.capturedAt,
+            },
+          },
+        })),
+        // A reanalysis or correction during inference invalidates the match.
+        ...(input.update.autoProof
+          ? [
+              {
+                ConditionCheck: {
+                  TableName: input.tableName,
+                  Key: checkHeaderKey(input.siteId, input.update.sourceCheckId),
+                  ConditionExpression:
+                    "#status = :done AND flowType = :flow AND issueCount = :zero AND photoCount > :zero",
+                  ExpressionAttributeNames: { "#status": "status" },
+                  ExpressionAttributeValues: {
+                    ":done": "completed",
+                    ":flow": "perimeter",
+                    ":zero": 0,
+                  },
+                },
+              },
+              {
+                ConditionCheck: {
+                  TableName: input.tableName,
+                  Key: analysisKey(
+                    input.siteId,
+                    input.update.sourceCheckId,
+                    input.update.photoKeys[0],
+                  ),
+                  ConditionExpression:
+                    "#status = :analyzed AND concerns = :empty",
+                  ExpressionAttributeNames: { "#status": "status" },
+                  ExpressionAttributeValues: {
+                    ":analyzed": "analyzed",
+                    ":empty": [],
+                  },
+                },
+              },
+            ]
+          : []),
         ...cityNoteJob(input.tableName, input.siteId, {
           ...input.update,
           taskId: input.taskId,
           occurredAt: input.occurredAt,
         }),
-        ...(input.update.type !== "resolution_proof" &&
+        ...(!["resolution_proof", "undo_auto_proof"].includes(
+          input.update.type,
+        ) &&
         !(
           input.expectedStatus === "completed" &&
           input.update.type === "note_photo_update"
@@ -460,7 +510,12 @@ export async function writeDocumentedUpdate(tableName, update) {
       (resolutionTime &&
         update.occurredAt &&
         Date.parse(resolutionTime) === Date.parse(update.occurredAt));
-    const preserveProof = completion && sameResolution && !task.proofAddedAt;
+    // Late manual documentation supersedes automatic evidence. A stale
+    // Undo must never remove the user's proof.
+    const preserveProof =
+      completion &&
+      sameResolution &&
+      (!task.proofAddedAt || task.autoProofUpdateId);
     const version = new Date(
       Math.max(Date.now(), (Date.parse(task?.updatedAt) || 0) + 1),
     ).toISOString();
@@ -490,7 +545,7 @@ export async function writeDocumentedUpdate(tableName, update) {
                       TableName: tableName,
                       Key: taskKey(siteId, update.taskId),
                       UpdateExpression:
-                        "SET proofAddedAt = :proof, updatedAt = :next, gsi2pk = :workPk, gsi2sk = :workSk",
+                        "SET proofAddedAt = :proof, updatedAt = :next, gsi2pk = :workPk, gsi2sk = :workSk REMOVE autoProofUpdateId",
                       ConditionExpression:
                         "#status = :completed AND " +
                         (task.updatedAt === undefined

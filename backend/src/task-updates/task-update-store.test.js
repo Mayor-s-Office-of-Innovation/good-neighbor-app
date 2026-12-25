@@ -39,6 +39,36 @@ describe("task update store", () => {
     expect(put.ExpressionAttributeValues[":cityNotes"]).toEqual(cityNotes);
   });
 
+  it("lets late manual completion documentation supersede automatic proof under version control", async () => {
+    const completedAt = "2026-01-01T01:00:00Z";
+    send
+      .mockResolvedValueOnce({
+        Item: {
+          status: "completed",
+          completedAt,
+          autoProofUpdateId: "automatic",
+          proofAddedAt: "saved",
+          updatedAt: "prior",
+        },
+      })
+      .mockResolvedValue({});
+    await writeDocumentedUpdate("tasks", {
+      pk: "SITE#test",
+      taskId: "task",
+      type: "issue_resolved",
+      occurredAt: completedAt,
+      updateId: "completion",
+      documentedAt: "manual",
+      notes: ["Resolved"],
+    });
+    const change = send.mock.calls[1][0].input.TransactItems[1].Update;
+    expect(change.UpdateExpression).toContain("REMOVE autoProofUpdateId");
+    expect(change.ExpressionAttributeValues).toMatchObject({
+      ":prior": "prior",
+      ":proof": "manual",
+    });
+  });
+
   it("returns a bounded page and round-trips its cursor", async () => {
     const lastKey = {
       pk: "SITE#site-1",

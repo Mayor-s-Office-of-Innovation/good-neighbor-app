@@ -227,3 +227,87 @@ it("accepts a City note job completed before its dispatch checkpoint", async () 
     "https://sqs.example/311",
   );
 });
+
+it("sends only a newly completed clear perimeter check to the independent proof queue", async () => {
+  vi.stubEnv("AUTO_PROOF_SITE_IDS", "other, site");
+  vi.stubEnv("AUTO_PROOF_QUEUE_URL", "https://sqs.example/proof");
+  vi.stubEnv("DUPLICATE_QUEUE_URL", "https://sqs.example/duplicates");
+  const header = {
+    pk: "SITE#site",
+    sk: "CHECK#c",
+    checkId: "c",
+    status: "completed",
+    flowType: "perimeter",
+    photoCount: 1,
+    issueCount: 0,
+  };
+  const records = [
+    {},
+    { pk: "SITE#site-2" },
+    { issueCount: 1 },
+    { photoCount: 0 },
+    { flowType: "single-problem" },
+    { status: "in_progress" },
+  ].map((change) => ({
+    eventName: "MODIFY",
+    dynamodb: { NewImage: marshall({ ...header, ...change }) },
+  }));
+  await handler(
+    /** @type {any} */ ({
+      Records: [
+        ...records,
+        {
+          eventName: "MODIFY",
+          dynamodb: { NewImage: marshall(header), OldImage: marshall(header) },
+        },
+      ],
+    }),
+    /** @type {any} */ ({}),
+    () => {},
+  );
+  expect(sqsSend).toHaveBeenCalledOnce();
+  expect(sqsSend.mock.calls[0][0].input).toMatchObject({
+    QueueUrl: "https://sqs.example/proof",
+    MessageBody: JSON.stringify({
+      type: "auto_proof",
+      siteId: "site",
+      checkId: "c",
+    }),
+  });
+});
+
+it("does not fail the shared stream when proof delivery fails", async () => {
+  vi.stubEnv("AUTO_PROOF_ENABLED", "true");
+  vi.stubEnv("AUTO_PROOF_QUEUE_URL", "https://sqs.example/proof");
+  sqsSend.mockRejectedValueOnce(new Error("unavailable"));
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await handler(
+      /** @type {any} */ ({
+        Records: [
+          {
+            eventName: "MODIFY",
+            dynamodb: {
+              NewImage: marshall({
+                pk: "SITE#site",
+                sk: "CHECK#c",
+                checkId: "c",
+                flowType: "perimeter",
+                status: "completed",
+                photoCount: 1,
+                issueCount: 0,
+              }),
+            },
+          },
+        ],
+      }),
+      /** @type {any} */ ({}),
+      () => {},
+    );
+    expect(log).toHaveBeenCalledWith("Auto-proof enqueue failed", {
+      errorName: "Error",
+    });
+  } finally {
+    log.mockRestore();
+  }
+});

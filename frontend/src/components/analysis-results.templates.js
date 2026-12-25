@@ -1710,6 +1710,20 @@ function historyCard(task, readOnly = false) {
       >
       <wa-icon name="chevron-right" aria-hidden="true"></wa-icon>
     </button>
+    ${task.proofAddedAt && task.autoProofUpdateId
+      ? html`<div class="history-card__proof history-card__auto-proof">
+          ${escapeHtml(t("taskUpdate.autoProof"))}
+          ${readOnly
+            ? ""
+            : html`<button
+                class="btn-link"
+                type="button"
+                data-action="undo-auto-proof"
+              >
+                ${escapeHtml(t("common.undo"))}
+              </button>`}
+        </div>`
+      : ""}
     ${!readOnly && needsResolutionProof(task)
       ? html`<div class="history-card__proof">
           <button

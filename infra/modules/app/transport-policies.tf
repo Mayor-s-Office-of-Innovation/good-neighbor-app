@@ -28,6 +28,8 @@ locals {
     sf311_dlq          = { id = aws_sqs_queue.sf311_dlq.id, arn = aws_sqs_queue.sf311_dlq.arn }
     client_events      = { id = aws_sqs_queue.client_events.id, arn = aws_sqs_queue.client_events.arn }
     client_events_dlq  = { id = aws_sqs_queue.client_events_dlq.id, arn = aws_sqs_queue.client_events_dlq.arn }
+    auto_proof         = { id = aws_sqs_queue.auto_proof.id, arn = aws_sqs_queue.auto_proof.arn }
+    auto_proof_dlq     = { id = aws_sqs_queue.auto_proof_dlq.id, arn = aws_sqs_queue.auto_proof_dlq.arn }
     duplicates         = { id = aws_sqs_queue.duplicates.id, arn = aws_sqs_queue.duplicates.arn }
     duplicates_dlq     = { id = aws_sqs_queue.duplicates_dlq.id, arn = aws_sqs_queue.duplicates_dlq.arn }
     warning_digest_dlq = { id = aws_sqs_queue.warning_digest_dlq.id, arn = aws_sqs_queue.warning_digest_dlq.arn }

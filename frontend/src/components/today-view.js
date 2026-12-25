@@ -78,6 +78,7 @@ import {
 } from "../db.js";
 import { retireHandoff } from "../services/session-handoff.js";
 import {
+  createTaskUpdate,
   fetchHome,
   submitConditionAnswers,
   get311RequestDetails,
@@ -2740,6 +2741,13 @@ class TodayView extends HTMLElement {
       this._renderHome(this._homeModel);
       void this._hydrateVisibleHomeTasks();
       this._refresh311Statuses();
+      // A later check may have supplied proof since the last Home snapshot.
+      if (
+        this._homeFilter === "history" &&
+        this._site?.featureFlags?.autoProof === true &&
+        this._homeModel.tasks.some(needsResolutionProof)
+      )
+        this._taskListFreshness.delete("completed");
       void this._refreshActiveTab();
     }
   }
@@ -3595,6 +3603,29 @@ class TodayView extends HTMLElement {
         },
         onOriginal: (original, trigger) =>
           void this._openTaskUpdate(original, trigger),
+      });
+    } else if (action === "undo-auto-proof") {
+      const siteId = this._siteId;
+      const focus = btn.matches(":focus-visible");
+      const saved = this._run(
+        card,
+        () =>
+          createTaskUpdate(task.taskId, {
+            type: "undo_auto_proof",
+            proofUpdateId: task.autoProofUpdateId,
+          }),
+        { pending: { button: btn } },
+      );
+      void saved.then(async (result) => {
+        if (!result?.task || this._siteId !== siteId) return;
+        this._applyTaskResult(task.taskId, result.task);
+        await this._refreshAfterAction();
+        const next =
+          focus &&
+          this.querySelector(
+            `[data-task-id="${CSS.escape(task.taskId)}"] [data-action="add-proof"]`,
+          );
+        if (next instanceof HTMLElement) next.focus();
       });
     } else if (action === "add-proof") {
       void this._taskSheets().openUpdates(task, btn, "results");
