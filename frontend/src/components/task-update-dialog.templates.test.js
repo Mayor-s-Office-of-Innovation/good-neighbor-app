@@ -410,12 +410,18 @@ it("reuses capture with the results title and skip, then renders saved content i
   expect(timeline).toContain('data-src="https://example.test/photo.jpg"');
 });
 
-it("renders update photos through artifact-photo so they load lazily and renew", () => {
+it.each([
+  ["note_photo_update", "check-1"],
+  ["resolution_proof", "later-check"],
+])("loads and renews %s photos under their owning check", (type, checkId) => {
   const timeline = taskUpdateTimeline({
     task: { status: "completed", checkId: "check-1" },
     updates: [
       {
-        type: "note_photo_update",
+        type,
+        ...(type === "resolution_proof"
+          ? { autoProof: true, sourceCheckId: checkId }
+          : {}),
         label: "Updated with photos and notes",
         occurredAt: "2026-10-08T12:00:00Z",
         photoKeys: ["photo-1"],
@@ -434,8 +440,12 @@ it("renders update photos through artifact-photo so they load lazily and renew",
     ]),
   });
   const photo = timeline.slice(timeline.indexOf("task-update__timeline"));
+  if (type === "resolution_proof")
+    expect(photo).toContain(t("taskUpdate.autoProofTimeline"));
   expect(photo).toMatch(
-    /<artifact-photo[^>]*data-check-id="check-1"[^>]*data-artifact-id="photo-1"/,
+    new RegExp(
+      `<artifact-photo[^>]*data-check-id="${checkId}"[^>]*data-artifact-id="photo-1"`,
+    ),
   );
   // The element sets src itself, so an expired URL is never fetched eagerly.
   const img = photo.match(/<img[^>]*>/)?.[0] || "";

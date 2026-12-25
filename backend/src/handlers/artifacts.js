@@ -11,7 +11,7 @@ import {
 } from "../analysis/guidance/evidence-deletion.js";
 import { restartAnalysis } from "../analysis/artifact-recovery.js";
 import { randomUUID } from "node:crypto";
-import { eventTimestamp } from "../lib/instants.js";
+import { eventTimestamp, parseInstant } from "../lib/instants.js";
 import {
   GetCommand,
   QueryCommand,
@@ -516,6 +516,8 @@ export const registerArtifact = async (event) => {
     artifactId,
     ...(hasS3Key ? { s3Key } : {}),
     capturedAt: capturedAtValue,
+    capturedAtSource:
+      parseInstant(capturedAt) === capturedAtValue ? "client" : "server",
     receivedAt: now,
     analysisGeneration: artifactId,
     analysisStatus: "queued",

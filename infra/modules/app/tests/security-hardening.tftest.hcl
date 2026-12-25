@@ -127,11 +127,13 @@ run "storage_and_transport_hardening" {
       aws_iam_role_policy.api,
       aws_iam_role_policy.authorizer,
       aws_iam_role_policy.client_events_gateway,
+      aws_iam_role_policy.auto_proof,
       aws_iam_role_policy.duplicate_dispatch,
       aws_iam_role_policy.duplicate_worker,
       aws_iam_role_policy.support,
       aws_kms_key.alarms_us_east_1,
       aws_kms_key.app,
+      aws_lambda_event_source_mapping.auto_proof,
       aws_lambda_event_source_mapping.revocation_outbox,
       aws_lambda_function.api,
       aws_lambda_function.support,
@@ -147,6 +149,21 @@ run "storage_and_transport_hardening" {
       aws_sns_topic_policy.alarms_us_east_1_tls_only,
       aws_wafv2_web_acl.web,
     ]
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.auto_proof.environment[0].variables.AUTO_PROOF_ENABLED == "false" &&
+      aws_lambda_function.auto_proof.environment[0].variables.AUTO_PROOF_SITE_IDS == "" &&
+      aws_lambda_function.api.environment[0].variables.AUTO_PROOF_ENABLED == "false" &&
+      aws_lambda_event_source_mapping.auto_proof.enabled &&
+      aws_lambda_event_source_mapping.auto_proof.event_source_arn == aws_sqs_queue.auto_proof.arn &&
+      aws_lambda_function.auto_proof.reserved_concurrent_executions == 2 &&
+      one(aws_lambda_event_source_mapping.auto_proof.scaling_config).maximum_concurrency == 2 &&
+      !strcontains(aws_iam_role_policy.auto_proof.policy, "DUP_COMPARISON_PACER") &&
+      !strcontains(jsonencode(aws_lambda_function.auto_proof.environment), "DUPLICATE_")
+    )
+    error_message = "Proof must consume its own queue with bounded concurrency and no duplicate credentials or comparison pacer."
   }
 
   assert {
@@ -240,8 +257,8 @@ run "storage_and_transport_hardening" {
   }
 
   assert {
-    condition     = length(aws_sqs_queue_policy.tls_only) == 13
-    error_message = "Expected TLS-only queue policies on all 13 SQS queues."
+    condition     = length(aws_sqs_queue_policy.tls_only) == 15
+    error_message = "Expected TLS-only queue policies on all 15 SQS queues."
   }
 
   assert {

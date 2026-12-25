@@ -39,6 +39,14 @@ export function getAnalyzerPublisherApiKey(config = getConfig()) {
   );
 }
 
+export function getAutoProofApiKey() {
+  return resolveKey(
+    process.env.AUTO_PROOF_API_KEY,
+    process.env.AUTO_PROOF_API_KEY_SECRET_ARN,
+    "AUTO_PROOF_API_KEY",
+  );
+}
+
 /** @param {string | undefined} localKey
  * @param {string | undefined} secretArn
  * @param {string} setting

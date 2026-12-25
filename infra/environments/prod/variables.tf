@@ -175,3 +175,15 @@ variable "enable_policy_editor" {
   type        = bool
   default     = false
 }
+
+variable "enable_auto_proof" {
+  type        = bool
+  default     = false
+  description = "Enable automatic proof for ALL sites. Leave false for a site pilot."
+}
+
+variable "auto_proof_site_ids" {
+  type        = set(string)
+  default     = []
+  description = "Exact site IDs enabled independently of the global auto-proof switch."
+}

@@ -860,6 +860,36 @@ describe("timeline loading resilience", () => {
     }
   });
 
+  it("loads automatic proof from the later check and manual photos from the task check", async () => {
+    const dialog = await makeDialog();
+    const task = { taskId: "proof-history", checkId: "original-check" };
+    api.getTaskUpdates.mockResolvedValueOnce({
+      task,
+      updates: [
+        {
+          autoProof: true,
+          sourceCheckId: "clear-check",
+          photoKeys: ["later-photo"],
+        },
+        { photoKeys: ["manual-photo"] },
+      ],
+    });
+    api.getMediaUrl
+      .mockClear()
+      .mockResolvedValue({
+        downloadUrl: "https://example.com/proof.jpg",
+        expiresIn: 3600,
+      });
+    await dialog.open(task);
+    await vi.waitFor(() => expect(dialog._mediaUrls.size).toBe(2));
+    expect(api.getMediaUrl.mock.calls.map((call) => call.slice(0, 2))).toEqual(
+      expect.arrayContaining([
+        ["clear-check", "later-photo"],
+        ["original-check", "manual-photo"],
+      ]),
+    );
+  });
+
   it("shows each update photo's thumbnail and signs it once per page load", async () => {
     const dialog = await makeDialog();
     const thumbTask = { taskId: "thumbs", checkId: "check-thumbs" };

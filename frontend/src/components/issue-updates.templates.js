@@ -120,17 +120,22 @@ export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
     <div class="ticket-timeline__content">
       <strong
         >${escapeHtml(
-          update.type === "city_status"
-            ? cityLabel
-            : update.type === "duplicate_detected"
-              ? t("duplicate.timeline")
-              : update.type === "duplicate_separated"
-                ? t("duplicate.separatedTimeline")
-                : ["Marked as complete", "Site marked as resolved"].includes(
-                      update.label,
-                    )
-                  ? t("taskUpdate.siteResolved")
-                  : rulebookText(update.label, "server.taskUpdate"),
+          update.type === "undo_auto_proof"
+            ? t("taskUpdate.autoProofRemoved")
+            : update.autoProof
+              ? t("taskUpdate.autoProofTimeline")
+              : update.type === "city_status"
+                ? cityLabel
+                : update.type === "duplicate_detected"
+                  ? t("duplicate.timeline")
+                  : update.type === "duplicate_separated"
+                    ? t("duplicate.separatedTimeline")
+                    : [
+                          "Marked as complete",
+                          "Site marked as resolved",
+                        ].includes(update.label)
+                      ? t("taskUpdate.siteResolved")
+                      : rulebookText(update.label, "server.taskUpdate"),
         )}</strong
       >${update.occurredAt
         ? html`<time datetime="${escapeAttr(update.occurredAt)}"
@@ -165,7 +170,9 @@ export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
                     task.address ||
                     "",
                 )}"
-                data-photo-time="${escapeAttr(update.occurredAt)}"
+                data-photo-time="${escapeAttr(
+                  update.sourceCapturedAt || update.occurredAt,
+                )}"
                 data-full-src="${escapeAttr(
                   timelinePhotoUrl(mediaUrls.get(artifactId), true),
                 )}"
@@ -173,7 +180,9 @@ export function taskUpdateTimelineItem(update, task, mediaUrls, title) {
                 ${artifactPhoto({
                   className: "task-update__photo",
                   src: timelinePhotoUrl(mediaUrls.get(artifactId)),
-                  checkId: task.checkId,
+                  checkId: update.autoProof
+                    ? update.sourceCheckId
+                    : task.checkId,
                   artifactId,
                   alt: t("taskUpdate.photo.updateAlt", { title }),
                 })}

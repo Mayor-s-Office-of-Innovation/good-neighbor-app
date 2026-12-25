@@ -1,3 +1,4 @@
+import { autoProofEnabled } from "../task-updates/auto-proof-rollout.js";
 import { currentManagerOversight } from "../lib/site-manager-name.js";
 import { mediaCookiesEnabled } from "../lib/media-cookie.js";
 import {
@@ -96,6 +97,7 @@ export const getSite = async (event) => {
       ? /** @type {Record<string, unknown>} */ (site.featureFlags)
       : {};
   publicSite.featureFlags = {
+    autoProof: autoProofEnabled(siteId),
     // Presentation rollout is site-owned runtime configuration. Backend
     // matching remains independently controlled by the deployed
     // `enable_duplicate_detection` infrastructure flag.

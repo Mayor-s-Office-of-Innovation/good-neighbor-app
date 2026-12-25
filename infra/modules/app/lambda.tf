@@ -218,7 +218,7 @@ resource "aws_lambda_function" "api" {
       PROVIDER_APP_URL                = var.provider_app_url
       # Business metrics (lib/metrics.js, EMF): CheckStarted / CheckCompleted.
       METRICS_NAMESPACE = local.metrics_namespace
-    }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment)
+    }, local.sf311_lambda_environment, local.email_lambda_environment, local.media_lambda_environment, local.auto_proof_environment)
   }
 
   # The source limiter trusts the viewer header only after the edge has
@@ -368,6 +368,7 @@ resource "aws_lambda_function" "worker" {
     variables = merge({
       ADMIN_APP_URL               = var.cognito_admin_app_url
       DYNAMO_TABLE                = aws_dynamodb_table.app.name
+      AUTO_PROOF_QUEUE_URL        = aws_sqs_queue.auto_proof.url
       SQS_QUEUE_URL               = aws_sqs_queue.submissions.url
       S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket
       S3_COMPLAINT_BUCKET         = aws_s3_bucket.complaints.bucket
@@ -379,7 +380,7 @@ resource "aws_lambda_function" "worker" {
       METRICS_NAMESPACE               = local.metrics_namespace
       SETUP_CODE_EMAIL_REPLY_TO       = var.setup_code_email_reply_to
       SETUP_CODE_EMAIL_SUBJECT_PREFIX = var.environment == "prod" ? "" : "[${var.environment}] "
-    }, local.sf311_lambda_environment, local.email_lambda_environment)
+    }, local.sf311_lambda_environment, local.email_lambda_environment, local.auto_proof_environment)
   }
 
   depends_on = [aws_cloudwatch_log_group.worker, aws_iam_role_policy.worker]

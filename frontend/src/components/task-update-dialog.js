@@ -285,6 +285,12 @@ export class TaskUpdateDialog extends HTMLElement {
 
   async _loadTimelinePhotos(generation) {
     const checkId = this._task.checkId;
+    const sourceChecks = new Map();
+    for (const update of this._detail.updates || []) {
+      if (update.autoProof)
+        for (const id of update.photoKeys || [])
+          sourceChecks.set(id, update.sourceCheckId);
+    }
     const photoIds = [
       ...new Set(
         [
@@ -301,7 +307,11 @@ export class TaskUpdateDialog extends HTMLElement {
           // Shared with the cards and <artifact-photo>: one signing request
           // per photo per page load, not one here and another per tile.
           const media = await this._timelineRead((signal) =>
-            cachedMediaUrls(checkId, artifactId, { signal }),
+            cachedMediaUrls(
+              sourceChecks.get(artifactId) || checkId,
+              artifactId,
+              { signal },
+            ),
           );
           if (generation !== this._loadGeneration) return;
           // A thumbnail saves downloading the multi-MB original for a small tile.
