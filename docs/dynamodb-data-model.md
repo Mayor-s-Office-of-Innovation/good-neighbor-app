@@ -1063,9 +1063,10 @@ closed documentation window do not count. Expiry alone never requires proof.
 The History badge, Add proof button, and orange ticker use this shared summary.
 
 At enabled sites, a completed clear perimeter check can also supply a `resolution_proof` event.
-The [auto-proof worker](runbooks/auto-proof.md) reads the site's completed
-GSI2 worklist, then checks the
-current task and original photo. It considers onsite Litter tasks with a single
+The [auto-proof worker](runbooks/auto-proof.md) combines the site's completed
+GSI2 worklist with GSI1 `task_completed` events in the capture window. This
+covers older custom actions indexed by creation date. It deduplicates task IDs
+and checks the current task and original photo. It considers onsite Litter tasks with a single
 source photo and a later client capture within 24 hours of completion. Missing
 or clock-corrected capture times cannot establish order. Only a successful
 empty analysis and a positive `litter_resolution` comparison qualify. At most

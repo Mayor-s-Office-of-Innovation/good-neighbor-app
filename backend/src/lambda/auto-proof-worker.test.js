@@ -1,6 +1,9 @@
 import { afterEach, it, expect, vi } from "vitest";
+import * as proof from "../task-updates/auto-proof.js";
 import { compareProof, handler } from "./auto-proof-worker.js";
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -74,4 +77,100 @@ it("acknowledges queued work for a disabled site before reading any data", async
   } finally {
     read.mockRestore();
   }
+});
+
+it.each([401, 403, 429, 503, 422])(
+  "logs only safe comparison failure details and preserves retry behavior for HTTP %i",
+  async (status) => {
+    vi.useFakeTimers();
+    vi.stubEnv("DYNAMO_TABLE", "local");
+    vi.stubEnv("AUTO_PROOF_ENABLED", "true");
+    vi.stubEnv("AUTO_PROOF_BASE_URL", "https://example.com/dev");
+    vi.stubEnv("AUTO_PROOF_API_KEY", "synthetic-proof");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("private response", { status })),
+    );
+    vi.spyOn(proof, "autoProof").mockImplementation(async ({ compare }) => {
+      await compare(request);
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const pending = handler(
+      /** @type {any} */ ({
+        Records: [
+          {
+            messageId: "job",
+            body: JSON.stringify({
+              type: "auto_proof",
+              siteId: "a",
+              checkId: "b",
+            }),
+          },
+        ],
+      }),
+      /** @type {any} */ ({}),
+      () => {},
+    );
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    if (status === 422) {
+      expect(log).not.toHaveBeenCalled();
+      expect(result).toEqual({ batchItemFailures: [] });
+    } else {
+      expect(log.mock.calls).toEqual([
+        [
+          "Auto-proof job failed",
+          {
+            messageId: "job",
+            errorName: "ProofComparisonError",
+            httpStatus: status,
+          },
+        ],
+      ]);
+      expect(result).toEqual({
+        batchItemFailures: [{ itemIdentifier: "job" }],
+      });
+    }
+  },
+);
+
+it("paces rapid OCR non-matches across photos and warm jobs", async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("DYNAMO_TABLE", "local");
+  vi.stubEnv("AUTO_PROOF_ENABLED", "true");
+  vi.stubEnv("AUTO_PROOF_BASE_URL", "https://example.com/dev");
+  vi.stubEnv("AUTO_PROOF_API_KEY", "synthetic-proof");
+  /** @type {number[]} */
+  const starts = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      starts.push(Date.now());
+      return Response.json({ proven: false });
+    }),
+  );
+  vi.spyOn(proof, "autoProof").mockImplementation(async ({ compare }) => {
+    await compare(request);
+    await compare(request);
+  });
+  for (const checkId of ["first", "second"]) {
+    const pending = handler(
+      /** @type {any} */ ({
+        Records: [
+          {
+            messageId: checkId,
+            body: JSON.stringify({ type: "auto_proof", siteId: "a", checkId }),
+          },
+        ],
+      }),
+      /** @type {any} */ ({}),
+      () => {},
+    );
+    await vi.runAllTimersAsync();
+    expect(await pending).toEqual({ batchItemFailures: [] });
+  }
+  expect(starts).toHaveLength(4);
+  expect(starts.slice(1).map((time, i) => time - starts[i])).toEqual([
+    2000, 2000, 2000,
+  ]);
 });

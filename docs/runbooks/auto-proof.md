@@ -28,7 +28,11 @@ remain available. Enabling a site does not scan historical checks.
 ## Deployment
 
 1. Deploy the analyzer first. Verify AutoProofFn has four reserved slots,
-   Nova Pro access and its own usage plan (one request per second, burst two).
+   Nova Pro and Rekognition DetectText access and its own usage plan (one
+   request per second, burst two). Each proof worker spaces request starts
+   two seconds apart. The app accepts positives only from the screened
+   `litter-resolution-ocr-v1` contract. Older analyzer versions leave proof
+   to staff.
    Duplicate requests retain their own key, plan, function and configured model.
 2. Provision the app infrastructure via CI with the default switches. The
    queue and secret are created before the first site is enabled.
@@ -52,7 +56,7 @@ Both systems still use the same site data store, object storage and regional acc
 
 Run the analyzer's `scripts/serve-image-comparisons.mjs` in a separate process
 with `AUTO_PROOF_ONLY=true` and a fresh private `COMPARISON_KEY_FILE`. It
-uses port 4185 and requires AWS Bedrock credentials.
+uses port 4185 and requires Bedrock and Rekognition DetectText permissions.
 Set `AUTO_PROOF_ENABLED=false` and `AUTO_PROOF_SITE_IDS=demo-site`
 (substitute the exact ID, comma-separated for multiple sites). Set the proof
 queue URL, base URL and API key from the app's `.env.example` in the local environment

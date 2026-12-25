@@ -46,6 +46,15 @@ async function loadImage(row) {
   }
 }
 
+class ProofComparisonError extends Error {
+  /** @param {number} status */
+  constructor(status) {
+    super("Auto-proof HTTP " + status);
+    this.name = "ProofComparisonError";
+    this.httpStatus = status;
+  }
+}
+
 /** @param {Record<string,any>} request */
 export async function compareProof(request) {
   const base = process.env.AUTO_PROOF_BASE_URL;
@@ -82,9 +91,21 @@ export async function compareProof(request) {
     )
       resetAnalyzerApiKeyCache(process.env.AUTO_PROOF_API_KEY_SECRET_ARN);
     if (response.status === 422) return { proven: false };
-    throw new Error("Auto-proof HTTP " + response.status);
+    throw new ProofComparisonError(response.status);
   }
   return response.json();
+}
+
+// Each of the two single-job workers gets half the dedicated 1 request/s
+// plan. Keep the timestamp across warm invocations, including fast OCR vetoes.
+// API Gateway remains the authority across cold starts.
+let nextProofStart = 0;
+/** @param {Record<string,any>} request */
+async function pacedProof(request) {
+  const delay = nextProofStart - Date.now();
+  if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  nextProofStart = Date.now() + 2000;
+  return compareProof(request);
 }
 
 /** @type {import("aws-lambda").SQSHandler} */
@@ -104,11 +125,14 @@ export const handler = async (event) => {
         checkId: job.checkId,
         get,
         loadImage,
-        compare: compareProof,
+        compare: pacedProof,
       });
     } catch (error) {
       console.error("Auto-proof job failed", {
         messageId: record.messageId,
+        ...(error instanceof ProofComparisonError
+          ? { httpStatus: error.httpStatus }
+          : {}),
         errorName: error instanceof Error ? error.name : "Unknown",
       });
       batchItemFailures.push({ itemIdentifier: record.messageId });

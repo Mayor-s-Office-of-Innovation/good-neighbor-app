@@ -78,6 +78,12 @@ resource "aws_iam_role_policy" "auto_proof" {
         Null                      = { "dynamodb:LeadingKeys" = "false" }
       }
     },
+    { Effect = "Allow", Action = ["dynamodb:Query"], Resource = "${aws_dynamodb_table.app.arn}/index/GSI1",
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SITE#?*#UPDATE"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
     { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${aws_s3_bucket.uploads.arn}/checks/*" },
     { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = aws_secretsmanager_secret.auto_proof_key.arn },
     { Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource = aws_sqs_queue.auto_proof.arn },

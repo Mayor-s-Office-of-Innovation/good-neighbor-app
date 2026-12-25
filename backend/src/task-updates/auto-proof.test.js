@@ -47,31 +47,73 @@ it("restricts proof to recent, completed, unproven onsite litter and later captu
 });
 it.each([
   "certain",
+  "legacy-custom",
   "uncertain",
   "invalid",
   "failed",
   "wrong-target",
   "missing-version",
+  "unscreened",
+  "missing-photos",
   "missing-model",
   "partial",
   "identical",
 ])("writes only confirmed proof: %s", async (kind) => {
+  const legacy = kind === "legacy-custom";
+  const snapshot = legacy
+    ? {
+        ...task,
+        createdAt: "2025-12-15T00:00:00Z",
+        completionMethod: "custom_action",
+        resolvedAt: task.completedAt,
+        canBeInProgress: true,
+      }
+    : task;
   send.mockReset().mockImplementation(async (command) => {
     if (command instanceof QueryCommand) {
-      if (command.input.IndexName) {
+      if (command.input.IndexName === "GSI1") {
+        expect(command.input.KeyConditionExpression).toContain(
+          "gsi1sk BETWEEN :start AND :end",
+        );
+        expect(command.input.ExpressionAttributeValues).toEqual({
+          ":updates": "SITE#a#UPDATE",
+          ":completed": "task_completed",
+          ":start": "2025-12-31T02:00:00.000Z",
+          ":end": "2026-01-01T02:00:00.000Z",
+        });
+        if (!command.input.ExclusiveStartKey)
+          return {
+            Items: [],
+            LastEvaluatedKey: { pk: "SITE#a", sk: "cursor" },
+          };
+        return { Items: [{ taskId: task.taskId }] };
+      }
+      if (command.input.IndexName === "GSI2") {
         expect(command.input.ExpressionAttributeValues?.[":work"]).toBe(
           "SITE#a#TASK#completed",
         );
-        return { Items: [task] };
+        return { Items: legacy ? [] : [task] };
       }
-      return { Items: [photo] };
+      const missing = Array.from({ length: 12 }, (_, i) => ({
+        ...photo,
+        sk: photo.sk + i,
+        s3Key: "missing",
+      }));
+      return {
+        Items: kind === "missing-photos" ? [...missing, photo] : [photo],
+      };
     }
-    if (command.input.Key?.sk === task.sk) return { Item: task };
+    if (command.input.Key?.sk === task.sk) return { Item: snapshot };
     return {};
   });
   const compare = vi.fn(async () => ({
     purpose: "litter_resolution",
-    comparison_version: kind === "missing-version" ? undefined : "v1",
+    comparison_version:
+      kind === "missing-version"
+        ? undefined
+        : kind === "unscreened"
+          ? "issue-structured-v14"
+          : "litter-resolution-ocr-v1",
     model:
       kind === "missing-model"
         ? undefined
@@ -101,7 +143,12 @@ it.each([
       return { ...key, s3Key: "old.jpg", capturedAt: "2026-01-01T00:00:00Z" };
     },
     loadImage: async (row) => ({
-      image: kind === "identical" ? { base64: "same" } : row.s3Key,
+      image:
+        row.s3Key === "missing"
+          ? undefined
+          : kind === "identical"
+            ? { base64: "same" }
+            : row.s3Key,
     }),
     compare,
   });
@@ -111,7 +158,9 @@ it.each([
   const writes = send.mock.calls.filter(
     ([c]) => c instanceof TransactWriteCommand,
   );
-  expect(writes).toHaveLength(kind === "certain" ? 1 : 0);
+  expect(writes).toHaveLength(
+    kind === "certain" || legacy || kind === "missing-photos" ? 1 : 0,
+  );
   if (kind === "certain") {
     expect(compare).toHaveBeenCalledWith({
       purpose: "litter_resolution",
