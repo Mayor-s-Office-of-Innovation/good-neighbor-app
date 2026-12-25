@@ -874,12 +874,10 @@ describe("timeline loading resilience", () => {
         { photoKeys: ["manual-photo"] },
       ],
     });
-    api.getMediaUrl
-      .mockClear()
-      .mockResolvedValue({
-        downloadUrl: "https://example.com/proof.jpg",
-        expiresIn: 3600,
-      });
+    api.getMediaUrl.mockClear().mockResolvedValue({
+      downloadUrl: "https://example.com/proof.jpg",
+      expiresIn: 3600,
+    });
     await dialog.open(task);
     await vi.waitFor(() => expect(dialog._mediaUrls.size).toBe(2));
     expect(api.getMediaUrl.mock.calls.map((call) => call.slice(0, 2))).toEqual(

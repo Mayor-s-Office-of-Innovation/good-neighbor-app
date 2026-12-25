@@ -118,6 +118,7 @@ run "storage_and_transport_hardening" {
       aws_acm_certificate.sf311_media,
       aws_cloudfront_function.sf311_media_path,
       aws_cloudwatch_metric_alarm.admin_health_check,
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog,
       aws_cloudwatch_metric_alarm.cloudfront_5xx,
       aws_cloudwatch_metric_alarm.stream_age,
       aws_cognito_user_pool.users,
@@ -149,6 +150,22 @@ run "storage_and_transport_hardening" {
       aws_sns_topic_policy.alarms_us_east_1_tls_only,
       aws_wafv2_web_acl.web,
     ]
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.metric_name == "ApproximateAgeOfOldestMessage" &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.dimensions["QueueName"] == aws_sqs_queue.auto_proof.name &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.statistic == "Maximum" &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.threshold == 900 &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.period == 300 &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.evaluation_periods == 2 &&
+      aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.treat_missing_data == "notBreaching" &&
+      one(aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.alarm_actions) == aws_sns_topic.alarms.arn
+    )
+    error_message = "Alert the stage topic when the oldest waiting proof job exceeds 15 minutes in two consecutive five-minute periods."
   }
 
   assert {

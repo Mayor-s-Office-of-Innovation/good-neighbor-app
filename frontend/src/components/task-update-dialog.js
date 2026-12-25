@@ -16,8 +16,8 @@ import {
 } from "../services/api.js";
 import { showTaskUpdateErrorToast } from "../state/toasts.js";
 import { cachedMediaUrls } from "../services/task-evidence.js";
-import { taskArtifactIds, submitted311Ticket } from "../domain/home-tasks.js";
-import { taskMediaUrl } from "../domain/task-media.js";
+import { submitted311Ticket } from "../domain/home-tasks.js";
+import { taskMediaArtifactId, taskMediaUrl } from "../domain/task-media.js";
 import {
   emptyTaskUpdateNotes,
   hasUnsavedTaskUpdateDraft,
@@ -285,33 +285,22 @@ export class TaskUpdateDialog extends HTMLElement {
 
   async _loadTimelinePhotos(generation) {
     const checkId = this._task.checkId;
-    const sourceChecks = new Map();
+    const photos = new Map();
+    const original = taskMediaArtifactId(this._task);
+    if (original) photos.set(original, checkId);
     for (const update of this._detail.updates || []) {
-      if (update.autoProof)
-        for (const id of update.photoKeys || [])
-          sourceChecks.set(id, update.sourceCheckId);
+      const owner = update.autoProof
+        ? update.sourceCheckId || checkId
+        : checkId;
+      for (const id of update.photoKeys || []) if (id) photos.set(id, owner);
     }
-    const photoIds = [
-      ...new Set(
-        [
-          this._task.evidence?.artifactId || taskArtifactIds(this._task)[0],
-          ...(this._detail.updates || []).flatMap(
-            (update) => update.photoKeys || [],
-          ),
-        ].filter(Boolean),
-      ),
-    ];
     await Promise.all(
-      photoIds.map(async (artifactId) => {
+      [...photos].map(async ([artifactId, owner]) => {
         try {
           // Shared with the cards and <artifact-photo>: one signing request
           // per photo per page load, not one here and another per tile.
           const media = await this._timelineRead((signal) =>
-            cachedMediaUrls(
-              sourceChecks.get(artifactId) || checkId,
-              artifactId,
-              { signal },
-            ),
+            cachedMediaUrls(owner, artifactId, { signal }),
           );
           if (generation !== this._loadGeneration) return;
           // A thumbnail saves downloading the multi-MB original for a small tile.
@@ -495,9 +484,7 @@ export class TaskUpdateDialog extends HTMLElement {
         this._task?.canUploadPhotos === true,
       );
     const task = this._task || {};
-    const sourceMedia = this._mediaUrls.get(
-      task.evidence?.artifactId || taskArtifactIds(task)[0],
-    );
+    const sourceMedia = this._mediaUrls.get(taskMediaArtifactId(task));
     return taskUpdateTimeline({
       task,
       updates: [...(this._detail?.updates || []), ...this._cityUpdates],

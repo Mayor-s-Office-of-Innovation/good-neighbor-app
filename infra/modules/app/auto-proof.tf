@@ -140,3 +140,19 @@ resource "aws_cloudwatch_metric_alarm" "auto_proof_dead_letters" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
   tags                = var.tags
 }
+
+resource "aws_cloudwatch_metric_alarm" "auto_proof_queue_backlog" {
+  alarm_name          = "${local.name_prefix}-auto-proof-queue-backlog"
+  alarm_description   = "Oldest waiting auto-proof job exceeds fifteen minutes across two five-minute periods. Check worker errors, throttles and analyzer latency."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  dimensions          = { QueueName = aws_sqs_queue.auto_proof.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = 900
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  tags                = var.tags
+}

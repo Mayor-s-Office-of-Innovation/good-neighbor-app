@@ -46,8 +46,11 @@ remain available. Enabling a site does not scan historical checks.
    a different clean location and a repeat of a still-present issue.
 
 Malformed proof model output leaves manual proof available. Transport errors
-and throttles retry on the proof queue only. Inspect its oldest message age,
-worker failures and dead-letter alarm. After five receives, redrive only to
+and throttles retry on the proof queue only. The stage alarm topic receives a backlog
+alert when the oldest waiting message exceeds 15 minutes in two consecutive
+five-minute periods. Check queue depth, worker errors and throttles, and analyzer
+latency. Waiting messages expire after four days even if they never reach
+the dead-letter queue. After five receives, redrive only to
 the proof queue after correcting the cause. If dispatch fails, the status worker
 logs `Auto-proof enqueue failed` and continues. That check may need manual proof.
 Both systems still use the same site data store, object storage and regional account limits.
