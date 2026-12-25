@@ -10,8 +10,9 @@ worker only attaches evidence to already completed tasks. See the
 
 ## Site rollout
 
-Both dev and prod default to off. For a pilot, use the exact site ID in the
-environment's Terraform inputs and keep the global switch false.
+Dev enables automatic proof for all sites through `infra/environments/dev/terraform.tfvars`.
+Production remains off. For a single-site pilot, set the global switch to
+false and list the exact site ID in the environment's Terraform inputs.
 
 ```hcl
 enable_auto_proof   = false
