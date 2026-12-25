@@ -220,22 +220,37 @@ export function providerSiteState(
   return "live";
 }
 
+/** A selection survives site reassignment and loss of a physical pointer.
+ * @param {string} enrollmentId */
+export function providerSelectionPartition(enrollmentId) {
+  return "PROVIDER_MANAGER_ENROLLMENT#" + enrollmentId;
+}
+
 /** Enumerate persisted bindings even after a site leaves its provider. The
  * physical device may have other enrollments or independent site access.
  * @param {string} providerId @param {Record<string,any>} enrollment */
 export async function enrollmentBindings(providerId, enrollment) {
-  const { Items } = await queryAllItems({
-    TableName: getDynamoTableName(),
-    ConsistentRead: true,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-    ExpressionAttributeValues: {
-      ":pk": "PHYSICAL_DEVICE#" + enrollment.physicalDeviceId,
-      ":prefix": "BINDING#",
-    },
-  });
+  const list = (/** @type {string} */ pk, /** @type {string} */ prefix) =>
+    queryAllItems({
+      TableName: getDynamoTableName(),
+      ConsistentRead: true,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: { ":pk": pk, ":prefix": prefix },
+    });
+  const [pointers, selections] = await Promise.all([
+    list("PHYSICAL_DEVICE#" + enrollment.physicalDeviceId, "BINDING#"),
+    list(providerSelectionPartition(enrollment.enrollmentId), "SITE#"),
+  ]);
   const ids = new Map();
-  for (const row of [...(enrollment.siteBindings ?? []), ...Items]) {
+  for (const row of pointers.Items) {
     if (row.siteId && row.bindingId) ids.set(row.bindingId, row.siteId);
+  }
+  for (const { siteId } of selections.Items) {
+    if (siteId)
+      ids.set(providerBindingId(enrollment.enrollmentId, siteId), siteId);
+  }
+  for (const { siteId, bindingId } of enrollment.siteBindings ?? []) {
+    if (siteId && bindingId) ids.set(bindingId, siteId);
   }
   const rows = await batchGet(
     [...ids].map(([id, site]) => ({

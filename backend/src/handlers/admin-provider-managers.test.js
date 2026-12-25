@@ -359,6 +359,150 @@ describe("Provider Manager administration", () => {
     });
   });
 
+  it.each([false, true])(
+    "skips coverage for 100 stale enrollments (current enrollment present: %s)",
+    async (includeCurrent) => {
+      const managers = [
+        { membershipId: "inactive", status: "inactive", generation: 1 },
+        { membershipId: "renewed", status: "active", generation: 2 },
+      ];
+      const enrollments = Array.from({ length: 100 }, (_, i) => ({
+        enrollmentId: "old-" + i,
+        physicalDeviceId: "old-" + i,
+        status: "active",
+        membershipId: i % 2 ? "inactive" : "renewed",
+        membershipGeneration: 1,
+      }));
+      if (includeCurrent)
+        enrollments.push({
+          enrollmentId: "new",
+          physicalDeviceId: "new",
+          status: "active",
+          membershipId: "renewed",
+          membershipGeneration: 2,
+        });
+      const sites = Array.from({ length: 105 }, (_, i) => ({
+        pk: "SITE#" + i,
+        sk: "#META",
+        siteId: String(i),
+        providerId: "provider-1",
+        status: "active",
+      }));
+      let keyCount = 0;
+      send.mockImplementation(async (command) => {
+        if (command instanceof GetCommand)
+          return { Item: { status: "active" } };
+        if (command instanceof QueryCommand) {
+          const prefix = command.input.ExpressionAttributeValues?.[":prefix"];
+          if (prefix === "PROVIDER_MANAGER#") return { Items: managers };
+          if (prefix === "PROVIDER_MANAGER_ENROLLMENT#")
+            return { Items: enrollments };
+          if (prefix === "SITE#") return { Items: sites };
+        }
+        if (command instanceof BatchGetCommand) {
+          const batch = command.input.RequestItems?.["gnp-test-app"].Keys ?? [];
+          keyCount += batch.length;
+          return {
+            Responses: {
+              "gnp-test-app": sites.filter((site) =>
+                batch.some((k) => k.pk === site.pk && k.sk === site.sk),
+              ),
+            },
+          };
+        }
+        throw new Error("Unexpected command");
+      });
+      const response = await call(
+        listProviderManagers,
+        event(undefined, { providerId: "provider-1" }, "compliance-manager"),
+      );
+      const body = JSON.parse(String(response.body));
+      expect(body.enrollments.slice(0, 100)).toEqual(
+        enrollments.slice(0, 100).map((row) =>
+          expect.objectContaining({
+            enrollmentId: row.enrollmentId,
+            status: "revoked",
+            activeSiteCount: 0,
+            cleanupPending: true,
+          }),
+        ),
+      );
+      expect(keyCount).toBe(includeCurrent ? 105 + 1 + 3 * 105 : 0);
+      expect(
+        body.managers.map((/** @type {any} */ m) => m.activeDeviceCount),
+      ).toEqual([0, 0]);
+    },
+  );
+
+  it("blocks access before waiting for the legacy selection backfill without reading any directory", async () => {
+    const root = {
+      pk: "PROVIDER#p",
+      sk: "PROVIDER_MANAGER_ENROLLMENT#e",
+      enrollmentId: "e",
+      status: "active",
+      physicalDeviceId: "phone",
+      membershipId: "member",
+    };
+    send.mockResolvedValueOnce({ Item: root }).mockResolvedValueOnce({});
+    const response = await call(
+      revokeProviderManagerEnrollment,
+      event(
+        undefined,
+        { providerId: "p", enrollmentId: "e" },
+        "compliance-manager",
+      ),
+    );
+    expect(response.statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+    const update = send.mock.calls[1][0].input.TransactItems[0].Update;
+    expect(update.ExpressionAttributeValues).toMatchObject({
+      ":revoked": "revoked",
+      ":pending": true,
+    });
+  });
+
+  it("reads only the device and enrollment partitions and batches just the selected Sites", async () => {
+    const { enrollmentBindings, providerBindingId } = await import(
+      "../lib/provider-enrollment.js"
+    );
+    send.mockImplementation(async (command) => {
+      if (command instanceof QueryCommand) {
+        const pk = command.input.ExpressionAttributeValues?.[":pk"];
+        if (pk === "PHYSICAL_DEVICE#phone") return { Items: [] };
+        if (pk === "PROVIDER_MANAGER_ENROLLMENT#e")
+          return command.input.ExclusiveStartKey
+            ? { Items: [{ siteId: "second" }] }
+            : {
+                Items: [{ siteId: "moved" }],
+                LastEvaluatedKey: { pk, sk: "SITE#moved" },
+              };
+      }
+      if (command instanceof BatchGetCommand)
+        return { Responses: { "gnp-test-app": [] } };
+      throw new Error("unexpected directory or table read");
+    });
+    await enrollmentBindings("p", {
+      enrollmentId: "e",
+      physicalDeviceId: "phone",
+      selectionIndexVersion: 1,
+      siteBindings: [{ siteId: "initial", bindingId: "original" }],
+    });
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(
+      send.mock.calls[3][0].input.RequestItems["gnp-test-app"].Keys,
+    ).toEqual([
+      {
+        pk: "SITE#moved",
+        sk: "DEVICE_BINDING#" + providerBindingId("e", "moved"),
+      },
+      {
+        pk: "SITE#second",
+        sk: "DEVICE_BINDING#" + providerBindingId("e", "second"),
+      },
+      { pk: "SITE#initial", sk: "DEVICE_BINDING#original" },
+    ]);
+  });
+
   it("revokes later selections in bounded batches, excluding prior revocations and unrelated bindings", async () => {
     const enrollment = {
       pk: "PROVIDER#provider-1",
@@ -368,6 +512,7 @@ describe("Provider Manager administration", () => {
       membershipGeneration: 1,
       physicalDeviceId: "physical-1",
       status: "active",
+      selectionIndexVersion: 1,
       siteBindings: [{ siteId: "site-0", bindingId: "binding-0" }],
     };
     const rows = Array.from({ length: 36 }, (_, i) => ({
@@ -391,9 +536,19 @@ describe("Provider Manager administration", () => {
           sk: "BINDING#binding-20",
         },
       })
+      .mockResolvedValueOnce({ Items: [] }) // enrollment selection index
       .mockResolvedValueOnce({ Items: rows.slice(21) })
       .mockResolvedValueOnce({ Responses: { "gnp-test-app": rows } })
-      .mockResolvedValue({});
+      .mockImplementation(async (command) =>
+        command instanceof BatchGetCommand
+          ? {
+              Responses: {
+                "gnp-test-app":
+                  command.input.RequestItems?.["gnp-test-app"].Keys,
+              },
+            }
+          : {},
+      );
     const response = await call(
       revokeProviderManagerEnrollment,
       event(
@@ -408,17 +563,23 @@ describe("Provider Manager administration", () => {
     expect(commands[1].input.TransactItems[0].Update.Key.sk).toBe(
       enrollment.sk,
     );
-    expect(commands[4].input.RequestItems["gnp-test-app"].Keys).toHaveLength(
+    expect(commands[3].input.ExpressionAttributeValues[":pk"]).toBe(
+      "PROVIDER_MANAGER_ENROLLMENT#enrollment-1",
+    );
+    expect(commands[5].input.RequestItems["gnp-test-app"].Keys).toHaveLength(
       36,
     );
-    const batches = commands.slice(5).map((c) => c.input.TransactItems);
+    const batches = commands
+      .slice(6)
+      .filter((c) => c instanceof TransactWriteCommand)
+      .map((c) => c.input.TransactItems ?? []);
     expect(batches.map((b) => b.length)).toEqual([100, 4]);
     expect(
       batches.map(
-        (batch) => batch[0].Update.ExpressionAttributeValues[":pending"],
+        (batch) => batch[0].Update?.ExpressionAttributeValues?.[":pending"],
       ),
     ).toEqual([true, false]);
-    const keys = batches.flat().map((item) => item.Update.Key.sk);
+    const keys = batches.flat().map((item) => item.Update?.Key?.sk);
     expect(keys).toContain("BINDING#binding-34");
     expect(keys).not.toContain("BINDING#binding-35");
     expect(keys).not.toContain("BINDING#binding-0");
