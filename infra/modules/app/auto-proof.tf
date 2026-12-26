@@ -84,6 +84,8 @@ resource "aws_iam_role_policy" "auto_proof" {
         Null                      = { "dynamodb:LeadingKeys" = "false" }
       }
     },
+    # HeadObject needs ListBucket to distinguish expired photos (404) from access failures (403).
+    { Effect = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.uploads.arn },
     { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${aws_s3_bucket.uploads.arn}/checks/*" },
     { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = aws_secretsmanager_secret.auto_proof_key.arn },
     { Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource = aws_sqs_queue.auto_proof.arn },
