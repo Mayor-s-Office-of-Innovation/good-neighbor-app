@@ -1572,6 +1572,17 @@ it.each([false, true])(
       taskAnalysisCard({ task, action: null, statusLabel: "", history: true });
     expect(render(task)).toContain('data-action="add-proof"');
     expect(render(task)).toContain(t("taskUpdate.addProof"));
+    const automatic = render({
+      ...task,
+      proofAddedAt: "2026-10-28",
+      autoProofUpdateId: "automatic",
+    });
+    expect(automatic).toContain(t("taskUpdate.autoProof"));
+    expect(automatic).toContain('data-action="undo-auto-proof"');
+    expect(automatic).not.toContain('data-action="add-proof"');
+    expect(render({ ...task, proofAddedAt: "2026-10-28" })).not.toContain(
+      'data-action="undo-auto-proof"',
+    );
     expect(render({ ...task, proofAddedAt: "2026-10-28" })).not.toContain(
       'data-action="add-proof"',
     );

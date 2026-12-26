@@ -270,6 +270,46 @@ describe("task update handlers", () => {
     },
   );
 
+  it.each(["active", "stale", "manual"])(
+    "undo targets only the active automatic proof: %s",
+    async (kind) => {
+      const task = {
+        pk: "SITE#site-1",
+        sk: "TASK#task-1",
+        taskId: "task-1",
+        status: "completed",
+        completedAt: "2026-01-01",
+        updatedAt: "2026-01-02",
+        proofAddedAt: "2026-01-02",
+        autoProofUpdateId: kind === "manual" ? null : "proof",
+      };
+      send.mockImplementation(async (command) =>
+        command.input.Key?.sk === task.sk ? { Item: task } : {},
+      );
+      const response = await createTaskUpdate(
+        event({
+          type: "undo_auto_proof",
+          proofUpdateId: kind === "stale" ? "old" : "proof",
+        }),
+      );
+      expect(response.statusCode).toBe(kind === "active" ? 201 : 409);
+      const writes = send.mock.calls.filter(
+        ([c]) => c instanceof TransactWriteCommand,
+      );
+      expect(writes).toHaveLength(kind === "active" ? 1 : 0);
+      if (kind === "active") {
+        expect(JSON.parse(response.body).task).toMatchObject({
+          status: "completed",
+          completedAt: task.completedAt,
+          proofAddedAt: null,
+          autoProofUpdateId: null,
+          autoProofDeclined: true,
+        });
+        expect(writes[0][0].input.TransactItems).toHaveLength(3);
+      }
+    },
+  );
+
   it.each([
     "note",
     "photo",

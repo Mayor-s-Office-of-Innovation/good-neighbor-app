@@ -1436,6 +1436,13 @@ html.wa-dark .analysis-error__illustration {
 .history-card__proof {
   padding: 0 0.875rem 0.875rem 6.3125rem;
 }
+.history-card__auto-proof {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
 .history-card__proof .analysis-card__resolve {
   margin-block-start: 0.625rem;
 }

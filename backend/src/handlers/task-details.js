@@ -617,7 +617,7 @@ export const recordCustomTaskAction = async (event) => {
       status,
       String(task.kind),
       Number(task.severity ?? 0),
-      String(task.createdAt),
+      resolved ? now : String(task.createdAt),
       task.taskId,
     ),
   };

@@ -27,6 +27,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { autoProofConfigured } from "../../src/task-updates/auto-proof-rollout.js";
 import { seedSiteCodes } from "./site-code-seeds.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -242,6 +243,25 @@ export async function ensureLocalInfra() {
     } else {
       throw err;
     }
+  }
+
+  if (process.env.AUTO_PROOF_QUEUE_URL && autoProofConfigured()) {
+    const proofQueue = new URL(process.env.AUTO_PROOF_QUEUE_URL);
+    const name = proofQueue.pathname.split("/").filter(Boolean).pop();
+    if (
+      !name ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(proofQueue.hostname) ||
+      [queueUrl, process.env.DUPLICATE_QUEUE_URL].some(
+        (url) => url?.split("/").filter(Boolean).pop() === name,
+      )
+    )
+      throw new Error("Use a separate local auto-proof queue");
+    await sqs.send(
+      new CreateQueueCommand({
+        QueueName: name,
+        Attributes: { VisibilityTimeout: "900" },
+      }),
+    );
   }
 
   if (process.env.DUPLICATE_QUEUE_URL) {

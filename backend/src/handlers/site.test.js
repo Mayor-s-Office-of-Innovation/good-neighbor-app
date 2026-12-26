@@ -271,7 +271,11 @@ describe("site admin", () => {
     expect(body(response).site).toEqual({
       siteId: "site-1",
       name: "Mission",
-      featureFlags: { duplicateDetection: true, mediaCookies: false },
+      featureFlags: {
+        autoProof: false,
+        duplicateDetection: true,
+        mediaCookies: false,
+      },
     });
   });
 
@@ -626,6 +630,26 @@ describe("site admin", () => {
       searchText: "new name provider one",
     });
   });
+});
+
+it("exposes only the bound site's proof flag, independently of stored UI flags", async () => {
+  vi.stubEnv("AUTO_PROOF_ENABLED", "false");
+  vi.stubEnv("AUTO_PROOF_SITE_IDS", "pilot");
+  try {
+    send.mockResolvedValue({
+      Item: { featureFlags: { autoProof: true, duplicateDetection: false } },
+    });
+    for (const id of ["pilot", "pilot-2"]) {
+      const flags = body(await /** @type {any} */ (getSite)(event(id))).site
+        .featureFlags;
+      expect(flags).toMatchObject({
+        autoProof: id === "pilot",
+        duplicateDetection: false,
+      });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 describe("duplicate UI display policy", () => {

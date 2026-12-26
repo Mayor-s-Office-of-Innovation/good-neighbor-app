@@ -83,6 +83,8 @@ module "app" {
   enable_cloudwatch_omni               = var.enable_cloudwatch_omni
   cloudwatch_omni_members              = var.cloudwatch_omni_members
   cloudwatch_omni_sso_permission_sets  = var.cloudwatch_omni_sso_permission_sets
+  enable_auto_proof                    = var.enable_auto_proof
+  auto_proof_site_ids                  = var.auto_proof_site_ids
   analyzer_base_url                    = "https://ipipaqh985.execute-api.us-east-1.amazonaws.com/dev"
   enable_311_submission                = true
   enable_311_async_filing              = true

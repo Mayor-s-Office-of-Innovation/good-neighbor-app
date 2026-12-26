@@ -1062,6 +1062,26 @@ the latest completion event's notes/photos. Earlier progress evidence and an emp
 closed documentation window do not count. Expiry alone never requires proof.
 The History badge, Add proof button, and orange ticker use this shared summary.
 
+At enabled sites, a completed clear perimeter check can also supply a `resolution_proof` event.
+The [auto-proof worker](runbooks/auto-proof.md) combines the site's completed
+GSI2 worklist with GSI1 `task_completed` events in the capture window. This
+covers older custom actions indexed by creation date. It deduplicates task IDs
+and checks the current task and original photo. It considers onsite Litter tasks with a single
+source photo and a later client capture within 24 hours of completion. Missing
+or clock-corrected capture times cannot establish order. Only a successful
+empty analysis and a positive `litter_resolution` comparison qualify. At most
+12 pairs are compared per check per attempt. Other tasks keep manual Add proof.
+
+The event records `autoProof`, `sourceCheckId`, `sourceCapturedAt` and the
+existing artifact ID in `photoKeys`. This reference uses the source photo's
+normal retention. The transaction rechecks both artifact identities, the clean header and the
+empty analysis. Late documentation of the same completion replaces the
+automatic proof summary and invalidates Undo.
+The task's `autoProofUpdateId` identifies the active event. An attributed
+`undo_auto_proof` update must name that exact event. It clears both proof fields
+and sets `autoProofDeclined` to prevent reattachment, preserving completion,
+the source check and the audit trail. Neither operation sends a City update.
+
 ### Artifact analysis recovery fields
 
 New `ART` records include `analysisGeneration` (initially the artifact ID),

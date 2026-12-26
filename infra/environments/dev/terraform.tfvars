@@ -1,6 +1,9 @@
 # Enable the isolated duplicate matcher in dev through the normal CI deployment.
 enable_duplicate_detection = true
 
+# Enable automatic resolution proof for all dev sites.
+enable_auto_proof = true
+
 enable_policy_editor = true
 
 # Public verification key for media cookies; private PEM lives in Secrets Manager.

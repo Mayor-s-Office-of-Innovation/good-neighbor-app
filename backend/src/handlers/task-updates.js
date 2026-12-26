@@ -137,7 +137,12 @@ export const getTaskUpdates = async (event) => {
         )[0],
         canUploadPhotos: ["in_progress", "completed"].includes(check?.status),
       },
-      timelinePage.items,
+      // Retain the audit trail, but never present withdrawn media as proof.
+      timelinePage.items.map((update) =>
+        update.autoProof && task.autoProofUpdateId !== update.updateId
+          ? { ...update, photoKeys: [] }
+          : update,
+      ),
     ),
     nextToken: timelinePage.nextToken,
     issueOrigin:
@@ -172,8 +177,9 @@ export const createTaskUpdate = async (event, retry = true) => {
       update: priorUpdate,
     });
   }
-  const proof = input.type === "resolution_proof";
-  if (proof) {
+  const undo = input.type === "undo_auto_proof";
+  const proof = input.type === "resolution_proof" || undo;
+  if (proof && !undo) {
     const current = await withResolutionProof(dynamoTable, siteId, task);
     if (!canAddResolutionProof(task) || current.proofAddedAt)
       return jsonResponse(409, {
@@ -260,7 +266,7 @@ export const createTaskUpdate = async (event, retry = true) => {
     return jsonResponse(transition.statusCode, { error: transition.error });
   const { update, task: updated } = transition;
   const now = update.occurredAt;
-  if (proof) {
+  if (proof && !undo) {
     for (const artifactId of update.photoKeys || []) {
       const { media, pointer } = await readTaskUpdateMediaRegistration({
         tableName: dynamoTable,
