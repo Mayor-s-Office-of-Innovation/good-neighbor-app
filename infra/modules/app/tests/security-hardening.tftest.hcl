@@ -113,6 +113,12 @@ variables {
 run "storage_and_transport_hardening" {
   command = apply
 
+  # Distinguish uploads from the other mocked buckets in IAM assertions.
+  override_resource {
+    target = aws_s3_bucket.uploads
+    values = { arn = "arn:aws:s3:::mock-uploads" }
+  }
+
   plan_options {
     target = [
       aws_acm_certificate.sf311_media,
@@ -166,6 +172,18 @@ run "storage_and_transport_hardening" {
       one(aws_cloudwatch_metric_alarm.auto_proof_queue_backlog.alarm_actions) == aws_sns_topic.alarms.arn
     )
     error_message = "Alert the stage topic when the oldest waiting proof job exceeds 15 minutes in two consecutive five-minute periods."
+  }
+
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_iam_role_policy.auto_proof.policy).Statement :
+        s.Resource if s.Effect == "Allow" && contains(s.Action, "s3:ListBucket")
+      ]) == aws_s3_bucket.uploads.arn &&
+      one([for s in jsondecode(aws_iam_role_policy.auto_proof.policy).Statement :
+        s.Resource if s.Effect == "Allow" && contains(s.Action, "s3:GetObject")
+      ]) == "${aws_s3_bucket.uploads.arn}/checks/*"
+    )
+    error_message = "Auto-proof must distinguish missing photos using ListBucket on uploads and limit object reads to checks/*."
   }
 
   assert {
