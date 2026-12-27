@@ -146,45 +146,55 @@ test("create, replay, apply and remove a task or question exception atomically",
         analysisId: "synthetic",
         concerns: [concern],
       });
+      const original = {
+        siteId: "s",
+        assessmentId,
+        checkId,
+        reportedAt: new Date().toISOString(),
+        rawAssessment: { artifactId },
+        conditions: [
+          {
+            conditionId,
+            category: "Graffiti",
+            severity: task ? 5 : 2,
+            description: "Blue mural",
+            sourceArtifactIds: [artifactId],
+          },
+        ],
+      };
+      const sibling = {
+        ...original.conditions[0],
+        conditionId: "sibling",
+        severity: 2,
+      };
       const result = await storeEvaluatedAssessment(
-        {
-          siteId: "s",
-          assessmentId,
-          checkId,
-          reportedAt: new Date().toISOString(),
-          rawAssessment: { artifactId },
-          conditions: [
-            {
-              conditionId,
-              category: "Graffiti",
-              severity: 2,
-              description: "Blue mural",
-              sourceArtifactIds: [artifactId],
-            },
-          ],
-        },
-        { tableName: TableName },
+        task
+          ? { ...original, conditions: [...original.conditions, sibling] }
+          : original,
+        { tableName: TableName, idFactory: () => "t" },
       );
-      assert.equal(result.conditionItems[0].status, "needs_answer");
+      assert.equal(
+        result.conditionItems[0].status,
+        task ? "tasks_created" : "needs_answer",
+      );
+      if (task) assert.equal(result.conditionItems[1].status, "needs_answer");
+      let current = result.conditionItems[0];
       if (task) {
-        await put(result.conditionItems[0].sk, {
-          ...result.conditionItems[0],
-          severity: 5,
-          status: "tasks_created",
-          taskIds: ["t"],
-        });
-        await put("TASK#t", {
-          taskId: "t",
-          checkId,
-          conditionId,
-          assessmentId,
-          category: "Graffiti",
-          severity: 5,
-          sourceArtifactIds: [artifactId],
-          status: "open",
-          kind: "action",
-          updatedAt: new Date().toISOString(),
-        });
+        // Deleting the sibling refreshes the assessment and retains the original task.
+        const revised = await storeEvaluatedAssessment(
+          {
+            ...original,
+            previousAssessmentId: assessmentId,
+            assessmentId: assessmentId + "-refresh",
+          },
+          { tableName: TableName },
+        );
+        current = revised.conditionItems[0];
+        assert.deepEqual(current.taskIds, ["t"]);
+        assert.notEqual(
+          current.assessmentId,
+          (await read("TASK#t")).assessmentId,
+        );
       }
       const ctx = (method = "POST", site = "s", actor = "member") => ({
         requestContext: {
@@ -215,6 +225,28 @@ test("create, replay, apply and remove a task or question exception atomically",
       assert.equal(JSON.parse((await save({})).body).eligible, false);
       assert.equal((await siteExceptions(ctx("GET"))).statusCode, 404);
       process.env.EXCEPTION_SITE_IDS = task ? "s-other,s" : "";
+      if (task) {
+        const retained = await read("TASK#t");
+        for (const patch of [
+          { checkId: "other" },
+          { conditionId: "other" },
+          { sourceArtifactIds: ["other"] },
+          { sourceArtifactIds: [artifactId, "other"] },
+        ]) {
+          await put("TASK#t", { ...retained, ...patch });
+          assert.equal(
+            JSON.parse((await save({ preview: true })).body).eligible,
+            false,
+          );
+        }
+        await put("TASK#t", retained);
+        await put(current.sk, { ...current, taskIds: [] });
+        assert.equal(
+          JSON.parse((await save({ preview: true })).body).eligible,
+          false,
+        );
+        await put(current.sk, current);
+      }
       const preview = JSON.parse((await save({ preview: true })).body);
       assert.equal(preview.eligible, true);
       const operationId = randomUUID(),

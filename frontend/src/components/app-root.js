@@ -37,7 +37,7 @@ import {
   uninstallHandoffManifest,
 } from "../services/session-handoff.js";
 import { pauseCheck } from "../state/check-session.js";
-import { stripCodeFromUrl } from "./site-setup.js";
+import { stripCodeFromUrl } from "../services/pending-setup-code.js";
 import {
   startHealthMonitoring,
   stopHealthMonitoring,
@@ -167,7 +167,7 @@ export class AppRoot extends HTMLElement {
           // Keep pending enrollment credentials in the existing component:
           // their fragment was stripped before the confirmation step.
           const setup = this.querySelector("site-setup");
-          if (setup) setup._render();
+          if (setup) setup._render?.();
           else this._renderSetup();
           return;
         }
@@ -396,6 +396,20 @@ export class AppRoot extends HTMLElement {
       this._unsub = null;
     }
     this.innerHTML = setupView(options);
+    // Only first-time login and site switching need enrollment and OTP controls.
+    const setup = this.querySelector("site-setup");
+    if (!customElements.get("site-setup")) {
+      setup.innerHTML = `<p role="status">${escapeHtml(t("care.loading"))}</p>`;
+      void import("./site-setup.js").catch(() => {
+        if (!setup.isConnected) return;
+        setup.innerHTML = loadError(t("route.loadError"), {
+          retryAttribute: "data-setup-reload",
+        });
+        setup
+          .querySelector("[data-setup-reload]")
+          .addEventListener("click", () => location.reload());
+      });
+    }
     this.append(document.createElement("app-toasts"));
     this.append(document.createElement("connection-status"));
     this._maybeWarnInAppBrowser();

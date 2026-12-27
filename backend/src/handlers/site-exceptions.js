@@ -176,7 +176,11 @@ export async function saveException(event) {
     !isGraffiti(condition.canonicalCategory) ||
     (taskId
       ? !task ||
-        task.assessmentId !== aid ||
+        // Unchanged tasks keep their original assessment ID across revisions.
+        task.checkId !== checkId ||
+        task.conditionId !== conditionId ||
+        task.sourceArtifactIds?.length !== 1 ||
+        task.sourceArtifactIds[0] !== artifactId ||
         task.status !== "open" ||
         !condition.taskIds?.includes(taskId) ||
         !isGraffiti(task.category)
@@ -300,6 +304,14 @@ export async function saveException(event) {
           Key: ak,
           ConditionExpression:
             "attribute_exists(sk) AND attribute_not_exists(supersededByAssessmentId)",
+        },
+      });
+      writes.push({
+        ConditionCheck: {
+          TableName: table,
+          Key: ck,
+          ConditionExpression: "contains(taskIds, :taskId)",
+          ExpressionAttributeValues: { ":taskId": taskId },
         },
       });
       await deleteTaskGroup(table, site, {

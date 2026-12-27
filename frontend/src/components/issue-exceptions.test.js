@@ -143,6 +143,11 @@ it("requires an explicit photo selection and allows switching between box and wh
   whole.click();
   expect(whole.getAttribute("aria-pressed")).toBe("true");
   expect(confirm.disabled).toBe(false);
+  whole.click();
+  expect(whole.getAttribute("aria-pressed")).toBe("false");
+  expect(confirm.disabled).toBe(true);
+  whole.click();
+  expect(confirm.disabled).toBe(false);
   dialog
     .querySelector(".exception-frame")
     .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));

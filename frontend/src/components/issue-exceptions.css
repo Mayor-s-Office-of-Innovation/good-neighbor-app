@@ -27,6 +27,12 @@
   cursor: crosshair;
   user-select: none;
 }
+.review:has([data-reset][aria-pressed="true"]) .exception-frame img {
+  box-shadow:
+    0 0 0 2px var(--brand-blue),
+    0 0 0 5px white,
+    0 0 0 7px var(--brand-blue);
+}
 .exception-frame span {
   position: absolute;
   border: 3px solid white;

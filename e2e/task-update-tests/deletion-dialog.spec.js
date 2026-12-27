@@ -64,9 +64,9 @@ for (const kind of ["single", "duplicate", "group"]) {
       const ready = prepareCardDeletion(host, host._activeProblem);
       host.querySelector("#analysis-delete-dialog").showModal();
       await ready;
-      return t(`analysis.deleteDialog.${kind === "single" ? "text" : kind}`, {
-        count: 1,
-      });
+      return kind === "single"
+        ? ""
+        : t(`analysis.deleteDialog.${kind}`, { count: 1 });
     }, kind);
     await expect(page.locator("#analysis-delete-copy")).toHaveText(expected);
     const confirm = page.locator("#analysis-delete-confirm");

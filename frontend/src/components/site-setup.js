@@ -4,8 +4,10 @@
   were given; the backend verifies the code is active and returns the provider
   site this shared device should operate as.
 */
-import "./site-setup.css";
+import "@awesome.me/webawesome/dist/components/otp-input/otp-input.js";
+export { stripCodeFromUrl } from "../services/pending-setup-code.js";
 import {
+  stripCodeFromUrl,
   forgetSetupCode,
   rememberSetupCode,
 } from "../services/pending-setup-code.js";
@@ -574,23 +576,6 @@ export function readCodeFromUrl() {
   const fromFragment = new URLSearchParams(location.hash.slice(1)).get("code");
   const fromSearch = new URLSearchParams(location.search).get("code");
   return (fromFragment ?? fromSearch ?? "").trim();
-}
-
-export function stripCodeFromUrl() {
-  try {
-    const url = new URL(location.href);
-    const fragment = new URLSearchParams(url.hash.slice(1));
-    if (url.searchParams.has("code") || fragment.has("code")) {
-      url.searchParams.delete("code");
-      if (fragment.has("code")) {
-        fragment.delete("code");
-        url.hash = fragment.toString();
-      }
-      history.replaceState(null, "", url.pathname + url.search + url.hash);
-    }
-  } catch {
-    /* no-op */
-  }
 }
 
 export function readEnrollmentFromUrl() {

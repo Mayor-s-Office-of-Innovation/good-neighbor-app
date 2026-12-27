@@ -1,6 +1,27 @@
 // Synthetic prompts only. Never put actual user transcripts here.
 export const evaluationCases = [
   {
+    id: "acceptable-mural",
+    question:
+      "The graffiti is an approved mural at our site. How do I mark it as not an issue?",
+    outcome: "answered",
+    sources: ["FAQ-65", "FAQ-66"],
+  },
+  {
+    id: "exception-new-tags",
+    question:
+      "Will the app still flag new tags on a mural I marked as not an issue?",
+    outcome: "answered",
+    sources: ["FAQ-67"],
+  },
+  {
+    id: "exception-removal",
+    question:
+      "How can I see what my team marked as not an issue and let the app flag it again?",
+    outcome: "answered",
+    sources: ["FAQ-68"],
+  },
+  {
     id: "policy-checks",
     question:
       "Does the Good Neighbor Policy require every site to document three checks daily?",

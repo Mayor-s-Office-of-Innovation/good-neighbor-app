@@ -84,7 +84,7 @@ function regionEditor(root, onSelect) {
           },
     );
   };
-  whole.onclick = () => update(null);
+  whole.onclick = () => update(box === null ? undefined : null);
   function point(e) {
     const r = frame.getBoundingClientRect();
     return {
@@ -162,7 +162,7 @@ export function bindException(dialog, problem, result) {
       <p data-summary hidden></p>
     </div>${result.shadow ? `<p>${label("shadow")}</p>` : ""}`;
   const region = regionEditor(editor, () => {
-    if (reviewing && !busy) confirm.disabled = false;
+    if (reviewing && !busy) confirm.disabled = region() === undefined;
   });
   const review = find("[data-review]");
   const flag = document.createElement("button");

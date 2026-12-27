@@ -42,7 +42,7 @@ vi.mock("../db.js", () => ({
 vi.mock("../state/check-session.js", () => ({
   pauseCheck: setup.pauseCheck,
 }));
-vi.mock("./site-setup.js", () => ({
+vi.mock("../services/pending-setup-code.js", () => ({
   stripCodeFromUrl: setup.stripCodeFromUrl,
 }));
 vi.mock("../services/api.js", () => ({
