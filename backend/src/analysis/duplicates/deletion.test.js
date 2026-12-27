@@ -102,6 +102,7 @@ import {
 import {
   deletionScope,
   deletionPreviewTargets,
+  checkDeletionSize,
   deleteTaskGroup,
 } from "./deletion.js";
 const task = (id, status = "open") => ({
@@ -800,4 +801,19 @@ it("previews linked task dates and 311 state without copying ticket details into
     { code: "create_311_ticket", status: "submitted" },
   ]);
   expect(scope.targets[1]).not.toHaveProperty("appActionResults");
+});
+
+it("distinguishes a linked deletion that fits from a combined mark that does not", async () => {
+  put(task("root"));
+  linked("one");
+  const scope = await deletionScope("table", "site", task("root"));
+  expect(scope.kind).toBe("group");
+  const addGuard = () => scope.proof.set("guard-" + scope.proof.size, {});
+  // Two task records already in proof, two receipts (root already in proof), one link.
+  while (scope.proof.size < 94) addGuard();
+  expect(checkDeletionSize("site", scope)).toBe(true);
+  addGuard();
+  expect(checkDeletionSize("site", scope)).toBe(false);
+  while (scope.proof.size < 99) addGuard();
+  expect(() => checkDeletionSize("site", scope)).toThrow(/too large/);
 });

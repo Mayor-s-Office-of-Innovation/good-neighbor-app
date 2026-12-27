@@ -24,6 +24,7 @@ import { t } from "../i18n/i18n.js";
  * @property {string} actionKind
  * @property {string} title
  * @property {string} [groupVersion]
+ * @property {boolean} [canMarkGroup]
  * @property {boolean} [exceptionSaved]
  * @property {"selected"} [deletionMode]
  * @property {string} description

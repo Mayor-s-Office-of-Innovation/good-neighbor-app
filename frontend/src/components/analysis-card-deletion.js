@@ -165,6 +165,7 @@ export async function prepareCardDeletion(host, problem) {
   copy?.setAttribute("aria-live", "polite");
   host.querySelector("[data-delete-selected]")?.remove();
   delete problem.scopeKind;
+  delete problem.canMarkGroup;
   delete problem.groupVersion;
   delete problem.selectedTargets;
   delete problem.deletionMode;
@@ -228,6 +229,7 @@ export async function prepareCardDeletion(host, problem) {
       throw new Error("Missing deletion scope");
     problem.deletionTargets = deletion?.targets;
     problem.scopeKind = deletion?.kind;
+    problem.canMarkGroup = deletion?.canMarkGroup;
     problem.groupVersion = deletion?.groupVersion;
     if (copy)
       copy.textContent =

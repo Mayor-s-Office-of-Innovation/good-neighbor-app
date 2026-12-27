@@ -16,6 +16,6 @@ export const guide = [
   },
 ];
 
-export const KNOWLEDGE_VERSION = "faq-v2-policy-2026-12-26-not-an-issue";
+export const KNOWLEDGE_VERSION = "faq-v2-policy-2026-12-26-not-an-issue-groups";
 export const sources = [...faq, ...guide, ...policy];
 export const sourceById = new Map(sources.map((entry) => [entry.id, entry]));

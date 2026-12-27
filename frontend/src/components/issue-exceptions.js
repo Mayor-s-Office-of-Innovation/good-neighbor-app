@@ -172,14 +172,15 @@ export function bindException(dialog, problem, result) {
   flag.dataset.flag = "";
   flag.textContent = t("exceptions.flag");
   confirm.after(flag);
-  const flagGroup = group
-    ? /** @type {HTMLButtonElement} */ (flag.cloneNode(false))
-    : null;
+  const flagGroup =
+    group && problem.canMarkGroup !== false
+      ? /** @type {HTMLButtonElement} */ (flag.cloneNode(false))
+      : null;
   if (flagGroup) {
     flagGroup.textContent = t("exceptions.flagGroup");
     flag.after(flagGroup);
-    confirm.textContent = t("exceptions.group");
   }
+  if (group) confirm.textContent = t("exceptions.group");
   const back = document.createElement("button");
   back.type = "button";
   const header = document.createElement("header");

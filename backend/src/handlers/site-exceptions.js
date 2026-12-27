@@ -263,6 +263,7 @@ export async function saveException(event) {
     insert(meta),
     insert({
       ...activeKey(site, meta),
+      category: meta.category,
       exceptionId: id,
       version: 1,
       status: "active",

@@ -199,3 +199,21 @@ it("does not confirm or enable a reused dialog when an old save completes", asyn
   expect(clicked).not.toHaveBeenCalled();
   expect(confirm.disabled).toBe(true);
 });
+
+it("keeps individual marking and ordinary deletion when a combined group save is too large", () => {
+  const host = document.createElement("div");
+  host.innerHTML = analysisDialogs();
+  const dialog = host.querySelector("#analysis-delete-dialog");
+  bindException(
+    dialog,
+    { scopeKind: "group", canMarkGroup: false },
+    { eligible: true, image: "about:blank" },
+  );
+  expect(dialog.querySelectorAll("[data-flag]")).toHaveLength(1);
+  expect(dialog.querySelector("[data-flag]").textContent).toBe(
+    t("exceptions.flag"),
+  );
+  expect(
+    dialog.querySelector("#analysis-delete-confirm:not([hidden])")?.textContent,
+  ).toBe(t("exceptions.group"));
+});

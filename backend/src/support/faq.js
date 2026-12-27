@@ -328,7 +328,7 @@ export const faq = [
   {
     id: "FAQ-66",
     title: "How do I mark something as not an issue?",
-    text: "Open the delete dialog on a graffiti task or follow-up question and choose “Mark as not an issue.” Draw a box around the complete markings you accept, or choose “Use whole photo” if all the graffiti shown is acceptable. You can add a note explaining why. Review any linked cards listed for deletion, then choose “Save.” The app saves the reference photo, your selection and any note for the site. It also deletes the indicated cards. You cannot undo that deletion.",
+    text: "Open the delete dialog on a graffiti task or follow-up question and choose “Mark as not an issue.” Draw a box around the complete markings you accept, or choose “Use whole photo” if all the graffiti shown is acceptable. You can add a note explaining why. Review any linked cards listed for deletion, then choose “Save.” If the group is too large to mark together, you can still mark the individual card. The app saves the reference photo, your selection and any note for the site. It also deletes the indicated cards. You cannot undo that deletion.",
   },
   {
     id: "FAQ-67",

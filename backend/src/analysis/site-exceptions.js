@@ -241,10 +241,30 @@ export function verifiedMatches(concerns, candidates, result) {
 /** @param {string} table @param {string} site */
 export function candidatesForPhoto(table, site) {
   if (!["active", "shadow"].includes(exceptionMode(site))) return null;
-  return page(table, site, "EXCEPTION_ACTIVE#Graffiti#", 3)
-    .then((r) => r.items)
-    .catch(() => []);
+  return activeGraffiti(table, site).catch(() => []);
 }
+
+/** @param {string} table @param {string} site */
+async function activeGraffiti(table, site) {
+  const refs = [];
+  let after;
+  do {
+    // The site partition and category prefix also scope older rows without a category field.
+    const result = await page(
+      table,
+      site,
+      "EXCEPTION_ACTIVE#Graffiti#",
+      50,
+      after,
+    );
+    refs.push(...result.items);
+    after = result.next;
+  } while (after);
+  return refs;
+}
+
+const batchSize = 3;
+const parallelBatches = 3;
 
 /** @param {string} table @param {string} site @param {Buffer} bytes @param {Row[]} concerns @param {Promise<Row[]>} pending */
 export async function verifyPhoto(table, site, bytes, concerns, pending) {
@@ -261,18 +281,57 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
   let candidateCount = 0;
   const deadlineMs = 24000;
   const signal = AbortSignal.timeout(deadlineMs);
+  // Index by batch so the newest verified reference wins regardless of response order.
+  /** @type {Row[][]} */
+  const completed = [];
   async function run() {
-    const refs = await pending;
+    const refs = (await pending).filter(
+      (ref) =>
+        ref.status === "active" &&
+        (ref.category === undefined || isGraffiti(ref.category)),
+    );
+    signal.throwIfAborted();
     candidateCount = refs.length;
-    if (!refs.length) return [];
-    const [source, apiKey, prepared] = await Promise.all([
+    if (!refs.length) return;
+    const [source, apiKey] = await Promise.all([
       prepareReference(bytes),
       getAnalyzerApiKey({
         ...getConfig(),
         analyzerApiKey: process.env.EXCEPTION_API_KEY,
         analyzerApiKeySecretArn: process.env.EXCEPTION_SECRET_ARN,
       }),
-      Promise.allSettled(
+    ]);
+    const sourceImage = {
+      content_type: "image/jpeg",
+      base64: source.toString("base64"),
+    };
+    let offset = 0;
+    async function worker() {
+      while (offset < refs.length && !signal.aborted) {
+        const index = offset;
+        offset += batchSize;
+        try {
+          const matches = await compareBatch(
+            refs.slice(index, index + batchSize),
+          );
+          if (!signal.aborted) completed[index / batchSize] = matches;
+        } catch (error) {
+          if (!signal.aborted) logFailure(error);
+        }
+      }
+    }
+    await Promise.all(
+      Array.from(
+        {
+          length: Math.min(parallelBatches, Math.ceil(refs.length / batchSize)),
+        },
+        worker,
+      ),
+    );
+
+    /** @param {Row[]} refs */
+    async function compareBatch(refs) {
+      const prepared = await Promise.allSettled(
         refs.map(async (ref) => {
           const media = await readRow(
             table,
@@ -308,70 +367,79 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
             },
           };
         }),
-      ),
-    ]);
-    signal.throwIfAborted();
-    // A removed or unreadable reference cannot veto its siblings or be matched by ID.
-    const candidates = [];
-    const usableRefs = [];
-    for (const [index, result] of prepared.entries()) {
-      if (result.status !== "fulfilled") continue;
-      candidates.push(result.value);
-      usableRefs.push(refs[index]);
-    }
-    if (usableRefs.length !== refs.length)
-      console.warn({
-        event: "exception_references_skipped",
-        skipped: refs.length - usableRefs.length,
+      );
+      signal.throwIfAborted();
+      // A removed or unreadable reference cannot veto its siblings or be matched by ID.
+      const candidates = [];
+      const usableRefs = [];
+      for (const [index, result] of prepared.entries()) {
+        if (result.status !== "fulfilled") continue;
+        candidates.push(result.value);
+        usableRefs.push(refs[index]);
+      }
+      if (usableRefs.length !== refs.length)
+        console.warn({
+          event: "exception_references_skipped",
+          skipped: refs.length - usableRefs.length,
+        });
+      if (!candidates.length) return [];
+      const compare = createComparisonClient({
+        baseUrl:
+          process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "",
+        apiKey,
+        deadlineMs: Math.max(1, deadlineMs - (Date.now() - start)),
+        maxAttempts: 1,
       });
-    if (!candidates.length) return [];
-    const compare = createComparisonClient({
-      baseUrl:
-        process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "",
-      apiKey,
-      deadlineMs: Math.max(1, deadlineMs - (Date.now() - start)),
-      maxAttempts: 1,
-    });
-    const result = await compare({
-      mode: "context",
-      purpose: "exception_verification",
-      source: {
-        id: "current",
-        image: {
-          content_type: "image/jpeg",
-          base64: source.toString("base64"),
+      const result = await compare({
+        mode: "context",
+        purpose: "exception_verification",
+        source: {
+          id: "current",
+          image: sourceImage,
+          context: {
+            conditions: targets.map((c) => ({
+              id: c.conditionId,
+              category: "Graffiti",
+              description: c.explanation,
+            })),
+          },
         },
-        context: {
-          conditions: targets.map((c) => ({
-            id: c.conditionId,
-            category: "Graffiti",
-            description: c.explanation,
-          })),
-        },
-      },
-      candidates,
-    });
-    return verifiedMatches(targets, usableRefs, result);
+        candidates,
+      });
+      return verifiedMatches(targets, usableRefs, result);
+    }
   }
   try {
-    const matches = await Promise.race([
+    await Promise.race([
       run(),
-      new Promise(
-        /** @param {(value:never[])=>void} resolve */ (resolve) =>
-          signal.addEventListener("abort", () => resolve([]), { once: true }),
+      new Promise((resolve) =>
+        signal.addEventListener("abort", () => resolve(undefined), {
+          once: true,
+        }),
       ),
     ]);
-    console.info({
-      event: "exception_verification",
-      mode: exceptionMode(site),
-      eligible: targets.length,
-      candidates: candidateCount,
-      proposed: matches.length,
-      elapsedMs: Date.now() - start,
-      timeout: signal.aborted,
-    });
-    return signal.aborted ? [] : matches;
   } catch (error) {
+    logFailure(error);
+  }
+  const seen = new Set();
+  const matches = completed.flat().filter((match) => {
+    if (seen.has(match.conditionId)) return false;
+    seen.add(match.conditionId);
+    return true;
+  });
+  console.info({
+    event: "exception_verification",
+    mode: exceptionMode(site),
+    eligible: targets.length,
+    candidates: candidateCount,
+    proposed: matches.length,
+    elapsedMs: Date.now() - start,
+    timeout: signal.aborted,
+  });
+  return matches;
+
+  /** @param {unknown} error */
+  function logFailure(error) {
     const status =
       error instanceof Error
         ? /^Comparison HTTP (\d{3})$/.exec(error.message)
@@ -383,7 +451,6 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
       httpStatus: status ? Number(status[1]) : undefined,
       timeout: signal.aborted || status?.[1] === "504",
     });
-    return [];
   }
 }
 

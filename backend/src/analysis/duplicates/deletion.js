@@ -4,7 +4,14 @@ import { duplicateForTask, siteReader } from "./links.js";
 import { evidenceCondition } from "./evidence-check.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
-import { taskKey, taskWorklistDateGsi } from "../../handlers/keys.js";
+import {
+  analysisKey,
+  artifactKey,
+  assessmentKey,
+  conditionKey,
+  taskKey,
+  taskWorklistDateGsi,
+} from "../../handlers/keys.js";
 import { conditionDeletionKey } from "../guidance/guidance-store.js";
 import { groupForTask, readTask } from "./group.js";
 
@@ -199,6 +206,22 @@ export function checkDeletionSize(siteId, scope) {
       "Issue group is too large for one deletion",
       "group_too_large",
     );
+  if (scope.kind !== "group") return true;
+
+  // Saving adds three new records and four guards. The transaction merges
+  // guards already present in the duplicate proof, so count those only once.
+  const { checkId, artifactId, conditionId } = scope.targets[0];
+  const pointer = scope.proof.get(
+    "GUIDANCE_CURRENT#" + JSON.stringify([checkId, artifactId]),
+  );
+  const aid = pointer?.item?.assessmentId;
+  keys.add(artifactKey(siteId, checkId, artifactId).sk);
+  keys.add(analysisKey(siteId, checkId, artifactId).sk);
+  if (aid) {
+    keys.add(assessmentKey(siteId, aid).sk);
+    keys.add(conditionKey(siteId, aid, conditionId).sk);
+  }
+  return keys.size + 3 + (aid ? 0 : 2) <= 100;
 }
 
 /** Commit all cards and their durable dismissal receipts together. Analyzer
