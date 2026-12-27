@@ -4,6 +4,7 @@ import { readTaskStatusOverrides } from "../state/task-status-overrides.js";
 import { getSite } from "../db.js";
 import { readSiteExceptions, saveSiteException } from "../services/api.js";
 import { t } from "../i18n/i18n.js";
+import { openOverlayDialog } from "../dialog-history.js";
 import { navigate } from "../router.js";
 import { escapeHtml as esc, escapeAttr } from "../lib/html.js";
 import "./issue-exceptions.css";
@@ -24,7 +25,7 @@ export async function previewException(problem) {
   };
 }
 export function frame(image) {
-  return `<div class="exception-frame"><img draggable="false" alt="${escapeAttr(t("exceptions.photo"))}" src="${escapeAttr(image)}"><span hidden><i></i></span></div>`;
+  return `<div class="exception-frame"><img draggable="false" alt="${escapeAttr(t("exceptions.photo"))}" src="${escapeAttr(image)}"><span hidden aria-hidden="true"></span></div>`;
 }
 export function draw(frame, box) {
   const marker = frame.querySelector("span");
@@ -39,35 +40,107 @@ export function draw(frame, box) {
 }
 function regionEditor(root, onSelect) {
   const whole = root.querySelector("[data-reset]");
-  const frame = root.querySelector(".exception-frame");
-  frame.setAttribute("role", "group");
-  frame.setAttribute("aria-label", t("exceptions.keys"));
-  // undefined means undecided, null explicitly selects the whole photo.
+  const clear = root.querySelector("[data-clear-region]");
+  const photo = root.querySelector(".area-editor .exception-frame");
+  const launch = root.querySelector("[data-select-area]");
+  const modal = root.querySelector(".area-editor");
+  const done = modal.querySelector("[data-area-done]");
+  const reset = modal.querySelector("[data-area-clear]");
+  const preview = root.querySelector(".area-preview .exception-frame");
+  const surface = modal.querySelector(".area-stage");
+  const marker = photo.querySelector("span");
+  const image = photo.querySelector("img");
+  const fit = () =>
+    surface.style.setProperty(
+      "--aspect",
+      String(image.naturalWidth / image.naturalHeight),
+    );
+  image.onload = fit;
+  if (image.naturalHeight) fit();
+  const markerLabel = launch.querySelector("b");
+  // Only Done commits a rectangle. Null means whole photo, undefined means undecided.
+  let committed;
+  function commit(value) {
+    committed = value;
+    draw(preview, value);
+    clear.disabled = value === undefined;
+    whole.setAttribute("aria-pressed", String(value === null));
+    markerLabel.textContent = t(
+      value === undefined ? "exceptions.tap" : "exceptions.editArea",
+    );
+    onSelect();
+  }
+  const defaultBox = { x: 0.3, y: 0.3, width: 0.4, height: 0.4 };
+  const discard = root.querySelector("[data-area-discard-dialog]");
+  const initialBox = () => committed ?? defaultBox;
+  function goBack() {
+    if (discard.open) return discard.close();
+    if (drag) finish({ pointerId: drag.id, type: "pointercancel" });
+    const original = initialBox();
+    const changed = Object.keys(original).some(
+      (key) => Math.abs(box[key] - original[key]) > 1e-8,
+    );
+    if (!changed) return modal.close();
+    discard.showModal();
+    discard.querySelector("[data-area-keep]").focus();
+  }
+  launch.onclick = () => {
+    update(initialBox());
+    openOverlayDialog(modal, "select-area", goBack);
+    photo.focus({ preventScroll: true });
+  };
+  modal.querySelector("[data-area-back]").onclick = goBack;
+  modal.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    goBack();
+  });
+  discard.querySelector("[data-area-keep]").onclick = () => discard.close();
+  discard.querySelector("[data-area-discard]").onclick = () => {
+    discard.close();
+    modal.close();
+  };
+  reset.onclick = () => {
+    if (!drag) update(defaultBox);
+  };
+  done.onclick = () => {
+    if (drag) return;
+    commit(box);
+    modal.close();
+  };
+  modal.addEventListener("close", () => {
+    cancelAnimationFrame(animation);
+    drag = null;
+    photo.classList.remove("is-editing");
+  });
+
+  marker.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4"/></svg>
+    ${["nw", "ne", "sw", "se"].map((c) => `<i data-corner="${c}"></i>`).join("")}`;
+  photo.tabIndex = 0;
+  photo.setAttribute("role", "group");
+  photo.setAttribute("aria-label", t("exceptions.keys"));
   let box,
     drag = null;
   const clamp = (v, max = 1) => Math.min(max, Math.max(0, v));
   function update(value) {
     box = value;
-    draw(frame, box);
-    whole.setAttribute("aria-pressed", String(box === null));
-    onSelect();
+    draw(photo, box);
+    photo.style.setProperty("--left", box.x * 100 + "%");
+    photo.style.setProperty("--right", (box.x + box.width) * 100 + "%");
+    photo.style.setProperty("--top", box.y * 100 + "%");
+    photo.style.setProperty("--bottom", (box.y + box.height) * 100 + "%");
   }
-  frame.onkeydown = (event) => {
+  photo.onkeydown = (event) => {
+    if (drag) return;
     const delta = {
       ArrowUp: [0, -0.02],
       ArrowDown: [0, 0.02],
       ArrowLeft: [-0.02, 0],
       ArrowRight: [0.02, 0],
     }[event.key];
-    if (!delta || !root.classList.contains("review")) return;
+    if (!delta) return;
     event.preventDefault();
     const [dx, dy] = delta;
-    const { x, y, width, height } = box || {
-      x: 0.25,
-      y: 0.25,
-      width: 0.5,
-      height: 0.5,
-    };
+    const { x, y, width, height } = box;
     update(
       event.shiftKey
         ? {
@@ -84,48 +157,144 @@ function regionEditor(root, onSelect) {
           },
     );
   };
-  whole.onclick = () => update(box === null ? undefined : null);
-  function point(e) {
-    const r = frame.getBoundingClientRect();
-    return {
-      x: clamp((e.clientX - r.left) / r.width),
-      y: clamp((e.clientY - r.top) / r.height),
-    };
+  whole.onclick = () => {
+    commit(committed === null ? undefined : null);
+  };
+  clear.onclick = () => {
+    commit(undefined);
+  };
+  photo.oncontextmenu = (event) => {
+    if (root.classList.contains("review")) event.preventDefault();
+  };
+
+  // Leave the entire interior available for moving, except the visible handles.
+  // Enlarge each handle's hit area outward into the photo and gutter.
+  function hitCorner(x, y, rect) {
+    const west = x < box.x + box.width / 2;
+    const north = y < box.y + box.height / 2;
+    const hit = (pos, edge, size) => Math.abs(pos - edge) * size <= 22;
+    if (
+      hit(x, box.x + (west ? 0 : box.width), rect.width) &&
+      hit(y, box.y + (north ? 0 : box.height), rect.height)
+    )
+      return (north ? "n" : "s") + (west ? "w" : "e");
   }
-  frame.onpointerdown = (e) => {
-    if (!e.isPrimary || e.button !== 0 || !root.classList.contains("review"))
+
+  // Measure once per gesture. Coordinates stay relative to the actual photo.
+  let animation = 0;
+  surface.onpointerdown = (e) => {
+    if (
+      drag ||
+      !e.isPrimary ||
+      e.button !== 0 ||
+      !root.classList.contains("review")
+    )
       return;
-    frame.setPointerCapture(e.pointerId);
+    const rect = photo.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    // Hit-test before clamping so only touches near a handle can start
+    // outside the photo. The surrounding stage absorbs other near misses.
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    const inside =
+      x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height;
+    const corner =
+      e.target.dataset.corner || (!inside && hitCorner(x, y, rect));
+    if (!corner && (x < 0 || x > 1 || y < 0 || y > 1)) return;
+    e.preventDefault();
+    photo.setPointerCapture(e.pointerId);
+    const move = !corner && inside;
     drag = {
-      ...point(e),
       id: e.pointerId,
-      move: e.target.matches("span") ? box : null,
+      minPixels: e.pointerType === "touch" ? 32 : 20,
+      rect,
+      x,
+      y,
+      startX: e.clientX,
+      startY: e.clientY,
+      original: box,
+      corner,
+      move,
+      moved: false,
     };
-    if (e.target.matches("i") && box)
-      Object.assign(drag, { x: box.x, y: box.y });
+    photo.classList.add("is-editing");
+    if (!move && !corner) {
+      const { width, height } = box;
+      update({
+        x: clamp(x - width / 2, 1 - width),
+        y: clamp(y - height / 2, 1 - height),
+        width,
+        height,
+      });
+    }
   };
-  frame.onpointermove = (e) => {
+
+  function track(e) {
+    const { rect, original, corner, move, startX, startY } = drag;
+    const dx = e.clientX - startX,
+      dy = e.clientY - startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    if (move) {
+      update({
+        ...original,
+        x: clamp(original.x + dx / rect.width, 1 - original.width),
+        y: clamp(original.y + dy / rect.height, 1 - original.height),
+      });
+      return;
+    }
+    // Keep the opposite corner fixed and preserve the finger's grab offset.
+    function axis(start, size, delta, length, anchor, reverse) {
+      const min = Math.min(size, Math.max(0.02, drag.minPixels / length));
+      if (corner) {
+        const end = start + size;
+        if (reverse) {
+          const pos = clamp(start + delta / length, end - min);
+          return [pos, end - pos];
+        }
+        return [start, Math.max(min, clamp(size + delta / length, 1 - start))];
+      }
+      const extent = Math.max(
+        min,
+        Math.abs(clamp(anchor + delta / length) - anchor),
+      );
+      return [clamp(delta < 0 ? anchor - extent : anchor, 1 - extent), extent];
+    }
+    const [x, width] = axis(
+      original.x,
+      original.width,
+      dx,
+      rect.width,
+      drag.x,
+      corner?.includes("w"),
+    );
+    const [y, height] = axis(
+      original.y,
+      original.height,
+      dy,
+      rect.height,
+      drag.y,
+      corner?.includes("n"),
+    );
+    update({ x, y, width, height });
+  }
+  photo.onpointermove = (e) => {
     if (drag?.id !== e.pointerId) return;
-    const { x, y } = point(e),
-      b = drag.move;
-    if (b)
-      update({
-        ...b,
-        x: clamp(b.x + x - drag.x, 1 - b.width),
-        y: clamp(b.y + y - drag.y, 1 - b.height),
-      });
-    else if (Math.abs(x - drag.x) > 0.01 && Math.abs(y - drag.y) > 0.01)
-      update({
-        x: Math.min(x, drag.x),
-        y: Math.min(y, drag.y),
-        width: Math.abs(x - drag.x),
-        height: Math.abs(y - drag.y),
-      });
+    cancelAnimationFrame(animation);
+    animation = requestAnimationFrame(() => track(e));
   };
-  frame.onlostpointercapture = () => {
+  function finish(e) {
+    if (drag?.id !== e.pointerId) return;
+    cancelAnimationFrame(animation);
+    if (e.type === "pointerup") track(e);
+    else update(drag.original);
     drag = null;
-  };
-  return () => box;
+    photo.classList.remove("is-editing");
+  }
+  photo.onpointerup = finish;
+  photo.onpointercancel = finish;
+  photo.onlostpointercapture = finish;
+  return () => committed;
 }
 
 export function bindException(dialog, problem, result) {
@@ -155,9 +324,35 @@ export function bindException(dialog, problem, result) {
   const group = problem.scopeKind === "group";
   const fallback = selected && confirm.disabled;
   if (selected && !group && !fallback) selected.hidden = true;
-  editor.innerHTML = `<div data-draw hidden><p>${label("definition")}</p><p>${label("draw")}</p></div>${frame(result.image)}
+  editor.innerHTML = `<div data-draw hidden><p>${label("definition")}</p></div>
+    <div class="area-preview">${frame(result.image)}
+      <button type="button" class="btn-area-launch" data-select-area hidden><strong><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 7V2h5m6 0h5v5m0 6v5h-5m-6 0H2v-5"/></svg><b>${label("tap")}</b></strong></button>
+    </div>
+    <dialog class="area-editor" aria-label="${label("selectArea")}">
+      <button type="button" class="btn-circle-close" data-area-back aria-label="${esc(t("common.back"))}"><wa-icon name="chevron-left" aria-hidden="true"></wa-icon></button>
+      <div class="area-content">
+        <p>${label("draw")}</p>
+        <div class="area-stage">${frame(result.image)}</div>
+        <button type="button" class="btn-outline" data-area-clear>${label("clear")}</button>
+      </div>
+      <footer>
+        <button type="button" class="btn-ink" data-area-done>${esc(t("common.done"))}</button>
+      </footer>
+    </dialog>
+    <dialog class="analysis-dialog" data-area-discard-dialog aria-label="${esc(t("details.discardTitle"))}">
+      <section class="analysis-dialog__card">
+        <h2 class="analysis-dialog__title">${esc(t("details.discardTitle"))}</h2>
+        <div class="analysis-dialog__actions">
+          <button type="button" class="analysis-dialog__button analysis-dialog__button--danger" data-area-discard>${esc(t("common.discardChanges"))}</button>
+          <button type="button" class="analysis-dialog__button" data-area-keep>${esc(t("common.keepEditing"))}</button>
+        </div>
+      </section>
+    </dialog>
     <div data-review hidden>
-      <button type="button" class="btn-outline" aria-pressed="false" data-reset>${label("reset")}</button>
+      <div class="exception-selection-actions">
+        <button type="button" class="btn-outline" aria-pressed="false" data-reset>${label("reset")}</button>
+        <button type="button" class="btn-outline" data-clear-region disabled>${label("clear")}</button>
+      </div>
       <wa-textarea rows="2" maxlength="500" label="${label("why")}" placeholder="${label("example")}"></wa-textarea>
       <p data-summary hidden></p>
     </div>${result.shadow ? `<p>${label("shadow")}</p>` : ""}`;
@@ -233,7 +428,8 @@ export function bindException(dialog, problem, result) {
     confirm.classList.toggle("analysis-dialog__button--ink", next);
     flag.hidden = next;
     if (flagGroup) flagGroup.hidden = next;
-    find(".exception-frame").tabIndex = next ? 0 : -1;
+    find("[data-select-area]").hidden = !next;
+
     review.hidden = !next;
     find("[data-draw]").hidden = !next;
     if (next) {
@@ -286,6 +482,7 @@ export function bindException(dialog, problem, result) {
         "analysis-dialog__button--ink",
         "analysis-dialog__button--danger",
       );
+      for (const child of editor.querySelectorAll("dialog")) child.close();
       editor.remove();
       leaveReview();
       flag.remove();
