@@ -7,6 +7,7 @@ import { t } from "../i18n/i18n.js";
  * @property {string} artifactId
  * @property {string} conditionId
  * @property {string} [taskId]
+ * @property {boolean} [exceptionSaved]
  * @property {"selected"} [deletionMode]
  * @property {string} [title]
  * @property {string} [reference]

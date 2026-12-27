@@ -159,7 +159,11 @@ export const getTaskDetails = async (event) => {
           : await deletionScope(dynamoTable, siteId, clicked);
       checkDeletionSize(siteId, scope);
       return jsonResponse(200, {
-        deletion: { kind: scope.kind, targets: scope.targets },
+        deletion: {
+          kind: scope.kind,
+          targets: scope.targets,
+          groupVersion: scope.groupVersion,
+        },
       });
     } catch (error) {
       if (

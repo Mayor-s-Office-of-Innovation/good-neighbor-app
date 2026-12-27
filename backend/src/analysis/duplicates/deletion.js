@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { sf311Job } from "../guidance/sf311-job.js";
 import { duplicateForTask, siteReader } from "./links.js";
 import { evidenceCondition } from "./evidence-check.js";
@@ -82,6 +83,7 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
     if (!task.checkId || !artifactId || !task.conditionId)
       throw conflict("Issue group has incomplete evidence; refresh and retry");
     return {
+      ...(members.length > 1 ? { status: task.status } : {}),
       taskId: String(task.taskId),
       originalTaskId: rootTaskId,
       checkId: String(task.checkId),
@@ -90,6 +92,19 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
     };
   });
   return {
+    // Bind the displayed progress/history counts to the reviewed member versions.
+    groupVersion:
+      targets.length > 1
+        ? createHash("sha256")
+            .update(
+              JSON.stringify(
+                members
+                  .map((t) => [t.taskId, t.status, t.updatedAt])
+                  .sort(([a], [b]) => a.localeCompare(b)),
+              ),
+            )
+            .digest("hex")
+        : undefined,
     kind: duplicate ? "duplicate" : targets.length > 1 ? "group" : "single",
     targets,
     members,
@@ -114,6 +129,7 @@ export function selectedDeletionScope(clicked) {
   )
     throw conflict("Missing deletion identity", "identity_unavailable");
   return {
+    groupVersion: undefined,
     kind: "single",
     rootTaskId: clicked.taskId,
     members: [clicked],
@@ -161,7 +177,7 @@ export function checkDeletionSize(siteId, scope) {
 /** Commit all cards and their durable dismissal receipts together. Analyzer
  * evidence is retained: this is an app-owned dismissal, not an upstream rejection.
  * @param {string} table @param {string} siteId
- * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],mode?:"selected"}} input
+ * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],groupVersion?:string,mode?:"selected",exception?:{writes:any[],operationId:string,updatedAt:string}}} input
  */
 export async function deleteTaskGroup(table, siteId, input) {
   const clicked = await readTask(table, siteId, input.taskId);
@@ -183,6 +199,13 @@ export async function deleteTaskGroup(table, siteId, input) {
       }),
     )
   ).Item;
+  if (
+    input.exception &&
+    (receipt ||
+      clicked.status !== "open" ||
+      clicked.updatedAt !== input.exception.updatedAt)
+  )
+    throw conflict("Card changed");
   if (receipt?.deletionTargets) {
     const targets =
       input.mode === "selected"
@@ -224,6 +247,11 @@ export async function deleteTaskGroup(table, siteId, input) {
   )
     throw conflict("Issue group changed; reopen the deletion dialog");
   if (scope.kind === "group") {
+    if (
+      (input.exception || input.groupVersion !== undefined) &&
+      (!scope.groupVersion || input.groupVersion !== scope.groupVersion)
+    )
+      throw conflict("Issue group changed; reopen the deletion dialog");
     // Read membership again after member versions. An indirect link could join
     // before its intermediate parent's first read; later joins are caught by
     // that parent's transactional version guard.
@@ -236,7 +264,7 @@ export async function deleteTaskGroup(table, siteId, input) {
   }
   const now = new Date().toISOString();
   /** @type {any[]} */
-  const writes = [];
+  const writes = [...(input.exception?.writes ?? [])];
   const receipts = new Set();
   for (const member of scope.members) {
     const task = member.taskId === clicked.taskId ? clicked : member;
@@ -297,11 +325,17 @@ export async function deleteTaskGroup(table, siteId, input) {
       writes.push({
         Put: {
           TableName: table,
+          ...(input.exception
+            ? { ConditionExpression: "attribute_not_exists(sk)" }
+            : {}),
           Item: {
             ...key,
             state: "confirmed",
             deletedAt: now,
             deletionOrigin: "app",
+            ...(input.exception
+              ? { exceptionId: input.exception.operationId }
+              : {}),
             category: task.category || "unknown",
             deletionTargets: scope.targets,
           },
@@ -339,7 +373,10 @@ export async function deleteTaskGroup(table, siteId, input) {
     const condition = evidenceCondition(item);
     const existing = writes.find((entry) => {
       const target =
-        entry.Update?.Key || entry.Put?.Item || entry.ConditionCheck?.Key;
+        entry.Update?.Key ||
+        entry.Put?.Item ||
+        entry.ConditionCheck?.Key ||
+        entry.Delete?.Key;
       return target.pk === key.pk && target.sk === key.sk;
     });
     if (existing) {

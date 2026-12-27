@@ -23,6 +23,8 @@ import { t } from "../i18n/i18n.js";
  * @property {string} conditionId
  * @property {string} actionKind
  * @property {string} title
+ * @property {string} [groupVersion]
+ * @property {boolean} [exceptionSaved]
  * @property {"selected"} [deletionMode]
  * @property {string} description
  * @property {import("../state/pending-deletions.js").DeletedProblem[]} [deletionTargets]
@@ -80,6 +82,10 @@ export async function rejectProblemCondition(
   problem,
   { requestId, deleteLocally, onRefreshFailure },
 ) {
+  if (problem.exceptionSaved) {
+    deleteLocally();
+    return;
+  }
   // A 404 alone does not prove a durable dismissal. The backend returns 200
   // only once a verified expired condition has an app-owned dismissal receipt.
   const result = await rejectAnalysisCondition(
@@ -88,6 +94,9 @@ export async function rejectProblemCondition(
     problem.conditionId,
     {
       reason: { key: "not_a_problem" },
+      ...(problem.groupVersion && !problem.deletionMode
+        ? { groupVersion: problem.groupVersion }
+        : {}),
       ...(problem.deletionMode ? { deletionMode: problem.deletionMode } : {}),
       ...(problem.taskId ? { taskId: problem.taskId } : {}),
       ...(problem.deletionTargets

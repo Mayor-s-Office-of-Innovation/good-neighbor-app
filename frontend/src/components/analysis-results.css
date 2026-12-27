@@ -83,6 +83,54 @@
   background: var(--brand-blue-bg);
 }
 
+details[data-exceptions] {
+  --wa-panel-border-radius: 1.5rem;
+  border-radius: var(--wa-panel-border-radius);
+  margin: 0;
+}
+
+details[data-exceptions] > summary {
+  border-radius: var(--wa-panel-border-radius);
+}
+
+[data-applied-id] + [data-applied-id] {
+  margin-block-start: var(--wa-space-m, 1rem);
+}
+
+[data-applied-id] {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wa-space-m, 1rem);
+}
+
+[data-applied-id] > img {
+  width: min(30%, 5rem);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--radius, 0.75rem);
+  flex: none;
+}
+
+.applied-exception__content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--wa-space-s, 0.5rem);
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.applied-exception__content span:empty {
+  display: none;
+}
+
+.applied-exception__content .btn-outline {
+  max-width: 100%;
+  padding-inline: var(--wa-space-m, 1rem);
+  white-space: normal;
+}
+
 .analysis-tray--recent .analysis-tray__cards {
   gap: var(--wa-space-s, 0.75rem);
   padding: var(--wa-space-l, 1.5rem) var(--wa-space-xs, 0.5rem)
@@ -551,6 +599,11 @@ html.wa-dark .analysis-card__category--dark {
   background: rgba(0, 0, 0, 0.28);
 }
 
+#analysis-delete-dialog::backdrop {
+  background: rgb(255 255 255 / 18%);
+  backdrop-filter: blur(2px);
+}
+
 .analysis-dialog__card {
   display: flex;
   flex-direction: column;
@@ -569,6 +622,15 @@ html.wa-dark .analysis-card__category--dark {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+}
+
+#analysis-delete-title {
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+#analysis-delete-copy:empty {
+  display: none;
 }
 
 .analysis-dialog__title {

@@ -1,3 +1,4 @@
+import { exceptionsEnabled } from "../services/feature-flags.js";
 import { connectionAvailable } from "../services/evidence-recovery.js";
 import { loadError } from "./load-error.js";
 import { duplicateCountLabel } from "./duplicate-issue.templates.js";
@@ -170,6 +171,8 @@ export function pendingCards(count = 3) {
 
 /** @param {{ open: boolean, adminAccess?: boolean, disabled?: boolean }} state */
 export function settingsMenu({ open, adminAccess = false, disabled = false }) {
+  const showExceptions = exceptionsEnabled();
+  const showManagement = adminAccess || showExceptions;
   return html`
     <div class="home-settings-wrap">
       <button
@@ -221,11 +224,19 @@ export function settingsMenu({ open, adminAccess = false, disabled = false }) {
                         aria-hidden="true"
                       ></wa-icon>
                     </button>
-                    <hr class="home-settings-divider" />
-                    <p class="home-settings-group" role="presentation">
-                      ${escapeHtml(t("today.settings.groupManagement"))}
-                    </p>
-                    <button id="settings-access" type="button" role="menuitem">
+                    <hr class="home-settings-divider" />`
+                : ""}
+              ${showManagement
+                ? html`<p class="home-settings-group" role="presentation">
+                    ${escapeHtml(t("today.settings.groupManagement"))}
+                  </p>`
+                : ""}
+              ${adminAccess
+                ? html`<button
+                      id="settings-access"
+                      type="button"
+                      role="menuitem"
+                    >
                       <wa-icon name="key" aria-hidden="true"></wa-icon>
                       <span>${escapeHtml(t("access.title"))}</span>
                       <wa-icon
@@ -246,8 +257,26 @@ export function settingsMenu({ open, adminAccess = false, disabled = false }) {
                         name="chevron-right"
                         aria-hidden="true"
                       ></wa-icon>
-                    </button>
-                    <hr class="home-settings-divider" />`
+                    </button>`
+                : ""}
+              ${showExceptions
+                ? html`<button
+                    class="btn-outline"
+                    type="button"
+                    id="settings-exceptions"
+                    role="menuitem"
+                  >
+                    <wa-icon name="image" aria-hidden="true"></wa-icon
+                    ><span>${escapeHtml(t("exceptions.title"))}</span
+                    ><wa-icon
+                      class="home-settings-chevron"
+                      name="chevron-right"
+                      aria-hidden="true"
+                    ></wa-icon>
+                  </button>`
+                : ""}
+              ${showManagement
+                ? html`<hr class="home-settings-divider" />`
                 : ""}
               <p class="home-settings-group" role="presentation">
                 ${escapeHtml(t("today.settings.groupHelp"))}

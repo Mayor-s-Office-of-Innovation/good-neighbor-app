@@ -1,3 +1,7 @@
+import {
+  siteExceptions,
+  saveException,
+} from "../src/handlers/site-exceptions.js";
 import { notifications } from "../src/handlers/admin-notifications.js";
 import { trainingSession, trainingSessions } from "../src/handlers/training.js";
 import {
@@ -432,6 +436,10 @@ const routes = [
     "/v1/checks/{checkId}/artifacts/{artifactId}/conditions/{conditionId}",
     getAnalysisConditionDetails,
   ),
+  route("POST", "/v1/exceptions", saveException),
+  route("GET", "/v1/exceptions", siteExceptions),
+  route("GET", "/v1/exceptions/{exceptionId}", siteExceptions),
+  route("DELETE", "/v1/exceptions/{exceptionId}", siteExceptions),
   route("GET", "/v1/tasks/{taskId}/details", getTaskDetails),
   route("PATCH", "/v1/tasks/{taskId}/action", updateTaskAction),
   route("POST", "/v1/tasks/{taskId}/custom-action", recordCustomTaskAction),

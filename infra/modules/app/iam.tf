@@ -582,7 +582,7 @@ data "aws_iam_policy_document" "worker" {
     sid       = "ReadAnalyzerSecret"
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.analyzer_api_key.arn]
+    resources = concat([aws_secretsmanager_secret.analyzer_api_key.arn], contains(["active", "shadow"], var.exception_mode) ? [aws_secretsmanager_secret.duplicate_analyzer_key.arn] : [])
   }
 
   statement {

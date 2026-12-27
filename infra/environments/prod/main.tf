@@ -91,6 +91,8 @@ module "app" {
   bedrock_model_id            = var.bedrock_model_id
   enable_auto_proof           = var.enable_auto_proof
   auto_proof_site_ids         = var.auto_proof_site_ids
+  exception_mode              = var.exception_mode
+  exception_site_ids          = var.exception_site_ids
   analyzer_base_url           = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
   duplicate_analyzer_base_url = "https://xvcwo6m20a.execute-api.us-east-1.amazonaws.com/prod"
   enable_support_chat         = true

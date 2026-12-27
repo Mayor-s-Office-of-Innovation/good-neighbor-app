@@ -705,3 +705,70 @@ it("a selected-only replay of a prior group receipt reports only the selected ta
   ).toEqual(["root"]);
   expect(state.writes).toHaveLength(1);
 });
+
+it("combines linked deletion with one exception and merges overlapping source guards", async () => {
+  put(task("root"));
+  linked("history", "completed");
+  const scope = await deletionScope("table", "site", task("root"));
+  expect(scope.targets.map((t) => t.status)).toEqual(["open", "completed"]);
+  const source = [...scope.proof.values()].find(({ key }) =>
+    key.sk.includes("#ANALYSIS#"),
+  );
+  const exception = {
+    operationId: "pilot",
+    updatedAt: task("root").updatedAt,
+    writes: [
+      {
+        Put: {
+          TableName: "table",
+          Item: { pk: "SITE#site", sk: "EXCEPTION#pilot" },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      },
+      {
+        ConditionCheck: {
+          TableName: "table",
+          Key: source.key,
+          ConditionExpression: "analysisId = :id",
+          ExpressionAttributeValues: { ":id": source.item.analysisId },
+        },
+      },
+    ],
+  };
+  await deleteTaskGroup("table", "site", {
+    ...input("root", ["root", "history"]),
+    groupVersion: scope.groupVersion,
+    exception,
+  });
+  expect(state.writes).toHaveLength(1);
+  expect(
+    state.writes[0].filter((w) => w.ConditionCheck?.Key.sk === source.key.sk),
+  ).toHaveLength(1);
+  expect(state.rows.get("TASK#history").status).toBe("superseded");
+  expect(state.rows.get("EXCEPTION#pilot")).toBeDefined();
+  expect(
+    state.writes[0].filter((w) => w.Put?.Item.exceptionId === "pilot"),
+  ).toHaveLength(2);
+});
+
+it.each(["in_progress", "completed"])(
+  "rejects a linked task moving to %s after review",
+  async (status) => {
+    put(task("root"));
+    linked("other");
+    const scope = await deletionScope("table", "site", task("root"));
+    state.rows.get("TASK#other").status = status;
+    await expect(
+      deleteTaskGroup("table", "site", {
+        ...input("root", ["root", "other"]),
+        groupVersion: scope.groupVersion,
+        exception: {
+          operationId: "pilot",
+          updatedAt: task("root").updatedAt,
+          writes: [],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "group_changed" });
+    expect(state.writes).toHaveLength(0);
+  },
+);

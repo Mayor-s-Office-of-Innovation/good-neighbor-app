@@ -352,6 +352,20 @@ describe("router overlays", () => {
 });
 
 describe("routeTransitionDirection", () => {
+  it("pushes exception pages and pops to their entry point", async () => {
+    const { routeTransitionDirection } = await import("./router.js");
+    const list = "/issue-exceptions";
+    const detail = list + "/example";
+    for (const [from, to] of [
+      ["/today?filter=todo", list],
+      [list, detail],
+      ["/check", detail],
+    ]) {
+      expect(routeTransitionDirection(from, to)).toBe("push");
+      expect(routeTransitionDirection(to, from)).toBe("pop");
+    }
+  });
+
   it("pushes into deeper routes, pops back out, fades between siblings", async () => {
     const { routeTransitionDirection } = await import("./router.js");
     expect(routeTransitionDirection(null, "/today")).toBe("fade");

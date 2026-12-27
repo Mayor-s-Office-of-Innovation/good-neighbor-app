@@ -205,6 +205,9 @@ resource "aws_lambda_function" "api" {
       S3_COMPLIANCE_LETTER_BUCKET           = aws_s3_bucket.compliance_letters.bucket
       DEMO_SITE_ID                          = "demo-site"
       BEDROCK_MODEL_ID                      = var.bedrock_model_id
+      EXCEPTION_MODE                        = var.exception_mode
+      EXCEPTION_SITE_IDS                    = join(",", sort(tolist(var.exception_site_ids)))
+      EXCEPTION_KEY_ARN                     = aws_kms_key.app.arn
       ANALYZER_BASE_URL                     = var.analyzer_base_url
       ANALYZER_API_KEY_SECRET_ARN           = aws_secretsmanager_secret.analyzer_api_key.arn
       # Not secret. A rotated origin token gets a new version id, which changes
@@ -373,6 +376,11 @@ resource "aws_lambda_function" "worker" {
       S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket
       S3_COMPLAINT_BUCKET         = aws_s3_bucket.complaints.bucket
       S3_COMPLIANCE_LETTER_BUCKET = aws_s3_bucket.compliance_letters.bucket
+      EXCEPTION_MODE              = var.exception_mode
+      EXCEPTION_SITE_IDS          = join(",", sort(tolist(var.exception_site_ids)))
+      EXCEPTION_KEY_ARN           = aws_kms_key.app.arn
+      EXCEPTION_BASE_URL          = var.duplicate_analyzer_base_url != "" ? var.duplicate_analyzer_base_url : var.analyzer_base_url
+      EXCEPTION_SECRET_ARN        = aws_secretsmanager_secret.duplicate_analyzer_key.arn
       ANALYZER_BASE_URL           = var.analyzer_base_url
       ANALYZER_API_KEY_SECRET_ARN = aws_secretsmanager_secret.analyzer_api_key.arn
       REVERSE_GEOCODING_ENABLED   = "true"

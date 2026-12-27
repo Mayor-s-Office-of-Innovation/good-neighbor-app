@@ -1,3 +1,5 @@
+import { openOverlayDialog } from "../dialog-history.js";
+import { exceptionsEnabled } from "../services/feature-flags.js";
 import { getTaskDeletionScope } from "../services/api.js";
 import { stageDeletion } from "../state/pending-deletions.js";
 import { showToast } from "../state/toasts.js";
@@ -77,7 +79,10 @@ export async function deleteAnalysisCard(
         }
       }
     }
-    if (pending) {
+    if (pending && problem.exceptionSaved) {
+      await pending.save();
+      showToast({ title: t("exceptions.saved"), message: "", tone: "success" });
+    } else if (pending) {
       showToast({
         title: t("card.deleteToast.title"),
         message: deletionSummary(problem.title, address),
@@ -138,6 +143,17 @@ export function collapseCard(card) {
   ).then(() => shell.remove());
 }
 
+/** System Back must respect the same in-flight save guard as Escape.
+ * @param {HTMLElement} host @param {any} problem @param {HTMLDialogElement} dialog
+ */
+export function openCardDeletion(host, problem, dialog) {
+  void prepareCardDeletion(host, problem);
+  openOverlayDialog(dialog, "analysis-delete", () => {
+    if (dialog.dispatchEvent(new Event("cancel", { cancelable: true })))
+      dialog.close();
+  });
+}
+
 /** Resolve the server-owned deletion scope before enabling confirmation.
  * @param {HTMLElement} host @param {any} problem
  */
@@ -148,6 +164,9 @@ export async function prepareCardDeletion(host, problem) {
   const copy = host.querySelector("#analysis-delete-copy");
   copy?.setAttribute("aria-live", "polite");
   host.querySelector("[data-delete-selected]")?.remove();
+  delete problem.scopeKind;
+  delete problem.groupVersion;
+  delete problem.selectedTargets;
   delete problem.deletionMode;
   delete problem.deletionTargets;
   if (button) {
@@ -156,6 +175,14 @@ export async function prepareCardDeletion(host, problem) {
     button.textContent = t("common.delete");
   }
   if (copy) copy.textContent = t("analysis.deleteDialog.loading");
+  const dialog = button?.closest?.("dialog");
+  dialog?.querySelector("[data-exception-editor]")?.remove();
+  const preview =
+    dialog && exceptionsEnabled()
+      ? import("./issue-exceptions.js")
+          .then((m) => m.previewException(problem))
+          .catch(() => null)
+      : null;
   let selected;
   const chooseSelected = () => {
     problem.deletionMode = "selected";
@@ -179,6 +206,7 @@ export async function prepareCardDeletion(host, problem) {
         throw new Error(
           "Selected-card scope does not identify exactly the clicked card",
         );
+      problem.selectedTargets = selected.targets;
       const fallback = document.createElement("button");
       fallback.type = "button";
       fallback.className =
@@ -199,15 +227,15 @@ export async function prepareCardDeletion(host, problem) {
     if (problem.taskId && !deletion?.targets?.length)
       throw new Error("Missing deletion scope");
     problem.deletionTargets = deletion?.targets;
+    problem.scopeKind = deletion?.kind;
+    problem.groupVersion = deletion?.groupVersion;
     if (copy)
-      copy.textContent = t(
-        deletion?.kind === "group"
-          ? "analysis.deleteDialog.group"
-          : deletion?.kind === "duplicate"
-            ? "analysis.deleteDialog.duplicate"
-            : "analysis.deleteDialog.text",
-        { count: deletion?.targets?.length || 1 },
-      );
+      copy.textContent =
+        deletion?.kind === "group" || deletion?.kind === "duplicate"
+          ? t(`analysis.deleteDialog.${deletion.kind}`, {
+              count: deletion.targets.length,
+            })
+          : "";
     if (button) button.disabled = false;
   } catch (error) {
     if (
@@ -240,6 +268,21 @@ export async function prepareCardDeletion(host, problem) {
       refresh.textContent = t("analysis.deleteDialog.refresh");
       refresh.addEventListener("click", () => window.location.reload());
       button?.before(refresh);
+    }
+  } finally {
+    if (preview && dialog && button && copy) {
+      const result = await preview;
+      if (
+        result &&
+        !button.hidden &&
+        host["_activeProblem"] === problem &&
+        dialog.open &&
+        (!button.disabled || dialog.querySelector("[data-delete-selected]"))
+      ) {
+        const { bindException } = await import("./issue-exceptions.js");
+        if (host["_activeProblem"] === problem && dialog.open)
+          bindException(dialog, problem, result);
+      }
     }
   }
 }

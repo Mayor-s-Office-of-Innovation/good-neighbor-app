@@ -43,12 +43,16 @@ import {
 import { onDeletionsChange } from "../state/pending-deletions.js";
 import {
   deleteAnalysisCard,
-  prepareCardDeletion,
+  openCardDeletion,
   isDeletingAnalysisCard,
 } from "./analysis-card-deletion.js";
 import { getSite } from "../db.js";
 import { navigate, replaceRoute } from "../router.js";
-import { openOverlayDialog, awaitOverlayUnwind } from "../dialog-history.js";
+import {
+  openOverlayDialog,
+  awaitOverlayUnwind,
+  onBackdropDismiss,
+} from "../dialog-history.js";
 import {
   announceScreenHeading,
   revealCaptureResults,
@@ -202,13 +206,15 @@ class PerimeterCheck extends HTMLElement {
     gallery.addEventListener("change", () => this._onFilePicked(gallery));
     this._fileInput.oncancel = gallery.oncancel = clearCameraOpen;
 
-    [this._analysisDeleteDialog, this._analysisSuccessDialog].forEach(
-      (dialog) => {
-        dialog?.addEventListener("click", (e) => {
-          if (e.target === dialog) dialog.close();
-        });
-      },
+    const deleteDialog = /** @type {HTMLDialogElement | null} */ (
+      this._analysisDeleteDialog
     );
+    if (deleteDialog)
+      onBackdropDismiss(deleteDialog, () => deleteDialog.close());
+    this._analysisSuccessDialog?.addEventListener("click", (event) => {
+      if (event.target === event.currentTarget)
+        this._analysisSuccessDialog?.close();
+    });
     this.querySelector("#analysis-delete-confirm")?.addEventListener(
       "click",
       () => this._confirmDeleteProblem(),
@@ -396,10 +402,10 @@ class PerimeterCheck extends HTMLElement {
       title.textContent = t("analysis.deleteDialog.titleFor", {
         title: problem.title,
       });
-    void prepareCardDeletion(this, problem);
-    openOverlayDialog(
+    openCardDeletion(
+      this,
+      problem,
       /** @type {HTMLDialogElement} */ (this._analysisDeleteDialog),
-      "analysis-delete",
     );
   }
 

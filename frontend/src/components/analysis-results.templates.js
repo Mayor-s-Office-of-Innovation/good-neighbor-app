@@ -13,7 +13,10 @@ import { cardDescription } from "./card-description.js";
 import { categoryIconMarkup, matchCategory } from "./category-icon.js";
 import { animatedEllipsis } from "../lib/ellipsis.js";
 import { statusTickerMarkup } from "./status-ticker.js";
-import { duplicateUiEnabled } from "../services/feature-flags.js";
+import {
+  duplicateUiEnabled,
+  exceptionsEnabled,
+} from "../services/feature-flags.js";
 import {
   duplicateCard,
   duplicateCountLabel,
@@ -93,6 +96,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 
 /**
  * @typedef {object} AnalysisSource
+ * @property {{exceptionId:string}[]} [appliedExceptions]
  * @property {string} [analysisId]
  */
 
@@ -240,7 +244,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
  */
 
 /**
- * @typedef {{ markup: string, createdAt?: string, needsAnswer?: boolean, justAnswered?: boolean, isDuplicate?: boolean, isClear?: boolean, actionPriority?: number }} AnalysisCardEntry
+ * @typedef {{ markup: string, createdAt?: string, needsAnswer?: boolean, justAnswered?: boolean, isDuplicate?: boolean, isClear?: boolean, isException?: boolean, actionPriority?: number }} AnalysisCardEntry
  */
 
 /**
@@ -417,11 +421,15 @@ export function analysisResultsTray(
               ? html`<h2 class="analysis-tray__check-title">
                     ${escapeHtml(recentCheckTitle(checkTime, flowType))}
                   </h2>
-                  ${duplicateCountLabel({
-                    newCount: cards.filter((c) => !c.isDuplicate && !c.isClear)
-                      .length,
-                    duplicateCount: cards.filter((c) => c.isDuplicate).length,
-                  })}`
+                  ${clearCardRendered
+                    ? ""
+                    : duplicateCountLabel({
+                        newCount: cards.filter(
+                          (c) => !c.isDuplicate && !c.isClear && !c.isException,
+                        ).length,
+                        duplicateCount: cards.filter((c) => c.isDuplicate)
+                          .length,
+                      })}`
               : ""}
             ${cards.map((card) => card.markup).join("")}${footer}
           </div>`
@@ -500,7 +508,45 @@ export function analysisCards(item, sessionCheckId, options = {}) {
  * @returns {AnalysisCardEntry[]}
  */
 function analysisCardEntries(evidence, sessionCheckId, options = {}) {
+  /** @type {AnalysisCardEntry[]} */
   const entries = renderAnalysisCardEntries(evidence, sessionCheckId, options);
+  const matches = evidence.analysis?.sourceAnalysis?.appliedExceptions;
+  if (matches?.length && exceptionsEnabled())
+    entries.push({
+      // Keep the check result above disclosures, even across photo timestamps.
+      actionPriority: 5,
+      isException: true,
+      createdAt: evidence.uploadedAt || evidence.createdAt || "",
+      markup: html`<details class="exception-stack" data-exceptions>
+        <summary>
+          ✓
+          ${escapeHtml(
+            t(
+              matches.length === 1
+                ? "exceptions.applied"
+                : "exceptions.appliedMany",
+              { count: matches.length },
+            ),
+          )}
+        </summary>
+        ${matches
+          .map(
+            (m) =>
+              html`<div data-applied-id="${escapeAttr(m.exceptionId)}">
+                <div class="applied-exception__content">
+                  <strong
+                    >${escapeHtml(t("rulebook.category.graffiti-d371"))}</strong
+                  >
+                  <span></span>
+                  <button type="button" class="btn-outline">
+                    ${escapeHtml(t("exceptions.view"))}
+                  </button>
+                </div>
+              </div>`,
+          )
+          .join("")}
+      </details>`,
+    });
   if (
     !evidence.analysis?.repairingRegistration ||
     evidence.analysis?.recovery?.state !== "working"
@@ -1609,9 +1655,7 @@ export const analysisDialogs = () => html`
     <form class="analysis-dialog__card" method="dialog">
       <div class="analysis-dialog__copy">
         <h2 class="analysis-dialog__title" id="analysis-delete-title"></h2>
-        <p class="analysis-dialog__text" id="analysis-delete-copy">
-          ${escapeHtml(t("analysis.deleteDialog.text"))}
-        </p>
+        <p class="analysis-dialog__text" id="analysis-delete-copy"></p>
         <p class="analysis-dialog__error" id="analysis-delete-error" hidden></p>
       </div>
       <div class="analysis-dialog__actions">

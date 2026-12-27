@@ -1,3 +1,9 @@
+import { exceptionMode } from "../analysis/exception-rollout.js";
+import {
+  candidatesForPhoto,
+  verifyPhoto,
+  applicationWrites,
+} from "../analysis/site-exceptions.js";
 import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
@@ -443,6 +449,10 @@ async function analyzeArtifact(
   // ends. Independent of the analyzer outcome — the thumbnail is a property of
   // the upload — and idempotent, so a redelivery that recorded nothing last
   // time (e.g. a throttled UpdateItem) heals here. Never rejects.
+  const references =
+    normalizedBytes && !msg.text && msg.analysisGeneration
+      ? candidatesForPhoto(dynamoTable, msg.siteId)
+      : null;
   const thumbnailPromise =
     normalizedBytes && typeof msg.s3Key === "string"
       ? storeAndRecordThumbnail({
@@ -526,6 +536,16 @@ async function analyzeArtifact(
   const analyzerLatencyMs = elapsedMs(analyzeStartedAt);
 
   const adapted = adaptAssessment(response);
+  const matches =
+    references && normalizedBytes
+      ? await verifyPhoto(
+          dynamoTable,
+          msg.siteId,
+          normalizedBytes,
+          adapted.concerns,
+          references,
+        )
+      : [];
   // A missing or failed lookup is a normal fallback to the site's address.
   const georeferencedAddress = await georeferencedAddressPromise;
 
@@ -558,9 +578,68 @@ async function analyzeArtifact(
     analyzedAt: new Date().toISOString(),
   };
   try {
-    if (msg.analysisGeneration)
-      await publishAnalysis(dynamoTable, msg, item, "succeeded");
-    else
+    if (msg.analysisGeneration) {
+      if (matches.length) {
+        const active = exceptionMode(msg.siteId) === "active";
+        const concerns = adapted.concerns.filter(
+          (c) =>
+            !matches.some(
+              (/** @type {any} */ m) => m.conditionId === c.conditionId,
+            ),
+        );
+        const projected = active
+          ? {
+              ...item,
+              concerns,
+              appliedExceptions: matches,
+              issueCount: concerns.filter((c) => c.rating > 0).length,
+              maxSeverity: Math.max(0, ...concerns.map((c) => c.rating)),
+            }
+          : item;
+        const writes = applicationWrites(
+          dynamoTable,
+          msg.siteId,
+          item,
+          matches,
+        );
+        if (active)
+          writes.push({
+            Put: {
+              TableName: dynamoTable,
+              Item: {
+                pk: item.pk,
+                sk: "EXCEPTION_ORIGINAL#" + item.sk,
+                concerns: adapted.concerns.filter((c) => !concerns.includes(c)),
+              },
+            },
+          });
+        try {
+          await publishAnalysis(
+            dynamoTable,
+            msg,
+            projected,
+            "succeeded",
+            writes,
+          );
+          Object.assign(adapted, {
+            concerns: projected.concerns,
+            issueCount: projected.issueCount,
+            maxSeverity: projected.maxSeverity,
+          });
+        } catch (error) {
+          // A removal or stale reference must never strand the analysis lease.
+          // The generation fence also prevents replacing a committed result.
+          if (
+            !(error instanceof Error) ||
+            !["TransactionCanceledException", "ValidationException"].includes(
+              error.name,
+            )
+          )
+            throw error;
+          await publishAnalysis(dynamoTable, msg, item, "succeeded");
+        }
+      } else await publishAnalysis(dynamoTable, msg, item, "succeeded");
+    } else
       await ddb.send(
         new PutCommand({
           TableName: dynamoTable,

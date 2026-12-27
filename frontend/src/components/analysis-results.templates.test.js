@@ -704,6 +704,40 @@ describe("analysis result summaries", () => {
     expect(markup.split(escapeHtml(t("card.clear.title"))).length - 1).toBe(1);
   });
 
+  it("places the clear result before exceptions without counting them as new", ({
+    onTestFinished,
+  }) => {
+    setDuplicateUiSite({
+      featureFlags: { duplicateDetection: true, issueExceptions: true },
+    });
+    onTestFinished(() => setDuplicateUiSite(null));
+    const render = () =>
+      analysisResultsTray(
+        ["2026-01-01", "2026-01-02"].map((createdAt, index) => ({
+          id: String(index),
+          createdAt,
+          kind: "photo",
+          analysis: {
+            status: "analyzed",
+            tasks: [],
+            conditions: [],
+            sourceAnalysis: {
+              appliedExceptions: index ? [{ exceptionId: "demo" }] : [],
+            },
+          },
+        })),
+        "check_1",
+        { checkTime: "2026-01-02T12:00:00Z" },
+      );
+    const markup = render();
+    expect(markup).not.toContain("analysis-tray__counts");
+    const clear = markup.indexOf(escapeHtml(t("card.clear.title")));
+    expect(clear).toBeGreaterThan(-1);
+    expect(markup.indexOf("data-exceptions")).toBeGreaterThan(clear);
+    setDuplicateUiSite({ featureFlags: { duplicateDetection: true } });
+    expect(render()).not.toContain("data-exceptions");
+  });
+
   it("does not show a clear card after an issue is already in the stack", () => {
     const markup = analysisResultsTray(
       [

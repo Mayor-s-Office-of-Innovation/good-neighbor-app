@@ -63,7 +63,7 @@ import {
 } from "../state/pending-deletions.js";
 import {
   deleteAnalysisCard,
-  prepareCardDeletion,
+  openCardDeletion,
   isDeletingAnalysisCard,
 } from "./analysis-card-deletion.js";
 import { navigate, forceNextRouteTransition } from "../router.js";
@@ -1635,6 +1635,13 @@ class TodayView extends HTMLElement {
         navigate("/attributions");
       },
     );
+    this.querySelector("#settings-exceptions")?.addEventListener(
+      "click",
+      () => {
+        forceNextRouteTransition("push");
+        navigate("/issue-exceptions");
+      },
+    );
     this.querySelector("#settings-language")?.addEventListener("click", () => {
       this._settingsMenuOpen = false;
       forceNextRouteTransition("push");
@@ -3042,10 +3049,10 @@ class TodayView extends HTMLElement {
         title: problem.title,
       });
     }
-    void prepareCardDeletion(this, problem);
-    openOverlayDialog(
+    openCardDeletion(
+      this,
+      problem,
       /** @type {HTMLDialogElement} */ (this._analysisDeleteDialog),
-      "analysis-delete",
     );
   }
 

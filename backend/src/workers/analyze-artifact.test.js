@@ -999,3 +999,111 @@ it("never reads a display key that is not the original's own sibling", async () 
     key: baseMsg.s3Key,
   });
 });
+
+it.each(["active", "mixed", "shadow", "removed", "timeout", "empty"])(
+  "publishes the correct concerns for %s exception verification",
+  async (scenario) => {
+    const sharp = (await import("sharp")).default;
+    const bytes = await sharp({
+      create: { width: 48, height: 48, channels: 3, background: "blue" },
+    })
+      .jpeg()
+      .toBuffer();
+    vi.stubEnv("EXCEPTION_MODE", scenario === "shadow" ? "shadow" : "active");
+    vi.stubEnv("EXCEPTION_API_KEY", "synthetic");
+    vi.stubEnv("AWS_ENDPOINT_URL_DYNAMODB", "http://127.0.0.1:8000");
+    const compare = vi.fn(async () => {
+      if (scenario === "timeout") throw new Error("timeout");
+      return Response.json({
+        model: { model_id: "test" },
+        comparison_version: "1",
+        decisions: [
+          {
+            conditionId: "wall",
+            exceptionId: "ref",
+            confidence: "high",
+            materialChange: false,
+            verdict: "same_accepted_condition",
+            evidence: {
+              scope: "whole_photo",
+              additionalGraffiti: false,
+              artwork: "Blue bird with split wing",
+              landmark: "Red window with gold trim",
+            },
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", compare);
+    try {
+      getObjectBytes.mockResolvedValue({ bytes, contentType: "image/jpeg" });
+      const response = structuredClone(singleLowConcernResponse);
+      const list = response.assessment.identified_conditions_of_concern;
+      const graffiti = {
+        ...list[0],
+        condition_id: "wall",
+        category: "Graffiti",
+        description: "Blue bird mural",
+        severity: 3,
+      };
+      response.assessment.identified_conditions_of_concern =
+        scenario === "mixed" ? [graffiti, ...list] : [graffiti];
+      analyze.mockResolvedValue(response);
+      ddbSend.mockImplementation(async ({ input }) => {
+        if (input.KeyConditionExpression)
+          return {
+            Items:
+              scenario === "empty"
+                ? []
+                : [
+                    {
+                      exceptionId: "ref",
+                      status: "active",
+                      version: 1,
+                      originalDescription: "Bird",
+                    },
+                  ],
+          };
+        if (input.Key?.sk.startsWith("EXCEPTION_IMAGE#"))
+          return { Item: { jpeg: bytes } };
+        if (scenario === "removed" && input.TransactItems?.length > 2)
+          throw Object.assign(new Error("removed"), {
+            name: "TransactionCanceledException",
+          });
+        return {};
+      });
+      const result = await invoke({
+        ...baseMsg,
+        text: undefined,
+        analysisGeneration: "g",
+      });
+      expect(result.batchItemFailures).toEqual([]);
+      const tx = ddbSend.mock.calls
+        .map(([cmd]) => cmd.input.TransactItems)
+        .filter(Boolean)
+        .at(-1);
+      const published = tx.at(-1).Put.Item;
+      expect(compare).toHaveBeenCalledTimes(scenario === "empty" ? 0 : 1);
+      expect(published.grade).toBe("Fair");
+      expect(
+        published.concerns.map((/** @type {any} */ c) => c.category),
+      ).toEqual(
+        scenario === "active"
+          ? []
+          : scenario === "mixed"
+            ? ["Litter"]
+            : ["Graffiti"],
+      );
+      expect(published.maxSeverity).toBe(
+        scenario === "active" ? 0 : scenario === "mixed" ? 2 : 3,
+      );
+      expect(published.issueCount).toBe(scenario === "active" ? 0 : 1);
+      expect(Boolean(published.appliedExceptions)).toBe(
+        ["active", "mixed"].includes(scenario),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  },
+);

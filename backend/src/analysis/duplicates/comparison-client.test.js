@@ -432,3 +432,19 @@ it("never fetches when a delayed claim acknowledgement exceeds the comparison de
   await pending;
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it("does not retry throttled foreground exception verification", async () => {
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValue(new Response(null, { status: 429 }));
+  const compare = createComparisonClient({
+    baseUrl: "https://example.test/",
+    apiKey: "synthetic",
+    fetchImpl,
+    maxAttempts: 1,
+  });
+  await expect(
+    compare({ ...request, purpose: "exception_verification" }),
+  ).rejects.toThrow("429");
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});

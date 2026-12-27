@@ -19,6 +19,7 @@ import { normalizeTranslations } from "./translations.js";
 /**
  * @typedef {object} AdaptedConcern
  * @property {string} [conditionId]
+ * @property {boolean} [safetyCritical]
  * @property {string} category
  * @property {number} rating
  * @property {string} [ratingLabel]
@@ -59,6 +60,15 @@ export function adaptAssessment(response) {
       explanation: c.description,
       evidenceIndices: c.evidence_indices ?? [],
     };
+    const flags = /** @type {Record<string,unknown>} */ (c);
+    if (
+      flags.safety_critical ||
+      flags.safetyCritical ||
+      flags.emergency ||
+      flags.active_spraying ||
+      flags.activeSpraying
+    )
+      concern.safetyCritical = true;
     if (c.condition_id !== undefined) concern.conditionId = c.condition_id;
     if (c.severity_label !== undefined) concern.ratingLabel = c.severity_label;
     if (c.user_friendly_label !== undefined) {

@@ -117,3 +117,17 @@ startCareSubmissionRecovery();
 
 import { registerServiceWorker } from "./services/service-worker.js";
 registerServiceWorker();
+
+document.addEventListener(
+  "toggle",
+  async (event) => {
+    const details = event.target;
+    if (details?.matches?.("details[data-exceptions]") && details.open) {
+      const { appliedDetails } = await import(
+        "./components/issue-exceptions.js"
+      );
+      await appliedDetails(details);
+    }
+  },
+  true,
+);
