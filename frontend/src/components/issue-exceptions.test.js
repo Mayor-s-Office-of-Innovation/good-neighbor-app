@@ -22,6 +22,10 @@ it("shows Cancel only on the first deletion screen and restores it on close", ()
   expect(cancel.hidden).toBe(false);
   flag.click();
   expect(cancel.hidden).toBe(true);
+  expect(dialog.querySelector("h2").textContent).toBe(t("exceptions.flag"));
+  expect(dialog.querySelector("[data-draw] p").textContent).toBe(
+    t("exceptions.definition"),
+  );
   const confirm = button("#analysis-delete-confirm");
   expect(confirm.disabled).toBe(true);
   expect(confirm.textContent).toBe(t("exceptions.save"));
@@ -89,6 +93,40 @@ it("keeps group review separate from selected-only deletion after Back", () => {
   back.click();
   expect(confirm.textContent).toBe(t("analysis.deleteDialog.selectedDelete"));
   expect(problem.deletionTargets).toHaveLength(1);
+});
+
+it("counts linked cards in the same tabs as Home", () => {
+  const host = document.createElement("div");
+  host.innerHTML = analysisDialogs();
+  const dialog = host.querySelector("#analysis-delete-dialog");
+  const filed = { status: "completed", completionMethod: "311_filed" };
+  const deletionTargets = [
+    { taskId: "expired", status: "open", createdAt: "2000-01-01T00:00:00Z" },
+    {
+      taskId: "pending",
+      ...filed,
+      appActionResults: [{ code: "create_311_ticket", status: "submitted" }],
+    },
+    {
+      taskId: "done",
+      ...filed,
+      appActionResults: [{ code: "create_311_ticket", status: "Closed" }],
+    },
+    { taskId: "resolving", status: "resolving" },
+    { taskId: "todo", status: "open" },
+  ];
+  bindException(
+    dialog,
+    { scopeKind: "group", deletionTargets },
+    { eligible: true, image: "about:blank" },
+  );
+  const flags = /** @type {NodeListOf<HTMLButtonElement>} */ (
+    dialog.querySelectorAll("[data-flag]")
+  );
+  flags[1].click();
+  expect(dialog.querySelector("[data-summary]").textContent).toBe(
+    t("exceptions.count", { count: 5, progress: 2, history: 2 }),
+  );
 });
 
 it("requires an explicit photo selection and allows switching between box and whole photo", () => {

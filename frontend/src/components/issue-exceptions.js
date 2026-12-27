@@ -1,4 +1,6 @@
 import "@awesome.me/webawesome/dist/components/textarea/textarea.js";
+import { homeTaskStatus, homeTabForStatus } from "../domain/home-tasks.js";
+import { readTaskStatusOverrides } from "../state/task-status-overrides.js";
 import { getSite } from "../db.js";
 import { readSiteExceptions, saveSiteException } from "../services/api.js";
 import { t } from "../i18n/i18n.js";
@@ -243,22 +245,25 @@ export function bindException(dialog, problem, result) {
     if (selected) selected.hidden = next || (!group && !fallback);
     confirm.hidden = next ? false : initial.hidden;
     confirm.disabled = next ? region() === undefined : initial.disabled;
-    title.textContent = next ? t("exceptions.review") : initial.title;
+    title.textContent = next ? t("exceptions.flag") : initial.title;
     copy.hidden = next;
     error.hidden = true;
     if (next) {
       confirm.textContent = t("exceptions.save");
       const targets = selectedOnly ? [] : fullTargets || [];
       find("[data-summary]").hidden = targets.length <= 1;
-      find("[data-summary]").textContent =
-        targets.length > 1
-          ? t("exceptions.count", {
-              count: targets.length,
-              progress: targets.filter((v) => v.status === "in_progress")
-                .length,
-              history: targets.filter((v) => v.status === "completed").length,
-            })
-          : "";
+      if (targets.length > 1) {
+        const overrides = readTaskStatusOverrides();
+        const now = new Date();
+        const tabs = targets.map((task) =>
+          homeTabForStatus(homeTaskStatus(task, overrides[task.taskId], now)),
+        );
+        find("[data-summary]").textContent = t("exceptions.count", {
+          count: targets.length,
+          progress: tabs.filter((tab) => tab === "in_progress").length,
+          history: tabs.filter((tab) => tab === "history").length,
+        });
+      }
     } else confirm.textContent = initial.button;
     dialog.scrollTop = 0;
     title.tabIndex = -1;

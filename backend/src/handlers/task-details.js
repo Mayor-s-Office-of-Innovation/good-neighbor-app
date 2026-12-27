@@ -1,5 +1,6 @@
 import {
   deletionScope,
+  deletionPreviewTargets,
   selectedDeletionScope,
   checkDeletionSize,
 } from "../analysis/duplicates/deletion.js";
@@ -161,7 +162,7 @@ export const getTaskDetails = async (event) => {
       return jsonResponse(200, {
         deletion: {
           kind: scope.kind,
-          targets: scope.targets,
+          targets: deletionPreviewTargets(scope),
           groupVersion: scope.groupVersion,
         },
       });

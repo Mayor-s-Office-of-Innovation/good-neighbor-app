@@ -1,3 +1,6 @@
+exception_mode     = "active"
+exception_site_ids = []
+
 # Enable the isolated duplicate matcher in dev through the normal CI deployment.
 enable_duplicate_detection = true
 

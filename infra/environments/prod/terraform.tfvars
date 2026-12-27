@@ -1,3 +1,6 @@
+exception_mode     = "active"
+exception_site_ids = ["1661-15th-1661-15th-st-san-francisco-ca"]
+
 enable_policy_editor = true
 
 enable_auto_proof   = false

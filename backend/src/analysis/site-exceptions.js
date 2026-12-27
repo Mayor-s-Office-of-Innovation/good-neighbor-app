@@ -124,18 +124,23 @@ export function validRegion(r) {
 }
 /** Only pixels fully inside the saved box can identify an accepted marking.
  * @param {Buffer} jpeg @param {Row} region */
-export async function selectionImage(jpeg, region) {
+export async function selectionBounds(jpeg, region) {
   if (!region || !validRegion(region))
     throw new Error("Invalid exception region");
-  const image = sharp(jpeg);
-  const { width, height } = await image.metadata();
+  const { width, height } = await sharp(jpeg).metadata();
   const left = Math.ceil(region.x * width);
   const top = Math.ceil(region.y * height);
   const w = Math.floor((region.x + region.width) * width) - left;
   const h = Math.floor((region.y + region.height) * height) - top;
-  if (w < 1 || h < 1) throw new Error("Empty exception region");
-  const bytes = await image
-    .extract({ left, top, width: w, height: h })
+  return w < 1 || h < 1 ? null : { left, top, width: w, height: h };
+}
+
+/** @param {Buffer} jpeg @param {Row} region */
+export async function selectionImage(jpeg, region) {
+  const bounds = await selectionBounds(jpeg, region);
+  if (!bounds) throw new Error("Empty exception region");
+  const bytes = await sharp(jpeg)
+    .extract(bounds)
     .resize(768, 768, { fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 88 })
     .toBuffer();
@@ -260,14 +265,14 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
     const refs = await pending;
     candidateCount = refs.length;
     if (!refs.length) return [];
-    const [source, apiKey, candidates] = await Promise.all([
+    const [source, apiKey, prepared] = await Promise.all([
       prepareReference(bytes),
       getAnalyzerApiKey({
         ...getConfig(),
         analyzerApiKey: process.env.EXCEPTION_API_KEY,
         analyzerApiKeySecretArn: process.env.EXCEPTION_SECRET_ARN,
       }),
-      Promise.all(
+      Promise.allSettled(
         refs.map(async (ref) => {
           const media = await readRow(
             table,
@@ -306,6 +311,20 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
       ),
     ]);
     signal.throwIfAborted();
+    // A removed or unreadable reference cannot veto its siblings or be matched by ID.
+    const candidates = [];
+    const usableRefs = [];
+    for (const [index, result] of prepared.entries()) {
+      if (result.status !== "fulfilled") continue;
+      candidates.push(result.value);
+      usableRefs.push(refs[index]);
+    }
+    if (usableRefs.length !== refs.length)
+      console.warn({
+        event: "exception_references_skipped",
+        skipped: refs.length - usableRefs.length,
+      });
+    if (!candidates.length) return [];
     const compare = createComparisonClient({
       baseUrl:
         process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "",
@@ -332,7 +351,7 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
       },
       candidates,
     });
-    return verifiedMatches(targets, refs, result);
+    return verifiedMatches(targets, usableRefs, result);
   }
   try {
     const matches = await Promise.race([

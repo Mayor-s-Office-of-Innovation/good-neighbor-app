@@ -12,7 +12,7 @@ Deploy the analyzer comparison contract first. The app uses the existing
 comparison credential and endpoint. The analysis Lambda runs its own single
 request independently of duplicate queue scheduling. Capacity at the comparison
 service is shared. The Terraform app module input `exception_mode` controls rollout
-through the normal CI promotion process. Dev and prod default to `active` for all sites.
+through the normal CI promotion process. Both environments use `active`. Dev enables all sites. Production restricts access to the sites listed in `infra/environments/prod/terraform.tfvars`.
 Set `exception_site_ids` in the environment to restrict creation, management and
 matching to exact site IDs, for example `["site-a", "site-b"]`. Omitting the
 list or setting it to `[]` enables all sites. Removing a site from the rollout

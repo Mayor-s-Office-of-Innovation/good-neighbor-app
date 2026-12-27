@@ -99,7 +99,11 @@ import {
   sharedActionTarget,
   reconcileObservation,
 } from "./links.js";
-import { deletionScope, deleteTaskGroup } from "./deletion.js";
+import {
+  deletionScope,
+  deletionPreviewTargets,
+  deleteTaskGroup,
+} from "./deletion.js";
 const task = (id, status = "open") => ({
   pk: "SITE#site",
   sk: `TASK#${id}`,
@@ -772,3 +776,28 @@ it.each(["in_progress", "completed"])(
     expect(state.writes).toHaveLength(0);
   },
 );
+
+it("previews linked task dates and 311 state without copying ticket details into receipts", async () => {
+  const root = put({ ...task("root"), created_at: "2026-10-01T00:00:00Z" });
+  linked("filed", "completed");
+  Object.assign(state.rows.get("TASK#filed"), {
+    completionMethod: "311_filed",
+    completedAt: "2026-11-01T10:00:00Z",
+    appActionResults: [
+      { code: "create_311_ticket", status: "submitted", ticketId: "synthetic" },
+      { code: "other" },
+    ],
+  });
+  const scope = await deletionScope("table", "site", root);
+  const [open, filed] = deletionPreviewTargets(scope);
+  expect(open).toMatchObject({ status: "open", createdAt: root.created_at });
+  expect(filed).toMatchObject({
+    status: "completed",
+    completionMethod: "311_filed",
+    completedAt: "2026-11-01T10:00:00Z",
+  });
+  expect(filed.appActionResults).toEqual([
+    { code: "create_311_ticket", status: "submitted" },
+  ]);
+  expect(scope.targets[1]).not.toHaveProperty("appActionResults");
+});

@@ -45,19 +45,50 @@ test("create, replay, apply and remove a task or question exception atomically",
   })
     .jpeg()
     .toBuffer();
-  const server = createHttpServer((request, response) => {
+  const batches = [];
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/v1/image-comparisons") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const { candidates } = JSON.parse(body);
+      batches.push(candidates.map((c) => c.id));
+      response.end(
+        JSON.stringify({
+          model: { model_id: "synthetic", provider: "bedrock" },
+          comparison_version: "issue-structured-v14",
+          decisions: [
+            {
+              conditionId: "bird",
+              exceptionId: candidates[0].id,
+              confidence: "high",
+              materialChange: false,
+              verdict: "same_accepted_condition",
+              evidence: {
+                scope: "selection",
+                additionalGraffiti: false,
+                artwork: "Blue bird with split tail",
+                landmark: "Arched red brick entrance",
+              },
+            },
+          ],
+        }),
+      );
+      return;
+    }
     response.writeHead(200, { "content-type": "image/jpeg" });
     response.end(jpeg);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   process.env.AWS_ENDPOINT_URL_S3 = "http://127.0.0.1:" + server.address().port;
+  process.env.EXCEPTION_BASE_URL = process.env.AWS_ENDPOINT_URL_S3;
+  process.env.EXCEPTION_API_KEY = "fixture";
   await DynamoDbLocal.launch(port, null, ["-sharedDb"]);
   const client = new DynamoDBClient({});
   const { ddb } = await import("../src/db.js");
   const { siteExceptions, saveException } = await import(
     "../src/handlers/site-exceptions.js"
   );
-  const { applicationWrites, candidatesForPhoto } = await import(
+  const { applicationWrites, candidatesForPhoto, verifyPhoto } = await import(
     "../src/analysis/site-exceptions.js"
   );
   const { storeEvaluatedAssessment } = await import(
@@ -187,7 +218,20 @@ test("create, replay, apply and remove a task or question exception atomically",
       const preview = JSON.parse((await save({ preview: true })).body);
       assert.equal(preview.eligible, true);
       const operationId = randomUUID(),
-        payload = { operationId, sourceVersion: preview.sourceVersion };
+        payload = {
+          operationId,
+          sourceVersion: preview.sourceVersion,
+          region: { x: 0.1, y: 0.2, width: 0.5, height: 0.4 },
+        };
+      const tiny = { x: 0.123, y: 0.123, width: 0.0001, height: 0.0001 };
+      const rejected = await save({ ...payload, region: tiny });
+      assert.equal(rejected.statusCode, 400);
+      assert.equal(JSON.parse(rejected.body).code, "empty_region");
+      assert.equal(await read("EXCEPTION#" + operationId), undefined);
+      assert.equal(
+        (await read(task ? "TASK#t" : result.conditionItems[0].sk)).status,
+        task ? "open" : "needs_answer",
+      );
       assert.equal(
         (await save({ ...payload, sourceVersion: "stale" })).statusCode,
         409,
@@ -215,6 +259,33 @@ test("create, replay, apply and remove a task or question exception atomically",
       assert.equal(list.next, undefined);
       const refs = await candidatesForPhoto(TableName, "s");
       assert.equal(refs.length, 1);
+      const invalid = { ...refs[0], exceptionId: randomUUID(), region: tiny };
+      await put("EXCEPTION_IMAGE#" + invalid.exceptionId, { jpeg });
+      const missing = { ...refs[0], exceptionId: randomUUID() };
+      const verify = (batch) =>
+        verifyPhoto(
+          TableName,
+          "s",
+          jpeg,
+          [
+            {
+              conditionId,
+              category: "Graffiti",
+              rating: 2,
+              explanation: "Blue bird",
+            },
+          ],
+          Promise.resolve(batch),
+        );
+      const before = batches.length;
+      assert.deepEqual(await verify([invalid, missing]), []);
+      assert.equal(batches.length, before);
+      const matches = await verify([invalid, refs[0], missing]);
+      assert.deepEqual(batches.slice(before), [[operationId]]);
+      assert.deepEqual(
+        matches.map((m) => m.exceptionId),
+        [operationId],
+      );
       const writes = applicationWrites(
         TableName,
         "s",

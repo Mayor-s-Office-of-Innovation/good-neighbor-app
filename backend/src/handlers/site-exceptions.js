@@ -24,6 +24,7 @@ import { applyAssessmentConditionDelta } from "../analysis/guidance/guidance-sto
 import {
   isGraffiti,
   validRegion,
+  selectionBounds,
   siteKey,
   readRow,
   page,
@@ -216,6 +217,8 @@ export async function saveException(event) {
       shadow: exceptionMode(site) === "shadow",
     });
   if (sourceVersion !== b.sourceVersion) return unavailable();
+  if (b.region != null && !(await selectionBounds(jpeg, b.region)))
+    return jsonResponse(400, { code: "empty_region" });
   const thumbnail = await sharp(jpeg)
     .resize(160, 160, { fit: "inside", withoutEnlargement: true })
     .jpeg()

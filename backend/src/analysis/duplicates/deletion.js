@@ -114,6 +114,33 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
   };
 }
 
+/** Include tab classification inputs only in the preview, never in deletion receipts.
+ * Targets and members are built in the same order by deletionScope.
+ * @param {Awaited<ReturnType<typeof deletionScope>>} scope
+ */
+export function deletionPreviewTargets(scope) {
+  if (scope.targets.length <= 1) return scope.targets;
+  return scope.targets.map((target, index) => {
+    const task = scope.members[index];
+    return {
+      ...target,
+      createdAt: task.createdAt || task.created_at,
+      updatedAt: task.updatedAt || task.updated_at,
+      completedAt: task.completedAt || task.completed_at,
+      resolvedAt: task.resolvedAt || task.resolved_at,
+      completionMethod: task.completionMethod,
+      appActionResults: (task.appActionResults ?? [])
+        .filter(
+          (/** @type {any} */ action) => action?.code === "create_311_ticket",
+        )
+        .map((/** @type {any} */ action) => ({
+          code: action.code,
+          status: action.status,
+        })),
+    };
+  });
+}
+
 /** Selected-card deletion never depends on duplicate matching or group traversal.
  * @param {Record<string, any>} clicked
  */
