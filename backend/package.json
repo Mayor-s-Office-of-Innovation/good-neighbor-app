@@ -83,7 +83,7 @@
     "dynamodb-admin": "5.3.3",
     "dynamodb-local": "0.0.38",
     "esbuild": "0.28.2",
-    "eslint": "9.9.1",
+    "eslint": "10.16.0",
     "eslint-plugin-jsdoc": "^65.3.11",
     "typescript": "^5.6.3",
     "vitest": "^5.0.4"
