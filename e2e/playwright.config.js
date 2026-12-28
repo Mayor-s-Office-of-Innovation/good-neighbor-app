@@ -114,6 +114,15 @@ export default defineConfig({
         // Never inherit live Bedrock comparison settings from .env.local.
         // Dedicated duplicate UI scenarios use their own controlled fixtures.
         DUPLICATE_DETECTION_ENABLED: "false",
+        // Keep the settings menu consistent across fixture sites without live comparisons.
+        EXCEPTION_MODE: "active",
+        EXCEPTION_SITE_IDS: "",
+        LOCAL_COMPARISON_AWS_PROFILE: "",
+        EXCEPTION_BASE_URL: "",
+        EXCEPTION_API_KEY: "",
+        EXCEPTION_SECRET_ARN: "",
+        DUPLICATE_ANALYZER_BASE_URL: "",
+        DUPLICATE_ANALYZER_API_KEY: "",
         // A developer's admin-seed setting skips the normal site-code seeds.
         // The E2E suite always needs its own standard fixture sites.
         LOCAL_SITE_ADMIN_SEED: "false",
