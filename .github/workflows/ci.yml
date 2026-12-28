@@ -467,7 +467,7 @@ jobs:
         run: terraform validate
 
       - name: Checkov
-        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12.3151.0
+        uses: bridgecrewio/checkov-action@13f0728da4f4b0f911cd01a766dd929ba15d6604 # v12.3153.0
         continue-on-error: ${{ github.actor == 'dependabot[bot]' }}
         with:
           directory: infra
