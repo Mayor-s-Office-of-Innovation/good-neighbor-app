@@ -17,9 +17,13 @@ export const REVIEW_LIMIT_MS = 120000;
 
 /** Keep provisional findings out of the duplicate index. Preserve original
  * order without duplicating the photo's findings in the DynamoDB item.
- * @param {Row} item @param {string} site */
-export function stageReview(item, site) {
-  const targets = new Set(reviewTargets(item.concerns));
+ * @param {Row} item @param {string} site @param {Row[]} [eligible] */
+export function stageReview(
+  item,
+  site,
+  eligible = reviewTargets(item.concerns),
+) {
+  const targets = new Set(eligible);
   if (!targets.size) return item;
   const retained = item.concerns.filter(
     (/** @type {Row} */ c) => !targets.has(c),

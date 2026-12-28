@@ -105,7 +105,7 @@ module "app" {
   # Production cutover enabled after deployed dev validation and comparison-key provisioning.
   enable_duplicate_detection               = true
   duplicate_worker_maximum_concurrency     = 20
-  duplicate_comparison_requests_per_second = 3
+  duplicate_comparison_requests_per_second = 5
   duplicate_comparison_cache_version       = "image-comparison-v2"
   # Production HUB credentials are populated out-of-band in Secrets Manager.
   # Use the durable worker path already exercised in dev for every filing.

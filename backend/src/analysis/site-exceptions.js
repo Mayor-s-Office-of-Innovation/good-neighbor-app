@@ -1,21 +1,17 @@
-import { exceptionMode } from "./exception-rollout.js";
+import { exceptionMode, isGraffiti } from "./exception-rollout.js";
 import { openImage } from "./exception-media.js";
 import sharp from "sharp";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { getAnalyzerApiKey } from "./api-key.js";
+import { configuredComparisonPacer } from "./duplicates/request-pacing.js";
 import { createComparisonClient } from "./duplicates/comparison-client.js";
 import { hasDistinctiveFeatures } from "./duplicates/distinctive-features.js";
 
-/** @typedef {Record<string,any>} Row */
-/** Manual flagging depends only on the category. @param {unknown} category */
-export function isGraffiti(category) {
-  return (
-    typeof category === "string" && category.trim().toLowerCase() === "graffiti"
-  );
-}
+export { isGraffiti };
 
+/** @typedef {Record<string,any>} Row */
 // Evaluate each mention independently. The rubric and descriptions often
 // explicitly negate hate speech. A later warning must still block the card.
 /** @param {unknown} value */
@@ -316,6 +312,17 @@ export async function verifyPhoto(
         analyzerApiKeySecretArn: process.env.EXCEPTION_SECRET_ARN,
       }),
     ]);
+    const baseUrl =
+      process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "";
+    const compare = createComparisonClient({
+      baseUrl,
+      apiKey,
+      pace: configuredComparisonPacer(ddb, table, baseUrl),
+      // All batches, permit waits and retries share the original photo deadline.
+      deadlineSignal: signal,
+      attemptTimeoutMs: options.deadlineMs ? 40000 : 20000,
+      maxAttempts: options.attempts ?? 1,
+    });
     const sourceImage = {
       content_type: "image/jpeg",
       base64: source.toString("base64"),
@@ -424,14 +431,8 @@ export async function verifyPhoto(
           skipped: refs.length - usableRefs.length,
         });
       if (!candidates.length) return [];
-      const compare = createComparisonClient({
-        baseUrl:
-          process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "",
-        apiKey,
-        deadlineMs: Math.max(1, deadlineMs - (Date.now() - start)),
-        attemptTimeoutMs: options.deadlineMs ? 40000 : 20000,
-        maxAttempts: options.attempts ?? 1,
-      });
+      // Preparation can outlive the photo. Never start a late batch.
+      signal.throwIfAborted();
       const result = await compare({
         mode: "context",
         purpose: "exception_verification",

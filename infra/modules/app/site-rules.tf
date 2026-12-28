@@ -51,7 +51,9 @@ resource "aws_lambda_function" "site_rules" {
   }
   environment {
     # Share the existing image preparation bundle and translation queue.
-    variables = aws_lambda_function.worker.environment[0].variables
+    variables = merge(aws_lambda_function.worker.environment[0].variables, {
+      DUPLICATE_COMPARISON_REQUESTS_PER_SECOND = tostring(var.duplicate_comparison_requests_per_second)
+    })
   }
   depends_on = [aws_cloudwatch_log_group.site_rules, aws_iam_role_policy.worker]
   tags       = var.tags

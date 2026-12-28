@@ -1,5 +1,8 @@
 import { stageReview } from "../analysis/site-rule-review.js";
-import { candidatesForPhoto } from "../analysis/site-exceptions.js";
+import {
+  candidatesForPhoto,
+  reviewTargets,
+} from "../analysis/site-exceptions.js";
 import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
@@ -387,10 +390,6 @@ async function analyzeArtifact(
   // ends. Independent of the analyzer outcome — the thumbnail is a property of
   // the upload — and idempotent, so a redelivery that recorded nothing last
   // time (e.g. a throttled UpdateItem) heals here. Never rejects.
-  const references =
-    normalizedBytes && !msg.text && msg.analysisGeneration
-      ? candidatesForPhoto(dynamoTable, msg.siteId, true)
-      : null;
   const thumbnailPromise =
     normalizedBytes && typeof msg.s3Key === "string"
       ? storeAndRecordThumbnail({
@@ -474,6 +473,14 @@ async function analyzeArtifact(
   const analyzerLatencyMs = elapsedMs(analyzeStartedAt);
 
   const adapted = adaptAssessment(response);
+  // Only findings eligible for automatic review need a site lookup.
+  const targets =
+    normalizedBytes && !msg.text && msg.analysisGeneration
+      ? reviewTargets(adapted.concerns)
+      : [];
+  const references = targets.length
+    ? candidatesForPhoto(dynamoTable, msg.siteId, true)
+    : null;
   // A missing or failed lookup is a normal fallback to the site's address.
   const georeferencedAddress = await georeferencedAddressPromise;
 
@@ -507,7 +514,7 @@ async function analyzeArtifact(
   };
   const staged =
     references && (await references).length
-      ? stageReview(item, msg.siteId)
+      ? stageReview(item, msg.siteId, targets)
       : item;
   try {
     if (msg.analysisGeneration) {

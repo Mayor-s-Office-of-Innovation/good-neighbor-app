@@ -1250,6 +1250,9 @@ function completedEvidenceCard(
       data-item-id="${escapeAttr(item.id || "")}"
       data-check-id="${escapeAttr(checkId)}"
       data-artifact-id="${escapeAttr(artifactId)}"
+      ${category?.[0] === "graffiti" && item.kind !== "text"
+        ? "data-graffiti-photo"
+        : ""}
       tabindex="-1"
       data-task-id="${escapeAttr(taskId)}"
       data-analysis-id="${escapeAttr(analysisId)}"

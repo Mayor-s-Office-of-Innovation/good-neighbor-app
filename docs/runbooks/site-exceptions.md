@@ -92,8 +92,10 @@ The initial analysis checks for active graffiti entries and publishes read-only
 previews. Unrelated findings can enter duplicate matching immediately. The rule
 worker compares groups of up to six eligible findings against all active graffiti
 references in batches of three, with up to three requests in flight per photo.
-The shared 90-second budget allows one retry for throttling or transient gateway
-errors. The worker retries transaction conflicts up to three times while
+Every HTTP attempt shares the [duplicate comparison gate](duplicate-detection.md#shared-comparison-pacing-and-throttling-recovery).
+Dev and prod each allow five starts per second across both workers
+for the same endpoint and table. The local default remains three. The 90-second photo budget includes pacing,
+backoff and one retry per batch for throttling or transient gateway errors. The worker retries transaction conflicts up to three times while
 rechecking the deadline. The shared stream allows two seconds per batch for
 optional site rule delivery. After 120 seconds a check read or completion
 releases unresolved findings, updates counts and requests translations.

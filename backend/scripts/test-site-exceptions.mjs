@@ -46,12 +46,19 @@ test("create, replay, apply and remove a task or question exception atomically",
     .jpeg()
     .toBuffer();
   const batches = [];
+  let throttleOnce = false;
   const server = createHttpServer(async (request, response) => {
     if (request.url === "/v1/image-comparisons") {
       let body = "";
       for await (const chunk of request) body += chunk;
       const { candidates } = JSON.parse(body);
       batches.push(candidates.map((c) => c.id));
+      if (throttleOnce) {
+        throttleOnce = false;
+        response.writeHead(429);
+        response.end();
+        return;
+      }
       response.end(
         JSON.stringify({
           model: { model_id: "synthetic", provider: "bedrock" },
@@ -85,6 +92,10 @@ test("create, replay, apply and remove a task or question exception atomically",
   await DynamoDbLocal.launch(port, null, ["-sharedDb"]);
   const client = new DynamoDBClient({});
   const { ddb } = await import("../src/db.js");
+  const { configuredComparisonPacer } = await import(
+    "../src/analysis/duplicates/request-pacing.js"
+  );
+  process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND = "1";
   const { siteExceptions, saveException } = await import(
     "../src/handlers/site-exceptions.js"
   );
@@ -294,7 +305,7 @@ test("create, replay, apply and remove a task or question exception atomically",
       const invalid = { ...refs[0], exceptionId: randomUUID(), region: tiny };
       await put("EXCEPTION_IMAGE#" + invalid.exceptionId, { jpeg });
       const missing = { ...refs[0], exceptionId: randomUUID() };
-      const verify = (batch) =>
+      const verify = (batch, options) =>
         verifyPhoto(
           TableName,
           "s",
@@ -308,12 +319,29 @@ test("create, replay, apply and remove a task or question exception atomically",
             },
           ],
           Promise.resolve(batch),
+          options,
         );
       const before = batches.length;
       assert.deepEqual(await verify([invalid, missing]), []);
       assert.equal(batches.length, before);
-      const matches = await verify([invalid, refs[0], missing]);
-      assert.deepEqual(batches.slice(before), [[operationId]]);
+      // A duplicate request owns the next second, even across URL spellings.
+      const duplicatePace = configuredComparisonPacer(
+        ddb,
+        TableName,
+        process.env.EXCEPTION_BASE_URL + "/",
+      );
+      await duplicatePace(AbortSignal.timeout(5000), () =>
+        Promise.resolve(new Response()),
+      );
+      assert.deepEqual(await verify(refs, { deadlineMs: 150 }), []);
+      assert.equal(batches.length, before);
+      // The next review waits for the permit and reacquires it on HTTP 429.
+      throttleOnce = true;
+      const matches = await verify([invalid, refs[0], missing], {
+        attempts: 2,
+        deadlineMs: 6000,
+      });
+      assert.deepEqual(batches.slice(before), [[operationId], [operationId]]);
       assert.deepEqual(
         matches.map((m) => m.exceptionId),
         [operationId],

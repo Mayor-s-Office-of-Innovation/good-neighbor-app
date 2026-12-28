@@ -41,11 +41,11 @@ function fixture(problem) {
   });
   return { host, button, copy, fallback: () => fallback };
 }
-it("omits the generic deletion paragraph for question cards", async () => {
+it("explains Undo for ordinary question deletion", async () => {
   const problem = {};
   const { host, copy } = fixture(problem);
   await prepareCardDeletion(host, problem);
-  expect(copy.textContent).toBe("");
+  expect(copy.textContent).toBe(t("analysis.deleteDialog.text"));
 });
 it.each(["single", "duplicate", "group"])(
   "confirms the server's %s scope",
@@ -72,7 +72,9 @@ it.each(["single", "duplicate", "group"])(
     await loading;
     expect(button.disabled).toBe(false);
     expect(copy.textContent).toBe(
-      kind === "single" ? "" : t(`analysis.deleteDialog.${kind}`, { count: 2 }),
+      kind === "single"
+        ? t("analysis.deleteDialog.text")
+        : t(`analysis.deleteDialog.${kind}`, { count: 2 }),
     );
     expect(problem["deletionTargets"]).toEqual(targets);
   },

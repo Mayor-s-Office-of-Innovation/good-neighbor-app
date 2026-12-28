@@ -179,7 +179,7 @@ export async function prepareCardDeletion(host, problem) {
   const dialog = button?.closest?.("dialog");
   dialog?.querySelector("[data-exception-editor]")?.remove();
   const preview =
-    dialog && exceptionsEnabled()
+    dialog && problem.graffitiPhoto && exceptionsEnabled()
       ? import("./issue-exceptions.js")
           .then((m) => m.previewException(problem))
           .catch(() => null)
@@ -237,7 +237,7 @@ export async function prepareCardDeletion(host, problem) {
           ? t(`analysis.deleteDialog.${deletion.kind}`, {
               count: deletion.targets.length,
             })
-          : "";
+          : t("analysis.deleteDialog.text");
     if (button) button.disabled = false;
   } catch (error) {
     if (

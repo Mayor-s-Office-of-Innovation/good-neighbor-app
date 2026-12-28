@@ -1,3 +1,4 @@
+import { isGraffiti } from "../exception-rollout.js";
 import {
   evidenceDeletionKey,
   evidencePublicationGuards,
@@ -613,7 +614,7 @@ export async function storeEvaluatedAssessment(input, options) {
   if (
     input.checkId &&
     artifactId &&
-    input.conditions.length &&
+    input.conditions.some((c) => isGraffiti(c.category)) &&
     process.env.EXCEPTION_MODE &&
     (previous || ["active", "manage"].includes(process.env.EXCEPTION_MODE))
   ) {

@@ -15,3 +15,10 @@ export function exceptionMode(siteId) {
     ? (process.env.EXCEPTION_MODE ?? "off")
     : "off";
 }
+
+/** Manual flagging depends only on the category. @param {unknown} category */
+export function isGraffiti(category) {
+  return (
+    typeof category === "string" && category.trim().toLowerCase() === "graffiti"
+  );
+}

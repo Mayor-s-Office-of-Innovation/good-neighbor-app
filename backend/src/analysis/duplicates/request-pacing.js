@@ -26,6 +26,21 @@ export function comparisonWait(ms, signal) {
 }
 
 /**
+ * Duplicate and site-rule workers share the same endpoint-wide start budget.
+ * @param {import("@aws-sdk/lib-dynamodb").DynamoDBDocumentClient} ddb
+ * @param {string} table
+ * @param {string} baseUrl
+ */
+export function configuredComparisonPacer(ddb, table, baseUrl) {
+  const requestsPerSecond = Number(
+    process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND ?? 0,
+  );
+  return requestsPerSecond === 0
+    ? undefined
+    : createComparisonPacer({ ddb, table, baseUrl, requestsPerSecond });
+}
+
+/**
  * All clients for one endpoint/table serialize HTTP starts under an owned lease.
  * The cooldown is written AFTER start(), so write latency cannot shorten it.
  * Responses remain concurrent. Crashed owners expire; stale owners cannot start

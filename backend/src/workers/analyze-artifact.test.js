@@ -1000,6 +1000,36 @@ it("never reads a display key that is not the original's own sibling", async () 
   });
 });
 
+it("publishes litter without looking up site rules at an enabled site", async () => {
+  vi.stubEnv("EXCEPTION_MODE", "active");
+  vi.stubEnv("EXCEPTION_SITE_IDS", "");
+  try {
+    getObjectBytes.mockResolvedValue({
+      bytes: Buffer.from("synthetic"),
+      contentType: "image/jpeg",
+    });
+    analyze.mockResolvedValue(singleLowConcernResponse);
+    ddbSend.mockResolvedValue({});
+    const result = await invoke({
+      ...baseMsg,
+      text: undefined,
+      analysisGeneration: "g",
+    });
+    expect(result.batchItemFailures).toEqual([]);
+    expect(
+      ddbSend.mock.calls.some(
+        ([command]) => command.input.KeyConditionExpression,
+      ),
+    ).toBe(false);
+    const tx = ddbSend.mock.calls.find(([cmd]) => cmd.input.TransactItems)?.[0]
+      .input.TransactItems;
+    expect(tx[1].Put.Item.concerns[0].category).toBe("Litter");
+    expect(tx[1].Put.Item.siteRuleReview).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each(["active", "mixed", "shadow", "removed", "timeout", "empty"])(
   "publishes the correct concerns for %s exception verification",
   async (scenario) => {

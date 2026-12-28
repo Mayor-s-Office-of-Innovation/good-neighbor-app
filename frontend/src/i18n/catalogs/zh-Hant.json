@@ -1943,6 +1943,7 @@
   "analysis.deleteDialog.selectedAvailable": "您可以僅刪除此卡片，其他卡片將保留。",
   "analysis.deleteDialog.selectedDelete": "僅刪除此卡片",
   "analysis.deleteDialog.selectedText": "只會刪除此卡片，其他卡片將保留。",
+  "analysis.deleteDialog.text": "將刪除此卡片。您可在短時間內透過通知復原刪除。",
   "analysis.deleteDialog.titleFor": "要刪除「{title}」嗎？",
   "analysis.editDialog.descriptionLabel": "描述",
   "analysis.editDialog.discard": "捨棄",

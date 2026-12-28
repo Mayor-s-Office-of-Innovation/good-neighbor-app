@@ -1943,6 +1943,7 @@
   "analysis.deleteDialog.selectedAvailable": "Bạn có thể chỉ xóa thẻ này. Các thẻ khác sẽ được giữ lại.",
   "analysis.deleteDialog.selectedDelete": "Chỉ xóa thẻ này",
   "analysis.deleteDialog.selectedText": "Chỉ thẻ này sẽ bị xóa. Các thẻ khác sẽ được giữ lại.",
+  "analysis.deleteDialog.text": "Thẻ này sẽ bị xóa. Bạn có thể hoàn tác việc xóa từ thông báo trong một khoảng thời gian ngắn.",
   "analysis.deleteDialog.titleFor": "Xóa \"{title}\"?",
   "analysis.editDialog.descriptionLabel": "Mô tả",
   "analysis.editDialog.discard": "Bỏ",

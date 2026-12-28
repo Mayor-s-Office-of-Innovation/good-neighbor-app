@@ -70,7 +70,13 @@ export function statusRecords(item) {
       version: item.completedAt || item.startedAt,
     });
   }
-  if (/^CHECK#[^#]+#ANALYSIS#[^#]+$/.test(sk) && item.status === "analyzed") {
+  // Staging removes review candidates and shifts position-based fallback IDs.
+  // Project the final ordering only, even if a pending stream event is replayed.
+  if (
+    /^CHECK#[^#]+#ANALYSIS#[^#]+$/.test(sk) &&
+    item.status === "analyzed" &&
+    !item.siteRuleReview
+  ) {
     for (const [index, concern] of (item.concerns || []).entries()) {
       if (!(concern.rating > 0)) continue;
       const identity = `${item.checkId}:${item.artifactId}:${statusConditionId(item.artifactId, concern, index)}`;

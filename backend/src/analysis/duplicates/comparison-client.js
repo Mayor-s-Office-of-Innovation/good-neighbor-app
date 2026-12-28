@@ -1,7 +1,7 @@
 import { comparisonWait } from "./request-pacing.js";
 
 /**
- * @param {{baseUrl:string,apiKey:string,fetchImpl?:typeof fetch,pace?:(signal:globalThis.AbortSignal,start:()=>Promise<Response>)=>Promise<{pending:Promise<Response>}>,deadlineMs?:number,attemptTimeoutMs?:number,maxAttempts?:number}} options
+ * @param {{baseUrl:string,apiKey:string,fetchImpl?:typeof fetch,pace?:(signal:globalThis.AbortSignal,start:()=>Promise<Response>)=>Promise<{pending:Promise<Response>}>,deadlineMs?:number,deadlineSignal?:globalThis.AbortSignal,attemptTimeoutMs?:number,maxAttempts?:number}} options
  * @returns {import("./image-matcher.js").Compare}
  */
 export function createComparisonClient({
@@ -10,6 +10,7 @@ export function createComparisonClient({
   fetchImpl = fetch,
   pace = async (_signal, start) => ({ pending: start() }),
   deadlineMs = 60000,
+  deadlineSignal,
   attemptTimeoutMs = 27000,
   maxAttempts = 4,
 }) {
@@ -36,7 +37,8 @@ export function createComparisonClient({
   )
     throw new Error("Invalid comparison deadline");
   return async (request) => {
-    const deadline = globalThis.AbortSignal.timeout(deadlineMs);
+    const deadline =
+      deadlineSignal ?? globalThis.AbortSignal.timeout(deadlineMs);
     const body = JSON.stringify(request);
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       deadline.throwIfAborted();

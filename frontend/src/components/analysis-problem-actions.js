@@ -26,6 +26,7 @@ import { t } from "../i18n/i18n.js";
  * @property {string} [groupVersion]
  * @property {boolean} [canMarkGroup]
  * @property {boolean} [exceptionSaved]
+ * @property {boolean} [graffitiPhoto]
  * @property {"selected"} [deletionMode]
  * @property {string} description
  * @property {import("../state/pending-deletions.js").DeletedProblem[]} [deletionTargets]
@@ -38,6 +39,7 @@ import { t } from "../i18n/i18n.js";
  */
 export function problemFromCard(card) {
   return {
+    graffitiPhoto: card.getAttribute("data-graffiti-photo") != null,
     itemId: card.getAttribute("data-item-id") || "",
     checkId: card.getAttribute("data-check-id") || "",
     artifactId: card.getAttribute("data-artifact-id") || "",

@@ -1943,6 +1943,7 @@
   "analysis.deleteDialog.selectedAvailable": "Puede eliminar solo esta tarjeta. Las demás tarjetas permanecerán.",
   "analysis.deleteDialog.selectedDelete": "Eliminar solo esta tarjeta",
   "analysis.deleteDialog.selectedText": "Solo se eliminará esta tarjeta. Las demás tarjetas permanecerán.",
+  "analysis.deleteDialog.text": "Se eliminará esta tarjeta. Durante unos instantes podrás deshacer la eliminación desde la notificación.",
   "analysis.deleteDialog.titleFor": "¿Eliminar \"{title}\"?",
   "analysis.editDialog.descriptionLabel": "Descripción",
   "analysis.editDialog.discard": "Descartar",

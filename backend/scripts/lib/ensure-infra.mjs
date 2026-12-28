@@ -183,6 +183,7 @@ export const TABLE_SCHEMA = {
 export async function ensureLocalInfra() {
   // Match dev for both local API and worker, including older .env.local files.
   process.env.EXCEPTION_MODE ??= "active";
+  process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND ??= "3";
   const tableName = process.env.DYNAMO_TABLE;
   const queueUrl = process.env.SQS_QUEUE_URL;
   const uploadBucket = process.env.S3_UPLOAD_BUCKET;

@@ -1943,6 +1943,7 @@
   "analysis.deleteDialog.selectedAvailable": "Maaari mong tanggalin ang card na ito lamang. Mananatili ang ibang mga card.",
   "analysis.deleteDialog.selectedDelete": "Tanggalin ang card na ito lamang",
   "analysis.deleteDialog.selectedText": "Ang card na ito lamang ang tatanggalin. Mananatili ang ibang mga card.",
+  "analysis.deleteDialog.text": "Tatanggalin ang card na ito. Maaari mong i-undo ang pagtanggal mula sa notification sa loob ng maikling panahon.",
   "analysis.deleteDialog.titleFor": "Burahin ang \"{title}\"?",
   "analysis.editDialog.descriptionLabel": "Paglalarawan",
   "analysis.editDialog.discard": "Itapon",

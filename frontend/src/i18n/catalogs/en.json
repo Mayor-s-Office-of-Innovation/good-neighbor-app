@@ -1943,6 +1943,7 @@
   "analysis.deleteDialog.selectedAvailable": "You can delete this card only. Other cards will stay.",
   "analysis.deleteDialog.selectedDelete": "Delete this card only",
   "analysis.deleteDialog.selectedText": "Only this card will be deleted. Other cards will stay.",
+  "analysis.deleteDialog.text": "This card will be deleted. You can briefly undo the deletion from the notification.",
   "analysis.deleteDialog.titleFor": "Delete \"{title}\"?",
   "analysis.editDialog.descriptionLabel": "Description",
   "analysis.editDialog.discard": "Discard",

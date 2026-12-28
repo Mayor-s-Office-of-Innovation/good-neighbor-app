@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { analysisDialogs } from "./analysis-results.templates.js";
+import {
+  analysisCards,
+  analysisDialogs,
+} from "./analysis-results.templates.js";
+import { problemFromCard } from "./analysis-problem-actions.js";
+import { prepareCardDeletion } from "./analysis-card-deletion.js";
+import { setDuplicateUiSite } from "../services/feature-flags.js";
+import * as exceptions from "./issue-exceptions.js";
 import { bindException } from "./issue-exceptions.js";
 import { t } from "../i18n/i18n.js";
 
@@ -356,3 +363,44 @@ it("clears either selection from the form without losing the note", () => {
   expect(save.disabled).toBe(true);
   expect(note.value).toBe("Mural");
 });
+
+it.each([
+  ["photo", "Litter", 0],
+  ["text", "Graffiti", 0],
+  ["photo", "Graffiti", 1],
+])(
+  "checks eligibility for %s evidence with %s only when applicable",
+  async (kind, category, calls) => {
+    const preview = vi
+      .spyOn(exceptions, "previewException")
+      .mockResolvedValue(null);
+    setDuplicateUiSite({ featureFlags: { issueExceptions: true } });
+    try {
+      const host = document.createElement("div");
+      const cards = analysisCards(
+        {
+          kind,
+          analysis: {
+            status: "analyzed",
+            conditions: [
+              { category, conditionId: "c", needsAnswer: { options: [] } },
+            ],
+            tasks: [],
+          },
+        },
+        "check",
+      );
+      host.innerHTML = cards.join("") + analysisDialogs();
+      const problem = problemFromCard(host.querySelector(".analysis-card"));
+      Object.assign(host, { _activeProblem: problem });
+      await prepareCardDeletion(host, problem);
+      expect(preview).toHaveBeenCalledTimes(calls);
+      expect(host.querySelector("#analysis-delete-copy").textContent).toBe(
+        t("analysis.deleteDialog.text"),
+      );
+    } finally {
+      preview.mockRestore();
+      setDuplicateUiSite(null);
+    }
+  },
+);

@@ -75,8 +75,8 @@ module "app" {
   environment                              = var.environment
   data_classification                      = var.data_classification
   bedrock_model_id                         = var.bedrock_model_id
-  duplicate_comparison_requests_per_second = 3
-  # Measured saturation of the shared 3/s gate; production keeps the module default.
+  duplicate_comparison_requests_per_second = 5
+  # Worker sizing was measured with the previous 3/s gate.
   duplicate_worker_maximum_concurrency = 20
   enable_duplicate_detection           = var.enable_duplicate_detection
   enable_policy_editor                 = var.enable_policy_editor

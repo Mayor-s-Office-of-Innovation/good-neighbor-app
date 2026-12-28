@@ -4,6 +4,7 @@ import {
   settleReview,
   originalFindings,
 } from "./site-rule-review.js";
+import { statusRecords } from "../domain/system-status.js";
 import { needsDuplicateJob } from "./duplicates/jobs.js";
 const send = vi.hoisted(() => vi.fn());
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -88,3 +89,28 @@ it("preserves accepted graffiti across a counter conflict", async () => {
     send.mock.calls[0][0].input.TransactItems,
   );
 });
+
+it.each([true, false])(
+  "counts a finding without a condition ID only in its final position (graffiti matched=%s)",
+  async (matched) => {
+    vi.stubEnv("EXCEPTION_MODE", "active");
+    vi.stubEnv("EXCEPTION_SITE_IDS", "");
+    const staged = stageReview(
+      { ...item, concerns: [wall, { category: "Litter", rating: 1 }] },
+      "demo",
+    );
+    const final = await settleReview(
+      "table",
+      "demo",
+      staged,
+      matched
+        ? [{ conditionId: "w", exceptionId: "e", exceptionVersion: 1 }]
+        : [],
+    );
+    if (!final) throw new Error("Missing settled analysis");
+    expect(statusRecords(staged)).toEqual([]);
+    expect(statusRecords(final).map((row) => row.issueId)).toEqual(
+      matched ? ["c:p:p-001-litter"] : ["c:p:w", "c:p:p-002-litter"],
+    );
+  },
+);

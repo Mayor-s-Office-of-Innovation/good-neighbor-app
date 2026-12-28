@@ -65,7 +65,7 @@ for (const kind of ["single", "duplicate", "group"]) {
       host.querySelector("#analysis-delete-dialog").showModal();
       await ready;
       return kind === "single"
-        ? ""
+        ? t("analysis.deleteDialog.text")
         : t(`analysis.deleteDialog.${kind}`, { count: 1 });
     }, kind);
     await expect(page.locator("#analysis-delete-copy")).toHaveText(expected);
