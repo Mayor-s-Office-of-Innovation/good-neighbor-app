@@ -15,6 +15,9 @@ const sqs = new SQSClient({});
  * @type {import("aws-lambda").DynamoDBStreamHandler}
  */
 export const handler = async (event) => {
+  // Bound optional delivery across the entire batch. Expired reviews are
+  // released by check reads and completion if this queue is unavailable.
+  let ruleBudgetMs = 2000;
   for (const record of event.Records) {
     const image = record.dynamodb?.NewImage;
     if (!image) continue;
@@ -26,6 +29,42 @@ export const handler = async (event) => {
       )
     );
     await projectStatus(item);
+    // The analysis row is a durable outbox. Only a new pending generation
+    // dispatches work. Never put photos, descriptions or rule text on SQS.
+    if (
+      item.siteRuleReview &&
+      process.env.SITE_RULES_QUEUE_URL &&
+      item.sk === `CHECK#${item.checkId}#ANALYSIS#${item.artifactId}` &&
+      (!record.dynamodb?.OldImage?.siteRuleReview ||
+        record.dynamodb.OldImage.analysisGeneration?.S !==
+          item.analysisGeneration)
+    ) {
+      const started = Date.now();
+      try {
+        if (ruleBudgetMs <= 0)
+          throw new Error("Site rule dispatch budget exhausted");
+        await sqs.send(
+          new SendMessageCommand({
+            QueueUrl: process.env.SITE_RULES_QUEUE_URL,
+            MessageBody: JSON.stringify({
+              type: "apply_site_rules",
+              siteId: item.pk.slice(5),
+              checkId: item.checkId,
+              artifactId: item.artifactId,
+              analysisGeneration: item.analysisGeneration,
+            }),
+          }),
+          { abortSignal: AbortSignal.timeout(ruleBudgetMs) },
+        );
+      } catch (error) {
+        console.warn({
+          event: "site_rules_enqueue_failed",
+          name: error instanceof Error ? error.name : "Unknown",
+        });
+      } finally {
+        ruleBudgetMs -= Math.max(0, Date.now() - started);
+      }
+    }
     // Optional proof delivery must never stall the shared stream or replay
     // unrelated revocations, media registrations or City submissions.
     try {

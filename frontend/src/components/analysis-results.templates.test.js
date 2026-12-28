@@ -1852,3 +1852,36 @@ it("distinguishes text, photo and unknown evidence in history", () => {
     "history-card__unknown",
   );
 });
+
+it("shows provisional cards without actions and overlays only matched findings", () => {
+  const review = {
+    conditionIds: ["wall"],
+    removed: ["wall"],
+    concerns: [
+      {
+        conditionId: "wall",
+        category: "Graffiti",
+        userFriendlyLabel: "Painted mural",
+        rating: 2,
+      },
+      {
+        conditionId: "paper",
+        category: "Litter",
+        userFriendlyLabel: "Discarded paper",
+        rating: 1,
+      },
+    ],
+  };
+  const evidence = item({
+    id: "a",
+    kind: "photo",
+    analysis: { status: "analyzing", ruleReview: review },
+  });
+  const markup = analysisResultsTray([evidence], "check");
+  expect(markup).toContain(t("card.ticker.applyingRules"));
+  expect(markup).toContain("status-ticker__spinner");
+  expect(markup).toContain(t("card.removedByRules"));
+  expect(markup.match(/class="analysis-card__updated"/g)).toHaveLength(1);
+  expect(markup).not.toContain("data-analysis-action=");
+  expect(problemSummary([evidence]).visible).toBe(2);
+});

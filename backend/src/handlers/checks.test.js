@@ -6,6 +6,12 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const enqueue = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../analysis/translate-enqueue.js", async (original) => ({
+  ...(await original()),
+  enqueueTranslateArtifact: enqueue,
+}));
+
 // Mock the Document Client so the handlers' writes hit a spy, not AWS.
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../db.js", () => ({ ddb: { send } }));
@@ -411,7 +417,6 @@ const textArtifactItem = (artifactId, placeId) => ({
  * @param {string} grade
  * @param {string} category
  * @param {number} rating
- * @returns {object}
  */
 const analyzedItem = (
   artifactId,
@@ -895,6 +900,48 @@ describe("completeCheck", () => {
     expect(items[0].Update.ExpressionAttributeValues[":grade"]).toBe("Good");
   });
 
+  it.each([false, true])(
+    "finishes directly only after the review deadline, expired=%s",
+    async (expired) => {
+      const analysis = analyzedItem(
+        "art_1",
+        "north",
+        "North",
+        "Good",
+        "Graffiti",
+        1,
+      );
+      send.mockResolvedValueOnce({
+        Items: [
+          headerItem(),
+          { ...artifactItem("art_1", "north"), analysisGeneration: "g" },
+          {
+            ...analysis,
+            checkId: "chk_01",
+            analysisGeneration: "g",
+            analysisId: "a",
+            concerns: [],
+            siteRuleReview: {
+              mode: "active",
+              expiresAt: Date.now() + (expired ? -1 : 60000),
+              entries: [{ index: 0, concern: analysis.concerns[0] }],
+            },
+          },
+        ],
+      });
+      const res = await invokeComplete(
+        completeEvent({ checkId: "chk_01", siteClaim: "site-1" }),
+      );
+      expect(res.statusCode).toBe(expired ? 200 : 409);
+      if (expired)
+        expect(JSON.parse(res.body)).toMatchObject({
+          issueCount: 1,
+          maxSeverity: 1,
+        });
+      else expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("409s (no write) when a registered artifact has no analysis yet", async () => {
     // Two photos registered, only one analyzed — the classic premature-complete
     // race. Must NOT fold a partial scorecard onto the header.
@@ -1196,6 +1243,72 @@ describe("getCheck", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "returns only provisional cards until the rule deadline, expired=%s",
+    async (expired) => {
+      enqueue.mockClear();
+      const concern = {
+        userFriendlyLabel: "Wall",
+        explanation: "Paint",
+        conditionId: "wall",
+        category: "Graffiti",
+        rating: 2,
+      };
+      const ids = {
+        checkId: "chk_01",
+        artifactId: "art_1",
+        analysisGeneration: "g",
+      };
+      send.mockResolvedValueOnce({
+        Items: [
+          { sk: "CHECK#chk_01", checkId: "chk_01", status: "in_progress" },
+          { ...ids, sk: "CHECK#chk_01#ART#north#art_1" },
+          {
+            ...ids,
+            sk: "CHECK#chk_01#ANALYSIS#art_1",
+            status: "analyzed",
+            analysisId: "a",
+            concerns: [],
+            siteRuleReview: {
+              entries: [{ index: 0, concern }],
+              mode: "active",
+              expiresAt: Date.now() + (expired ? -1 : 60000),
+            },
+          },
+        ],
+      });
+      const res = await /** @type {any} */ (
+        getCheck(
+          readEvent({ siteClaim: "site-1", checkId: "chk_01" }),
+          /** @type {any} */ ({}),
+          () => {},
+        )
+      );
+      const payload = JSON.parse(res.body);
+      if (expired) {
+        expect(payload.analyses[0].concerns).toEqual([concern]);
+        expect(payload.pendingReviews).toBeUndefined();
+        expect(send).toHaveBeenCalledTimes(4);
+        expect(send.mock.calls[2][0].input.UpdateExpression).toContain(
+          "ADD issueCount",
+        );
+        expect(send.mock.calls[3][0].input.UpdateExpression).toContain(
+          "SET maxSeverity",
+        );
+        expect(enqueue).toHaveBeenCalledWith(
+          expect.objectContaining({
+            artifactId: "art_1",
+            items: [{ user_friendly_label: "Wall", description: "Paint" }],
+          }),
+        );
+      } else {
+        expect(enqueue).not.toHaveBeenCalled();
+        expect(payload.analyses).toEqual([]);
+        expect(payload.pendingReviews[0].conditionIds).toEqual(["wall"]);
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
   it("splits the single query into header, artifacts, and analyses", async () => {
     send.mockResolvedValueOnce({
       Items: [

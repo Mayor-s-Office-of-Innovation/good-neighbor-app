@@ -25,6 +25,7 @@ import {
   isGraffiti,
   validRegion,
   selectionBounds,
+  selectionImage,
   siteKey,
   readRow,
   page,
@@ -254,15 +255,27 @@ export async function saveException(event) {
       ConditionExpression: "attribute_not_exists(sk)",
     },
   });
-  const [sealedPhoto, sealedThumb] = await Promise.all([
+  // Separate ciphertext row keeps each derivative below DynamoDB's 400 KiB limit.
+  const crop = b.region
+    ? Buffer.from((await selectionImage(jpeg, b.region)).base64, "base64")
+    : null;
+  const [sealedPhoto, sealedThumb, sealedCrop] = await Promise.all([
     sealImage(site, id, "jpeg", jpeg),
     sealImage(site, id, "thumbnail", thumbnail),
+    crop && crop.length <= 380000
+      ? sealImage(site, id, "selection", crop)
+      : null,
   ]);
+  const optionalCrop = sealedCrop
+    ? insert({ ...siteKey(site, "EXCEPTION_CROP#" + id), jpeg: sealedCrop })
+    : undefined;
   /** @type {any[]} */
   const writes = [
     insert(meta),
+    ...(!taskId && optionalCrop ? [optionalCrop] : []),
     insert({
       ...activeKey(site, meta),
+      ...(sealedCrop ? { preparedSelection: true } : {}),
       category: meta.category,
       exceptionId: id,
       version: 1,
@@ -323,7 +336,12 @@ export async function saveException(event) {
         mode: b.mode,
         expectedTaskIds: b.expectedTaskIds,
         groupVersion: b.groupVersion,
-        exception: { writes, operationId: id, updatedAt: task?.updatedAt },
+        exception: {
+          writes,
+          optionalCrop,
+          operationId: id,
+          updatedAt: task?.updatedAt,
+        },
       });
     } else {
       const next = {
@@ -470,6 +488,12 @@ export async function siteExceptions(event) {
                 },
               },
               { Delete: { TableName: table, Key: imageKey(site, id) } },
+              {
+                Delete: {
+                  TableName: table,
+                  Key: siteKey(site, "EXCEPTION_CROP#" + id),
+                },
+              },
               { Delete: { TableName: table, Key: activeKey(site, meta) } },
             ],
           }),

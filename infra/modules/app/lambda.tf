@@ -376,6 +376,7 @@ resource "aws_lambda_function" "worker" {
       S3_UPLOAD_BUCKET            = aws_s3_bucket.uploads.bucket
       S3_COMPLAINT_BUCKET         = aws_s3_bucket.complaints.bucket
       S3_COMPLIANCE_LETTER_BUCKET = aws_s3_bucket.compliance_letters.bucket
+      SITE_RULES_QUEUE_URL        = aws_sqs_queue.site_rules.url
       EXCEPTION_MODE              = var.exception_mode
       EXCEPTION_SITE_IDS          = join(",", sort(tolist(var.exception_site_ids)))
       EXCEPTION_KEY_ARN           = aws_kms_key.app.arn

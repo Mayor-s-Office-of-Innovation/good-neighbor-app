@@ -1,9 +1,5 @@
-import { exceptionMode } from "../analysis/exception-rollout.js";
-import {
-  candidatesForPhoto,
-  verifyPhoto,
-  applicationWrites,
-} from "../analysis/site-exceptions.js";
+import { stageReview } from "../analysis/site-rule-review.js";
+import { candidatesForPhoto } from "../analysis/site-exceptions.js";
 import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
@@ -27,7 +23,8 @@ import {
 //   - Idempotent: the ANALYSIS# write is conditional on the sort key, so a
 //     redelivered message can't create a second analysis or double-count.
 
-import { PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { bumpHeaderCounters } from "../analysis/analysis-publication.js";
+import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { getObjectBytes, setObjectTags } from "../s3.js";
@@ -40,7 +37,7 @@ import {
 import { readCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { adaptAssessment } from "../analysis/adapt-scorecard.js";
 import { getAnalyzerApiKey } from "../analysis/api-key.js";
-import { analysisKey, artifactKey, checkHeaderKey } from "../handlers/keys.js";
+import { analysisKey, artifactKey } from "../handlers/keys.js";
 import {
   enqueueTranslateArtifact,
   translateItemsFor,
@@ -123,65 +120,6 @@ function buildMetadata(msg) {
     latitude: hasCoordinates ? Number(msg.latitude) : 0,
     longitude: hasCoordinates ? Number(msg.longitude) : 0,
   };
-}
-
-/**
- * Nudge the CHECK header's in-progress counters after one artifact analyzes.
- * Best-effort only — `completeCheck` recomputes the authoritative roll-up from
- * every ANALYSIS# item — so a missing header (already completed/deleted) is
- * swallowed rather than dead-lettering an artifact that did analyze cleanly.
- * `issueCount` sums (the conditional ANALYSIS# write guarantees we reach here
- * at most once per artifact); `maxSeverity` is a running max, which DynamoDB
- * can't express in one update, so we raise it only when this photo exceeds the
- * current value and tolerate the no-op rejection.
- * @param {object} params
- * @param {string} params.dynamoTable
- * @param {string} params.siteId
- * @param {string} params.checkId
- * @param {number} params.incIssues
- * @param {number} params.maxSeverity
- * @returns {Promise<void>}
- */
-async function bumpHeaderCounters({
-  dynamoTable,
-  siteId,
-  checkId,
-  incIssues,
-  maxSeverity,
-}) {
-  const key = checkHeaderKey(siteId, checkId);
-  try {
-    if (incIssues > 0) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: dynamoTable,
-          Key: key,
-          UpdateExpression: "ADD issueCount :inc",
-          ConditionExpression: "attribute_exists(sk)",
-          ExpressionAttributeValues: { ":inc": incIssues },
-        }),
-      );
-    }
-    if (maxSeverity > 0) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: dynamoTable,
-          Key: key,
-          UpdateExpression: "SET maxSeverity = :sev",
-          ConditionExpression: "attribute_exists(sk) AND maxSeverity < :sev",
-          ExpressionAttributeValues: { ":sev": maxSeverity },
-        }),
-      );
-    }
-  } catch (err) {
-    // maxSeverity already >= this photo's, or the header is gone. Either way the
-    // authoritative counts land at complete; nothing to retry here.
-    if (
-      !(err instanceof Error && err.name === "ConditionalCheckFailedException")
-    ) {
-      throw err;
-    }
-  }
 }
 
 /**
@@ -451,7 +389,7 @@ async function analyzeArtifact(
   // time (e.g. a throttled UpdateItem) heals here. Never rejects.
   const references =
     normalizedBytes && !msg.text && msg.analysisGeneration
-      ? candidatesForPhoto(dynamoTable, msg.siteId)
+      ? candidatesForPhoto(dynamoTable, msg.siteId, true)
       : null;
   const thumbnailPromise =
     normalizedBytes && typeof msg.s3Key === "string"
@@ -536,16 +474,6 @@ async function analyzeArtifact(
   const analyzerLatencyMs = elapsedMs(analyzeStartedAt);
 
   const adapted = adaptAssessment(response);
-  const matches =
-    references && normalizedBytes
-      ? await verifyPhoto(
-          dynamoTable,
-          msg.siteId,
-          normalizedBytes,
-          adapted.concerns,
-          references,
-        )
-      : [];
   // A missing or failed lookup is a normal fallback to the site's address.
   const georeferencedAddress = await georeferencedAddressPromise;
 
@@ -577,68 +505,13 @@ async function analyzeArtifact(
     maxSeverity: adapted.maxSeverity,
     analyzedAt: new Date().toISOString(),
   };
+  const staged =
+    references && (await references).length
+      ? stageReview(item, msg.siteId)
+      : item;
   try {
     if (msg.analysisGeneration) {
-      if (matches.length) {
-        const active = exceptionMode(msg.siteId) === "active";
-        const concerns = adapted.concerns.filter(
-          (c) =>
-            !matches.some(
-              (/** @type {any} */ m) => m.conditionId === c.conditionId,
-            ),
-        );
-        const projected = active
-          ? {
-              ...item,
-              concerns,
-              appliedExceptions: matches,
-              issueCount: concerns.filter((c) => c.rating > 0).length,
-              maxSeverity: Math.max(0, ...concerns.map((c) => c.rating)),
-            }
-          : item;
-        const writes = applicationWrites(
-          dynamoTable,
-          msg.siteId,
-          item,
-          matches,
-        );
-        if (active)
-          writes.push({
-            Put: {
-              TableName: dynamoTable,
-              Item: {
-                pk: item.pk,
-                sk: "EXCEPTION_ORIGINAL#" + item.sk,
-                concerns: adapted.concerns.filter((c) => !concerns.includes(c)),
-              },
-            },
-          });
-        try {
-          await publishAnalysis(
-            dynamoTable,
-            msg,
-            projected,
-            "succeeded",
-            writes,
-          );
-          Object.assign(adapted, {
-            concerns: projected.concerns,
-            issueCount: projected.issueCount,
-            maxSeverity: projected.maxSeverity,
-          });
-        } catch (error) {
-          // A removal or stale reference must never strand the analysis lease.
-          // The generation fence also prevents replacing a committed result.
-          if (
-            !(error instanceof Error) ||
-            !["TransactionCanceledException", "ValidationException"].includes(
-              error.name,
-            )
-          )
-            throw error;
-          await publishAnalysis(dynamoTable, msg, item, "succeeded");
-        }
-      } else await publishAnalysis(dynamoTable, msg, item, "succeeded");
+      await publishAnalysis(dynamoTable, msg, staged, "succeeded");
     } else
       await ddb.send(
         new PutCommand({
@@ -683,6 +556,9 @@ async function analyzeArtifact(
   });
 
   await thumbnailPromise;
+
+  // The rule worker publishes the final counts and translations.
+  if (staged !== item) return;
 
   // 4. Hand the model-written text to the background translate worker so the
   //    locales the analyze call did not produce fill in (best-effort: a lost

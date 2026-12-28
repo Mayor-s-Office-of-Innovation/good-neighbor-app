@@ -192,8 +192,10 @@ export function footer({
   doneId = "done-check",
   doneLabel = t("check.footer.finish"),
 }) {
-  const active = items.some((item) =>
-    ["queued", "analyzing"].includes(item.analysis?.status),
+  const active = items.some(
+    (item) =>
+      !item.analysis?.ruleReview &&
+      ["queued", "analyzing"].includes(item.analysis?.status),
   );
   const failed = items.some((item) => item.analysis?.status === "failed");
   const waiting = items.some((item) => item.analysis?.status === "waiting");

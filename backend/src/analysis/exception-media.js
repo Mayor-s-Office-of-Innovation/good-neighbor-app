@@ -1,5 +1,5 @@
 // The single-table stream and raw PITR exports must only contain ciphertext.
-// Bind the two derivatives to their site, exception and purpose before writing.
+// Bind the stored images to their site, exception and purpose before writing.
 import {
   buildClient,
   CommitmentPolicy,

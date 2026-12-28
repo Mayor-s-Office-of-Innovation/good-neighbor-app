@@ -18,6 +18,16 @@ export function statusTicker(task, { history = false, now = Date.now() } = {}) {
     icon,
     count,
   });
+  if (task.pendingReview)
+    return state(
+      task.pendingReview === "rules"
+        ? "applyingRules"
+        : duplicateUiEnabled()
+          ? "checking"
+          : "preparing",
+      "muted",
+      "spinner",
+    );
   if (
     !history &&
     task.status !== "completed" &&

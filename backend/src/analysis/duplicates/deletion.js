@@ -208,7 +208,7 @@ export function checkDeletionSize(siteId, scope) {
     );
   if (scope.kind !== "group") return true;
 
-  // Saving adds three new records and four guards. The transaction merges
+  // Saving adds three required records and four guards. The transaction merges
   // guards already present in the duplicate proof, so count those only once.
   const { checkId, artifactId, conditionId } = scope.targets[0];
   const pointer = scope.proof.get(
@@ -227,7 +227,7 @@ export function checkDeletionSize(siteId, scope) {
 /** Commit all cards and their durable dismissal receipts together. Analyzer
  * evidence is retained: this is an app-owned dismissal, not an upstream rejection.
  * @param {string} table @param {string} siteId
- * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],groupVersion?:string,mode?:"selected",exception?:{writes:any[],operationId:string,updatedAt:string}}} input
+ * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],groupVersion?:string,mode?:"selected",exception?:{writes:any[],optionalCrop?:any,operationId:string,updatedAt:string}}} input
  */
 export async function deleteTaskGroup(table, siteId, input) {
   const clicked = await readTask(table, siteId, input.taskId);
@@ -451,6 +451,10 @@ export async function deleteTaskGroup(table, siteId, input) {
         ConditionCheck: { TableName: table, Key: key, ...condition },
       });
   }
+  // The crop is a cache. At the transaction limit the worker can still
+  // derive it from the encrypted reference and the saved rectangle.
+  if (input.exception?.optionalCrop && writes.length < 100)
+    writes.push(input.exception.optionalCrop);
   // DynamoDB's transaction limit: never partially delete a large group.
   if (writes.length > 100)
     throw conflict(

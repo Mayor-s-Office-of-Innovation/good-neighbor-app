@@ -333,7 +333,7 @@ export const faq = [
   {
     id: "FAQ-67",
     title: "Why did the app flag graffiti I marked as not an issue?",
-    text: "In future photo checks at the same site, the app will try not to flag the same unchanged markings again. If you drew a box, only markings inside it count. The rest of the photo helps identify the location. Even with “Use whole photo,” the app still checks for new tags, additions and other issues such as litter. A different angle, an unclear match or a finding that combines old and new marks can cause the app to flag it again.",
+    text: "“Applying site-specific rules” means the app is checking a photo against items your team marked as not an issue. If it finds a match, the card briefly shows “Removed due to site rules” and disappears. In future photo checks at the same site, the app will try not to flag the same unchanged markings again. If you drew a box, only markings inside it count. The rest of the photo helps identify the location. Even with “Use whole photo,” the app still checks for new tags, additions and other issues such as litter. A different angle, an unclear match or a finding that combines old and new marks can cause the app to flag it again.",
   },
   {
     id: "FAQ-68",

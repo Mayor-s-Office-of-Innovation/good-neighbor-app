@@ -6,11 +6,28 @@ flagging regardless of severity, safety flags or description. A combined save ha
 its previous behavior. The second screen shows the selected scope and the number
 of linked cards in progress and history. A changed group requires a fresh review.
 
+## Local comparison service
+
+For a checkout alongside `street-conditions-analysis` with dependencies installed,
+set `LOCAL_COMPARISON_AWS_PROFILE=default` in the ignored `.env.local` file.
+Use a development profile with Bedrock access. Run `aws login --profile default`
+when its session expires, then start `npm run dev`. The worker starts the sibling
+comparison server on loopback port 4189 with a fresh temporary key. Local storage
+credentials stay in the worker. The API and worker default to active locally.
+
+Alternatively configure `EXCEPTION_BASE_URL` and `EXCEPTION_API_KEY` together.
+When neither method is configured the local worker can reuse a configured
+`DUPLICATE_ANALYZER_BASE_URL` and `DUPLICATE_ANALYZER_API_KEY` pair. The regular
+photo analysis key cannot authorize comparisons. Without comparison credentials,
+saving remains available but automatic matching leaves findings visible.
+If the optional service fails to start, checks continue. Verify the sibling
+checkout, installed packages and availability of port 4189, then restart the worker.
+
 ## Deployment and rollback
 
 Deploy the analyzer comparison contract first. The app uses the existing
-comparison credential and endpoint. The analysis Lambda runs its own single
-request independently of duplicate queue scheduling. Capacity at the comparison
+comparison credential and endpoint. A DynamoDB stream dispatches pending photo reviews to the encrypted
+site-rules queue. Its dedicated Lambda runs up to four photos concurrently. Capacity at the comparison
 service is shared. The Terraform app module input `exception_mode` controls rollout
 through the normal CI promotion process. Both environments use `active`. Dev enables all sites. Production restricts access to the sites listed in `infra/environments/prod/terraform.tfvars`.
 Set `exception_site_ids` in the environment to restrict creation, management and
@@ -52,8 +69,8 @@ The site partition contains these records.
 | EXCEPTION_SHADOW# | Proposed matches excluded from published counts |
 | EXCEPTION_ORIGINAL# | Original suppressed findings for revision checks |
 
-The active image has no TTL. For boxed exceptions, the worker generates a temporary
-crop from the saved rectangle at comparison time. Only markings fully inside
+The active image has no TTL. For boxed exceptions, saving prepares an encrypted crop in a separate
+item. Removal deletes it. Older entries and oversized crops use on-demand cropping. Only markings fully inside
 the crop qualify. The full reference supplies location context only. An invalid
 crop never falls back to whole-photo matching. New, overlaid, ambiguous or mixed
 findings stay actionable. No additional photo is stored. In Lambda the AWS
@@ -71,10 +88,18 @@ After a database restore reconcile removals before enabling reference access.
 
 Automatic matching remains limited to single-photo graffiti findings with a
 stable ID, severity 1–3 and no safety warnings.
-The worker overlaps metadata lookup with analysis, then compares at most six
-eligible findings against the three newest active references in a single call.
-Older references outside this batch may be missed. Unverified findings remain
-actionable. The 24-second deadline includes preparation and one model call capped at 20 seconds. A positive
+The initial analysis checks for active graffiti entries and publishes read-only
+previews. Unrelated findings can enter duplicate matching immediately. The rule
+worker compares groups of up to six eligible findings against all active graffiti
+references in batches of three, with up to three requests in flight per photo.
+The shared 90-second budget allows one retry for throttling or transient gateway
+errors. The worker retries transaction conflicts up to three times while
+rechecking the deadline. The shared stream allows two seconds per batch for
+optional site rule delivery. After 120 seconds a check read or completion
+releases unresolved findings, updates counts and requests translations.
+Check for `site_rules_enqueue_failed`, queue age and the site-rules DLQ alarm
+if this recurs.
+Only retained findings enter guidance and duplicate matching. A positive
 requires separate marking and fixed landmark evidence, high confidence and no material change. Publication
 guards active versions and the analysis generation. A failed guard keeps the
 ordinary result. The published concerns drive check summaries, duplicate matching,

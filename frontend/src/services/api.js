@@ -852,7 +852,7 @@ export function getCaptureGuidance({ startedAt, checkId, signal, siteId }) {
  * base-table query. 404 → ApiError(status 404).
  * @param {string} checkId
  * @param {{signal?: AbortSignal, originSiteId?: string}} [options]
- * @returns {Promise<{ check: any, artifacts: any[], analyses: any[] }>}
+ * @returns {Promise<{ check: any, artifacts: any[], analyses: any[], pendingReviews?: any[] }>}
  */
 export function getCheck(checkId, options = {}) {
   return request("GET", `/v1/checks/${encodeURIComponent(checkId)}`, options);

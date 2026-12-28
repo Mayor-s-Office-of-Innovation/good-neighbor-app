@@ -181,6 +181,8 @@ export const TABLE_SCHEMA = {
  * @returns {Promise<{ tableName: string, queueUrl: string }>}
  */
 export async function ensureLocalInfra() {
+  // Match dev for both local API and worker, including older .env.local files.
+  process.env.EXCEPTION_MODE ??= "active";
   const tableName = process.env.DYNAMO_TABLE;
   const queueUrl = process.env.SQS_QUEUE_URL;
   const uploadBucket = process.env.S3_UPLOAD_BUCKET;

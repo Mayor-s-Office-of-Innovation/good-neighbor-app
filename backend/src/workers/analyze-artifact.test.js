@@ -407,7 +407,7 @@ describe("analyze-artifact worker", () => {
     const max = ddbSend.mock.calls[2][0];
     expect(max.input.UpdateExpression).toBe("SET maxSeverity = :sev");
     expect(max.input.ConditionExpression).toBe(
-      "attribute_exists(sk) AND maxSeverity < :sev",
+      "attribute_exists(sk) AND maxSeverity < :sev AND #status <> :completed",
     );
     expect(max.input.ExpressionAttributeValues[":sev"]).toBe(2);
 
@@ -1082,7 +1082,28 @@ it.each(["active", "mixed", "shadow", "removed", "timeout", "empty"])(
         .map(([cmd]) => cmd.input.TransactItems)
         .filter(Boolean)
         .at(-1);
-      const published = tx.at(-1).Put.Item;
+      let published = tx.at(-1).Put.Item;
+      expect(compare).not.toHaveBeenCalled();
+      if (scenario !== "empty") {
+        expect(published.siteRuleReview.entries[0].concern.conditionId).toBe(
+          "wall",
+        );
+        expect(
+          published.concerns.map((/** @type {any} */ c) => c.category),
+        ).toEqual(scenario === "mixed" ? ["Litter"] : []);
+        const { applySiteRules } = await import("./site-rules.js");
+        const job = { ...baseMsg, analysisGeneration: "g" };
+        ddbSend
+          .mockResolvedValueOnce({ Item: published })
+          .mockResolvedValueOnce({ Item: job });
+        await applySiteRules(job);
+        const final = ddbSend.mock.calls
+          .map(([cmd]) => cmd.input.TransactItems)
+          .filter(Boolean)
+          .at(-1);
+        published = final[1].Put.Item;
+        expect(published.siteRuleReview).toBeUndefined();
+      }
       expect(compare).toHaveBeenCalledTimes(scenario === "empty" ? 0 : 1);
       expect(published.grade).toBe("Fair");
       expect(
@@ -1107,3 +1128,12 @@ it.each(["active", "mixed", "shadow", "removed", "timeout", "empty"])(
     }
   },
 );
+
+it("drops a delayed rule job after a new generation replaces the analysis", async () => {
+  const { applySiteRules } = await import("./site-rules.js");
+  ddbSend.mockClear().mockResolvedValueOnce({
+    Item: { analysisGeneration: "new", siteRuleReview: { entries: [] } },
+  });
+  await applySiteRules({ ...baseMsg, analysisGeneration: "old" });
+  expect(ddbSend).toHaveBeenCalledTimes(1);
+});

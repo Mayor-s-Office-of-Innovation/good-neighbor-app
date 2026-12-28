@@ -111,6 +111,7 @@ const CLEAR_CHECK_ICON = "/clear-check-icon.webp";
 
 /**
  * @typedef {object} AnalysisState
+ * @property {{concerns:any[],conditionIds:string[],removed?:string[]}} [ruleReview]
  * @property {string} [status]
  * @property {string} [evidenceArtifactId]
  * @property {string} [artifactId]
@@ -618,6 +619,29 @@ function renderAnalysisCardEntries(
   }
   if (status === "waiting") {
     return [{ markup: waitingCard(item), createdAt: itemTime }];
+  }
+  const review = item.analysis?.ruleReview;
+  if (status === "analyzing" && review) {
+    return review.concerns
+      .filter((c) => c.rating > 0)
+      .map((c) => ({
+        createdAt: itemTime,
+        markup: completedEvidenceCard(item, sessionCheckId, {
+          title: displayCategory(c) || t("card.title.fallback"),
+          description: displayDescription({ ...c, description: c.explanation }),
+          categorySource: c,
+          conditionId: c.conditionId,
+          action: "",
+          includeEditDelete: false,
+          readOnly: true,
+          tickerTask: {
+            pendingReview: review.conditionIds.includes(c.conditionId)
+              ? "rules"
+              : "other",
+          },
+          removedByRules: review.removed?.includes(c.conditionId),
+        }),
+      }));
   }
   if (status !== "analyzed") {
     return [{ markup: pendingCard(item), createdAt: itemTime }];
@@ -1193,6 +1217,7 @@ function completedEvidenceCard(
     mediaPlaceholder = false,
     titleIsSentence = false,
     filingNote = "",
+    removedByRules = false,
   },
 ) {
   const callNumber =
@@ -1219,9 +1244,9 @@ function completedEvidenceCard(
   const heading = titleIsSentence ? title : sentenceCaseTitle(title);
   return html`
     <article
-      class="analysis-card analysis-card--done ${isNew
-        ? "analysis-card--new"
-        : "analysis-card--standard"}"
+      class="analysis-card analysis-card--done ${removedByRules
+        ? "analysis-card--removed "
+        : ""}${isNew ? "analysis-card--new" : "analysis-card--standard"}"
       data-item-id="${escapeAttr(item.id || "")}"
       data-check-id="${escapeAttr(checkId)}"
       data-artifact-id="${escapeAttr(artifactId)}"
@@ -1237,6 +1262,15 @@ function completedEvidenceCard(
       data-card-description="${escapeAttr(description)}"
       data-card-edit-description="${escapeAttr(editableDescription)}"
     >
+      ${removedByRules
+        ? html`<div role="status" class="analysis-card__updated">
+            <span class="analysis-card__updated-message"
+              ><wa-icon name="check" aria-hidden="true"></wa-icon>${escapeHtml(
+                t("card.removedByRules"),
+              )}</span
+            >
+          </div>`
+        : ""}
       <div class="analysis-card__panel">
         ${includeDelete
           ? html`<button
@@ -1567,6 +1601,12 @@ function actionLabel(kind) {
 export function problemSummary(items) {
   return items.reduce(
     (summary, item) => {
+      if (item.analysis?.status === "analyzing" && item.analysis.ruleReview) {
+        summary.visible += item.analysis.ruleReview.concerns.filter(
+          (c) => c.rating > 0,
+        ).length;
+        return summary;
+      }
       if (item.analysis?.status !== "analyzed") return summary;
       const { hiddenConditionIds, visibleTasks, visibleConditions } =
         visibleProblemSelection(item);

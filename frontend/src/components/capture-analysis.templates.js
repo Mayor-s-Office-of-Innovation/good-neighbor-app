@@ -7,6 +7,7 @@ import "./capture-analysis.css";
 
 /** @param {import("./analysis-results.templates.js").AnalysisItem} item */
 const isPending = (item) =>
+  !item.analysis?.ruleReview &&
   ["queued", "analyzing"].includes(item.analysis?.status);
 
 /** Decorative scanner is present only while this photo is pending. */
@@ -28,7 +29,12 @@ export function captureLabels(items) {
   const found = new Map();
   for (const item of items) {
     const { visibleConditions, visibleTasks } = visibleProblemSelection(item);
-    for (const record of [...visibleConditions, ...visibleTasks]) {
+    for (const record of [
+      ...visibleConditions,
+      ...visibleTasks,
+      ...(item.analysis?.ruleReview?.concerns.filter((c) => c.rating > 0) ??
+        []),
+    ]) {
       const category = matchCategory(record);
       if (category) found.set(category[1], category[0]);
     }

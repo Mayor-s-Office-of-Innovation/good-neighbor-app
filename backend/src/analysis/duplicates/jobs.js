@@ -34,6 +34,8 @@ export function analysisRevision(analysis) {
 export function needsDuplicateJob(previous, current) {
   return (
     current.status === "analyzed" &&
+    (!current.siteRuleReview ||
+      current.concerns?.some((/** @type {any} */ c) => c.rating > 0)) &&
     typeof current.checkId === "string" &&
     typeof current.artifactId === "string" &&
     (!previous || analysisRevision(previous) !== analysisRevision(current))

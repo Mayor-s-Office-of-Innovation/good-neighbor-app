@@ -239,8 +239,12 @@ export function verifiedMatches(concerns, candidates, result) {
 }
 
 /** @param {string} table @param {string} site */
-export function candidatesForPhoto(table, site) {
+export function candidatesForPhoto(table, site, probe = false) {
   if (!["active", "shadow"].includes(exceptionMode(site))) return null;
+  if (probe)
+    return page(table, site, "EXCEPTION_ACTIVE#Graffiti#", 1)
+      .then((r) => r.items)
+      .catch(() => []);
   return activeGraffiti(table, site).catch(() => []);
 }
 
@@ -263,23 +267,34 @@ async function activeGraffiti(table, site) {
   return refs;
 }
 
+/** @param {Row[]} concerns */
+export function reviewTargets(concerns) {
+  return concerns.filter(
+    (c) =>
+      eligibleForAutomaticMatch(c) &&
+      concerns.filter((other) => other.conditionId === c.conditionId).length ===
+        1,
+  );
+}
+
 const batchSize = 3;
 const parallelBatches = 3;
 
-/** @param {string} table @param {string} site @param {Buffer} bytes @param {Row[]} concerns @param {Promise<Row[]>} pending */
-export async function verifyPhoto(table, site, bytes, concerns, pending) {
-  const targets = concerns
-    .filter(
-      (c) =>
-        eligibleForAutomaticMatch(c) &&
-        concerns.filter((other) => other.conditionId === c.conditionId)
-          .length === 1,
-    )
-    .slice(0, 6);
+/** @param {string} table @param {string} site @param {Buffer} bytes @param {Row[]} concerns @param {Promise<Row[]>} pending
+ * @param {{deadlineMs?:number,attempts?:number}} [options] */
+export async function verifyPhoto(
+  table,
+  site,
+  bytes,
+  concerns,
+  pending,
+  options = {},
+) {
+  const targets = reviewTargets(concerns);
   if (!targets.length) return [];
   const start = Date.now();
   let candidateCount = 0;
-  const deadlineMs = 24000;
+  const deadlineMs = options.deadlineMs ?? 24000;
   const signal = AbortSignal.timeout(deadlineMs);
   // Index by batch so the newest verified reference wins regardless of response order.
   /** @type {Row[][]} */
@@ -305,16 +320,21 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
       content_type: "image/jpeg",
       base64: source.toString("base64"),
     };
+    // Bound concurrency across all condition chunks, not per chunk.
+    const batches = Math.ceil(refs.length / batchSize);
+    const jobs = batches * Math.ceil(targets.length / 6);
     let offset = 0;
     async function worker() {
-      while (offset < refs.length && !signal.aborted) {
-        const index = offset;
-        offset += batchSize;
+      while (offset < jobs && !signal.aborted) {
+        const job = offset++;
+        const index = (job % batches) * batchSize;
+        const first = Math.floor(job / batches) * 6;
         try {
           const matches = await compareBatch(
             refs.slice(index, index + batchSize),
+            targets.slice(first, first + 6),
           );
-          if (!signal.aborted) completed[index / batchSize] = matches;
+          if (!signal.aborted) completed[job] = matches;
         } catch (error) {
           if (!signal.aborted) logFailure(error);
         }
@@ -323,14 +343,14 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
     await Promise.all(
       Array.from(
         {
-          length: Math.min(parallelBatches, Math.ceil(refs.length / batchSize)),
+          length: Math.min(parallelBatches, jobs),
         },
         worker,
       ),
     );
 
-    /** @param {Row[]} refs */
-    async function compareBatch(refs) {
+    /** @param {Row[]} refs @param {Row[]} targets */
+    async function compareBatch(refs, targets) {
       const prepared = await Promise.allSettled(
         refs.map(async (ref) => {
           const media = await readRow(
@@ -344,6 +364,13 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
             "jpeg",
             media.jpeg,
           );
+          const crop =
+            ref.preparedSelection && ref.region != null
+              ? await readRow(
+                  table,
+                  siteKey(site, "EXCEPTION_CROP#" + ref.exceptionId),
+                )
+              : null;
           return {
             id: ref.exceptionId,
             image: {
@@ -351,7 +378,21 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
               base64: jpeg.toString("base64"),
             },
             ...(ref.region != null
-              ? { selection: await selectionImage(jpeg, ref.region) }
+              ? {
+                  selection: crop?.jpeg
+                    ? {
+                        content_type: "image/jpeg",
+                        base64: (
+                          await openImage(
+                            site,
+                            ref.exceptionId,
+                            "selection",
+                            crop.jpeg,
+                          )
+                        ).toString("base64"),
+                      }
+                    : await selectionImage(jpeg, ref.region),
+                }
               : {}),
             context: {
               conditions: [
@@ -388,7 +429,8 @@ export async function verifyPhoto(table, site, bytes, concerns, pending) {
           process.env.EXCEPTION_BASE_URL || getConfig().analyzerBaseUrl || "",
         apiKey,
         deadlineMs: Math.max(1, deadlineMs - (Date.now() - start)),
-        maxAttempts: 1,
+        attemptTimeoutMs: options.deadlineMs ? 40000 : 20000,
+        maxAttempts: options.attempts ?? 1,
       });
       const result = await compare({
         mode: "context",

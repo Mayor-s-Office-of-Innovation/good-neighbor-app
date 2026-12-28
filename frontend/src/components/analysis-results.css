@@ -1535,3 +1535,19 @@ html.wa-dark .analysis-error__illustration {
   font-size: var(--wa-font-size-s, 0.875rem);
   line-height: 1.6;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .analysis-card--removed {
+    overflow: hidden;
+    animation: site-rule-removal 250ms ease-in 1250ms forwards;
+  }
+  @keyframes site-rule-removal {
+    from {
+      max-height: 40rem;
+    }
+    to {
+      max-height: 0;
+      opacity: 0;
+    }
+  }
+}

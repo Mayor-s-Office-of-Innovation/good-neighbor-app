@@ -1,9 +1,14 @@
+import { startLocalSiteRules } from "./lib/local-site-rules.mjs";
+import { handler as applySiteRules } from "../src/workers/site-rules.js";
 import { handler as updateMediaThumbnail } from "../src/workers/update-media-thumbnail.js";
 import { handler as sf311Job } from "../src/workers/sf311-job.js";
 import { projectStatus, statusRecords } from "../src/domain/system-status.js";
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
+import process from "node:process";
+import console from "node:console";
+import { setTimeout } from "node:timers";
 import { expireComplianceTerms } from "../src/workers/expire-compliance-terms.js";
 // SQS → worker pump — the local stand-in for the Lambda event source mapping.
 // Long-polls ElasticMQ, wraps each message in an SQSEvent, invokes the SAME
@@ -72,6 +77,7 @@ export function createJobRunner(limit) {
 
 // Two at a time, like the insights-jobs Lambda's queue trigger.
 const insightsJobs = createJobRunner(2);
+const reviewJobs = createJobRunner(4);
 // A job runs for minutes, so a sooner retry would just be handed back again many times.
 const INSIGHTS_RETRY_SECONDS = 30;
 // The shared local queue hides a message for 30 s; past that a running job would be
@@ -114,6 +120,7 @@ export function pickHandler(body) {
   try {
     const msg = JSON.parse(body ?? "");
     if (msg?.insightsJob) return runInsightsJob;
+    if (msg?.type === "apply_site_rules") return applySiteRules;
     if (msg?.type === "update_media_thumbnail") return updateMediaThumbnail;
     if (msg?.type === "sf311_job") return sf311Job;
     if (msg?.type === "reconcile_site_revocation") {
@@ -225,7 +232,7 @@ async function dispatchPendingOutbox() {
       new ScanCommand({
         TableName: getConfig().dynamoTable,
         FilterExpression:
-          "(#status = :pending AND (#entityType = :revocation OR #entityType = :letter OR #entityType = :sf311)) OR (#entityType = :media AND attribute_not_exists(thumbS3Key))",
+          "attribute_exists(siteRuleReview) OR (#status = :pending AND (#entityType = :revocation OR #entityType = :letter OR #entityType = :sf311)) OR (#entityType = :media AND attribute_not_exists(thumbS3Key))",
         ExpressionAttributeNames: {
           "#status": "status",
           "#entityType": "entityType",
@@ -241,9 +248,9 @@ async function dispatchPendingOutbox() {
       }),
     );
     for (const item of result.Items ?? []) {
-      const mediaKey = `${item.pk}:${item.sk}`;
+      const mediaKey = `${item.pk}:${item.sk}:${item.analysisGeneration ?? ""}`;
       if (
-        item.entityType === "task_update_media" &&
+        (item.siteRuleReview || item.entityType === "task_update_media") &&
         thumbnailDispatched.has(mediaKey)
       )
         continue;
@@ -260,7 +267,7 @@ async function dispatchPendingOutbox() {
         /** @type {any} */ ({}),
         () => {},
       );
-      if (item.entityType === "task_update_media")
+      if (item.siteRuleReview || item.entityType === "task_update_media")
         thumbnailDispatched.add(mediaKey);
       console.log(`[worker] dispatched local outbox item ${item.sk}`);
     }
@@ -270,6 +277,7 @@ async function dispatchPendingOutbox() {
 
 let lastExpirySweep = 0;
 async function poll(queueUrl) {
+  process.env.SITE_RULES_QUEUE_URL = queueUrl;
   while (running) {
     try {
       if (Date.now() - lastExpirySweep > 60_000) {
@@ -317,6 +325,11 @@ export async function handleBatch(queueUrl, messages, insights = insightsJobs) {
   for (const msg of messages) {
     const handler = pickHandler(msg.Body);
     const task = () => handleMessage(queueUrl, msg, handler);
+    if (handler === applySiteRules) {
+      if (!reviewJobs.tryRun(() => hide(queueUrl, msg, 130).then(task)))
+        others.push(hide(queueUrl, msg, 5));
+      continue;
+    }
     // Insights jobs can run for minutes; photo analysis shouldn't wait behind them.
     if (handler !== runInsightsJob) others.push(task());
     // Like the Lambda trigger's maximum concurrency, which leaves extra jobs in the queue.
@@ -391,6 +404,7 @@ export async function handleMessage(queueUrl, msg, handler) {
 async function main() {
   applyLocalInsightsEnv();
   const { queueUrl } = await ensureLocalInfra();
+  await startLocalSiteRules();
   console.log(`[worker] polling ${queueUrl}`);
 
   const stop = (signal) => {
@@ -403,7 +417,7 @@ async function main() {
   await poll(queueUrl);
   // A job cut off mid-run would sit as running until its stall timeout.
   console.log("[worker] waiting for running Insights jobs…");
-  await insightsJobs.drain();
+  await Promise.all([insightsJobs.drain(), reviewJobs.drain()]);
   process.exit(0);
 }
 

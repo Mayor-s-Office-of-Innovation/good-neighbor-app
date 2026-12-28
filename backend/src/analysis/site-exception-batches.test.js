@@ -144,3 +144,36 @@ it("shares a deadline, keeping completed matches and leaving unfinished batches 
   expect(timeout).toHaveBeenCalledTimes(1);
   gate.resolve({});
 });
+
+it("uses the stored crop for each group of up to six findings", async () => {
+  send.mockResolvedValue({ Item: { jpeg: Buffer.from("fixture") } });
+  compare.mockResolvedValue({ decisions: [] });
+  const conditions = Array.from({ length: 7 }, (_, i) => ({
+    ...graffiti,
+    conditionId: "wall" + i,
+  }));
+  await verifyPhoto(
+    "table",
+    "demo",
+    await photo,
+    conditions,
+    Promise.resolve([
+      {
+        ...refs[0],
+        preparedSelection: true,
+        region: { x: 0, y: 0, width: 0.5, height: 0.5 },
+      },
+    ]),
+  );
+  expect(
+    compare.mock.calls.map(
+      ([request]) => request.source.context.conditions.length,
+    ),
+  ).toEqual([6, 1]);
+  expect(compare.mock.calls[0][0].candidates[0].selection.base64).toBe(
+    Buffer.from("image").toString("base64"),
+  );
+  expect(
+    send.mock.calls.some(([cmd]) => cmd.input.Key.sk === "EXCEPTION_CROP#r0"),
+  ).toBe(true);
+});

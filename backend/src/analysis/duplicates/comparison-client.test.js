@@ -448,3 +448,17 @@ it("does not retry throttled foreground exception verification", async () => {
   ).rejects.toThrow("429");
   expect(fetchImpl).toHaveBeenCalledOnce();
 });
+
+it("retries a transient gateway failure once for a background rule comparison", async () => {
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(body));
+  const pending = client(fetchImpl, { maxAttempts: 2 })({
+    ...request,
+    purpose: "exception_verification",
+  });
+  await vi.advanceTimersByTimeAsync(3000);
+  await expect(pending).resolves.toEqual(body);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});

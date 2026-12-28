@@ -266,12 +266,14 @@ async function waitForArtifactAnalysis(
   checkId,
   artifactId,
   {
+    onReview = undefined,
     timeoutMs = POLL_TIMEOUT_MS,
     intervalMs = POLL_INTERVAL_MS,
     originSiteId = undefined,
   } = {},
 ) {
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
+  let reviewId;
   return pollCheck(
     checkId,
     getCheck,
@@ -288,6 +290,17 @@ async function waitForArtifactAnalysis(
           analysis.analysisGeneration === artifact.analysisGeneration)
       )
         return analysis;
+      const preview = last.pendingReviews?.find(
+        (r) =>
+          r.artifactId === artifactId &&
+          r.analysisGeneration === artifact?.analysisGeneration,
+      );
+      if (preview && preview.analysisId !== reviewId) {
+        reviewId = preview.analysisId;
+        // The rule worker has a separate budget after image analysis.
+        deadline = Math.max(deadline, Date.now() + 135000);
+        onReview?.(preview);
+      }
       if (Date.now() >= deadline) {
         throw new ApiError(`Analysis still processing for ${artifactId}`, {
           body: { code: "analyses_pending", artifactId },
@@ -572,6 +585,10 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
     (await withLeg("analyze", () =>
       observePhotoStage("analyze", telemetry, () =>
         waitForArtifactAnalysis(checkId, artifactId, {
+          onReview: (preview) => {
+            if (itemById(itemId)?.analysis?.artifactId === artifactId)
+              updateItemAnalysis(itemId, { ruleReview: preview });
+          },
           originSiteId: checkWithItem(itemId)?.siteId,
         }),
       ),
@@ -601,6 +618,14 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
   }
 
   const recovery = itemById(itemId)?.analysis?.recovery;
+  const preview = itemById(itemId)?.analysis?.ruleReview;
+  const removed =
+    analysis.appliedExceptions?.map((match) => match.conditionId) || [];
+  let animation;
+  if (preview && preview.analysisId === analysis.analysisId && removed.length) {
+    updateItemAnalysis(itemId, { ruleReview: { ...preview, removed } });
+    animation = new Promise((resolve) => setTimeout(resolve, 1500));
+  }
   updateItemAnalysis(itemId, {
     sourceAnalysis: analysis,
     recovery: {
@@ -619,8 +644,16 @@ async function evaluateArtifact(checkId, itemId, artifactId) {
       ),
     ),
   );
+  if (animation) {
+    await animation;
+    if (
+      itemById(itemId)?.analysis?.ruleReview?.analysisId !== analysis.analysisId
+    )
+      return;
+  }
   updateItemAnalysis(itemId, {
     status: "analyzed",
+    ruleReview: undefined,
     repairingRegistration: undefined,
     recovery: undefined,
     artifactId,
@@ -1234,6 +1267,7 @@ async function run(itemId, manual = false) {
         ),
       );
       updateItemAnalysis(itemId, {
+        ruleReview: undefined,
         sourceAnalysis: undefined,
         serverGeneration: undefined,
         restartRequestId: undefined,

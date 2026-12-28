@@ -65,7 +65,11 @@ export function createComparisonClient({
       const retryAfter = response.headers.get("retry-after");
       // Release rejected bodies/connections without parsing or logging narratives.
       await response.body?.cancel();
-      if (response.status !== 429 || attempt === maxAttempts - 1)
+      const retryable =
+        response.status === 429 ||
+        (request.purpose === "exception_verification" &&
+          [502, 503, 504].includes(response.status));
+      if (!retryable || attempt === maxAttempts - 1)
         throw new Error(`Comparison HTTP ${response.status}`);
       let requestedDelay = 0;
       if (retryAfter) {
