@@ -137,7 +137,7 @@
     }
   ],
   "dependencies": {
-    "@awesome.me/webawesome": "^3.11.0"
+    "@awesome.me/webawesome": "^3.16.0"
   },
   "devDependencies": {
     "@eslint/js": "9.9.1",
