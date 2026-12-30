@@ -1696,6 +1696,10 @@ export const analysisDialogs = () => html`
     aria-describedby="analysis-delete-copy"
   >
     <form class="analysis-dialog__card" method="dialog">
+      <div class="analysis-delete-loading" role="status">
+        <wa-spinner aria-hidden="true"></wa-spinner>
+        ${escapeHtml(t("analysis.deleteDialog.loading"))}
+      </div>
       <div class="analysis-dialog__copy">
         <h2 class="analysis-dialog__title" id="analysis-delete-title"></h2>
         <p class="analysis-dialog__text" id="analysis-delete-copy"></p>

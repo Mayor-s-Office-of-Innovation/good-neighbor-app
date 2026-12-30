@@ -301,7 +301,6 @@ export function bindException(dialog, problem, result) {
   const find = (s) => dialog.querySelector(s);
   const confirm = find("#analysis-delete-confirm"),
     cancel = find('.analysis-dialog__actions button[type="submit"]'),
-    selected = find("[data-delete-selected]"),
     copy = find("#analysis-delete-copy"),
     title = find("h2"),
     error = find("#analysis-delete-error");
@@ -322,8 +321,8 @@ export function bindException(dialog, problem, result) {
   };
   const fullTargets = problem.deletionTargets;
   const group = problem.scopeKind === "group";
-  const fallback = selected && confirm.disabled;
-  if (selected && !group && !fallback) selected.hidden = true;
+  const oversized = group && problem.canMarkGroup === false;
+  const selectedOnly = oversized || problem.deletionMode === "selected";
   editor.innerHTML = `<div data-draw hidden><p>${label("definition")}</p></div>
     <div class="area-preview">${frame(result.image)}
       <button type="button" class="btn-area-launch" data-select-area hidden><strong><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 7V2h5m6 0h5v5m0 6v5h-5m-6 0H2v-5"/></svg><b>${label("tap")}</b></strong></button>
@@ -367,15 +366,6 @@ export function bindException(dialog, problem, result) {
   flag.dataset.flag = "";
   flag.textContent = t("exceptions.flag");
   confirm.after(flag);
-  const flagGroup =
-    group && problem.canMarkGroup !== false
-      ? /** @type {HTMLButtonElement} */ (flag.cloneNode(false))
-      : null;
-  if (flagGroup) {
-    flagGroup.textContent = t("exceptions.flagGroup");
-    flag.after(flagGroup);
-  }
-  if (group) confirm.textContent = t("exceptions.group");
   const back = document.createElement("button");
   back.type = "button";
   const header = document.createElement("header");
@@ -402,32 +392,14 @@ export function bindException(dialog, problem, result) {
     !signal.aborted && dialog.open && dialog.contains(editor);
   let reviewing = false,
     busy = false,
-    selectedOnly = false,
     attempt;
-  flag.onclick = () => {
-    selectedOnly = Boolean(
-      group || fallback || problem.deletionMode === "selected",
-    );
-    step(true);
-  };
-  if (flagGroup)
-    flagGroup.onclick = () => {
-      selectedOnly = false;
-      step(true);
-    };
+  flag.onclick = () => step(true);
   function step(next) {
-    if (next) {
-      // Selected-only may have been chosen after the preview finished.
-      initial.button = confirm.textContent;
-      initial.disabled = confirm.disabled;
-      initial.hidden = confirm.hidden;
-    }
     reviewing = next;
     editor.classList.toggle("review", next);
     confirm.classList.toggle("analysis-dialog__button--danger", !next);
     confirm.classList.toggle("analysis-dialog__button--ink", next);
     flag.hidden = next;
-    if (flagGroup) flagGroup.hidden = next;
     find("[data-select-area]").hidden = !next;
 
     review.hidden = !next;
@@ -439,7 +411,6 @@ export function bindException(dialog, problem, result) {
       body.scrollTop = 0;
     } else leaveReview();
     cancel.hidden = next;
-    if (selected) selected.hidden = next || (!group && !fallback);
     confirm.hidden = next ? false : initial.hidden;
     confirm.disabled = next ? region() === undefined : initial.disabled;
     title.textContent = next ? t("exceptions.flag") : initial.title;
@@ -448,7 +419,11 @@ export function bindException(dialog, problem, result) {
     if (next) {
       confirm.textContent = t("exceptions.save");
       const targets = selectedOnly ? [] : fullTargets || [];
-      find("[data-summary]").hidden = targets.length <= 1;
+      find("[data-summary]").hidden = !oversized && targets.length <= 1;
+      if (oversized)
+        find("[data-summary]").textContent = t(
+          "analysis.deleteDialog.selectedText",
+        );
       if (targets.length > 1) {
         const overrides = readTaskStatusOverrides();
         const now = new Date();
@@ -486,7 +461,6 @@ export function bindException(dialog, problem, result) {
       editor.remove();
       leaveReview();
       flag.remove();
-      flagGroup?.remove();
       cancel.hidden = false;
       copy.hidden = false;
       confirm.hidden = false;
@@ -508,8 +482,7 @@ export function bindException(dialog, problem, result) {
       e.stopImmediatePropagation();
       if (region() === undefined) return;
       const targets = selectedOnly
-        ? (problem.selectedTargets ??
-          problem.deletionTargets?.filter((t) => t.taskId === problem.taskId))
+        ? fullTargets?.filter((t) => t.taskId === problem.taskId)
         : fullTargets;
       const payload = {
         ...source(problem),

@@ -5,7 +5,10 @@ import {
   analysisDialogs,
 } from "./analysis-results.templates.js";
 import { problemFromCard } from "./analysis-problem-actions.js";
-import { prepareCardDeletion } from "./analysis-card-deletion.js";
+import {
+  openCardDeletion,
+  prepareCardDeletion,
+} from "./analysis-card-deletion.js";
 import { setDuplicateUiSite } from "../services/feature-flags.js";
 import * as exceptions from "./issue-exceptions.js";
 import { bindException } from "./issue-exceptions.js";
@@ -70,16 +73,13 @@ it("shows Cancel only on the first deletion screen and restores it on close", ()
   expect(cancel.hidden).toBe(false);
 });
 
-it("keeps group review separate from selected-only deletion after Back", () => {
+it("keeps one group action and restores its count after Back", () => {
   const host = document.createElement("div");
   host.innerHTML = analysisDialogs();
   const dialog = host.querySelector("#analysis-delete-dialog");
   const confirm = /** @type {HTMLButtonElement} */ (
     dialog.querySelector("#analysis-delete-confirm")
   );
-  const selected = document.createElement("button");
-  selected.dataset.deleteSelected = "";
-  confirm.before(selected);
   const targets = [
     { taskId: "root", status: "open" },
     { taskId: "other", status: "completed" },
@@ -89,15 +89,13 @@ it("keeps group review separate from selected-only deletion after Back", () => {
     deletionTargets: targets,
     deletionMode: "",
   };
+  confirm.textContent = t("analysis.deleteDialog.deleteAll", { count: 2 });
   bindException(dialog, problem, { eligible: true, image: "about:blank" });
-  problem.deletionTargets = targets.slice(0, 1);
-  problem.deletionMode = "selected";
-  selected.remove();
-  confirm.textContent = t("analysis.deleteDialog.selectedDelete");
   const flags = /** @type {NodeListOf<HTMLButtonElement>} */ (
     dialog.querySelectorAll("[data-flag]")
   );
-  flags[1].click();
+  expect(flags).toHaveLength(1);
+  flags[0].click();
   expect(dialog.querySelector("[data-summary]").textContent).toBe(
     t("exceptions.count", { count: 2, progress: 0, history: 1 }),
   );
@@ -105,8 +103,10 @@ it("keeps group review separate from selected-only deletion after Back", () => {
     dialog.querySelector("[data-exception-back]")
   );
   back.click();
-  expect(confirm.textContent).toBe(t("analysis.deleteDialog.selectedDelete"));
-  expect(problem.deletionTargets).toHaveLength(1);
+  expect(confirm.textContent).toBe(
+    t("analysis.deleteDialog.deleteAll", { count: 2 }),
+  );
+  expect(problem.deletionTargets).toHaveLength(2);
 });
 
 it("counts linked cards in the same tabs as Home", () => {
@@ -137,7 +137,8 @@ it("counts linked cards in the same tabs as Home", () => {
   const flags = /** @type {NodeListOf<HTMLButtonElement>} */ (
     dialog.querySelectorAll("[data-flag]")
   );
-  flags[1].click();
+  expect(flags).toHaveLength(1);
+  flags[0].click();
   expect(dialog.querySelector("[data-summary]").textContent).toBe(
     t("exceptions.count", { count: 5, progress: 2, history: 2 }),
   );
@@ -231,8 +232,16 @@ it("keeps individual marking and ordinary deletion when a combined group save is
     t("exceptions.flag"),
   );
   expect(
-    dialog.querySelector("#analysis-delete-confirm:not([hidden])")?.textContent,
-  ).toBe(t("exceptions.group"));
+    dialog
+      .querySelector("#analysis-delete-confirm:not([hidden])")
+      ?.textContent.trim(),
+  ).toBe(t("common.delete"));
+  /** @type {HTMLButtonElement} */ (
+    dialog.querySelector("[data-flag]")
+  ).click();
+  expect(dialog.querySelector("[data-summary]").textContent).toBe(
+    t("analysis.deleteDialog.selectedText"),
+  );
 });
 
 function touchEditor() {
@@ -395,10 +404,40 @@ it.each([
       Object.assign(host, { _activeProblem: problem });
       await prepareCardDeletion(host, problem);
       expect(preview).toHaveBeenCalledTimes(calls);
-      expect(host.querySelector("#analysis-delete-copy").textContent).toBe(
-        t("analysis.deleteDialog.text"),
-      );
+      expect(host.querySelector("#analysis-delete-copy").textContent).toBe("");
     } finally {
+      preview.mockRestore();
+      setDuplicateUiSite(null);
+    }
+  },
+);
+
+it.each([true, false])(
+  "waits for the graffiti preview before revealing actions (eligible %s)",
+  async (eligible) => {
+    const preview = vi
+      .spyOn(exceptions, "previewException")
+      .mockImplementation(async () => {
+        expect(dialog.getAttribute("aria-busy")).toBe("true");
+        return { eligible, image: "about:blank", site: "fixture" };
+      });
+    const host = document.createElement("div");
+    host.innerHTML = analysisDialogs();
+    const dialog = host.querySelector("dialog");
+    const problem = { graffitiPhoto: true };
+    Object.assign(host, { _activeProblem: problem });
+    setDuplicateUiSite({ featureFlags: { issueExceptions: true } });
+    try {
+      openCardDeletion(host, problem, dialog);
+      expect(dialog.open).toBe(true);
+      expect(dialog.getAttribute("aria-busy")).toBe("true");
+      await vi.waitFor(() =>
+        expect(dialog.hasAttribute("aria-busy")).toBe(false),
+      );
+      expect(preview).toHaveBeenCalledOnce();
+      expect(Boolean(dialog.querySelector("[data-flag]"))).toBe(eligible);
+    } finally {
+      dialog.close();
       preview.mockRestore();
       setDuplicateUiSite(null);
     }

@@ -86,9 +86,7 @@ export function stageDeletion(problem, commit) {
         }[error?.body?.code];
         showDeleteErrorToast(
           key && problem.deletionMode !== "selected"
-            ? t(`analysis.deleteDialog.${key}`) +
-                " " +
-                t("analysis.deleteDialog.selectedAvailable")
+            ? t(`analysis.deleteDialog.${key}`)
             : undefined,
         );
       } finally {

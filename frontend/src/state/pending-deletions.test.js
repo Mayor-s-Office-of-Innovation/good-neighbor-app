@@ -132,7 +132,7 @@ it("hides and restores every group member together on Undo or failed save", asyn
   silence.mockRestore();
 });
 
-it("restores a changed group and tells the user about selected-card deletion", async () => {
+it("restores a changed group and asks for a fresh review", async () => {
   const { getToasts } = await import("./toasts.js");
   const { t } = await import("../i18n/i18n.js");
   while (getToasts().length) for (const toast of getToasts()) toast.close(true);
@@ -151,9 +151,7 @@ it("restores a changed group and tells the user about selected-card deletion", a
     await pending.save();
     expect(isTaskPendingDeletion({ taskId: selected.taskId })).toBe(false);
     const toast = getToasts().at(-1);
-    expect(toast.message).toContain(
-      t("analysis.deleteDialog.selectedAvailable"),
-    );
+    expect(toast.message).toContain(t("analysis.deleteDialog.groupChanged"));
     toast.close(true);
   } finally {
     log.mockRestore();

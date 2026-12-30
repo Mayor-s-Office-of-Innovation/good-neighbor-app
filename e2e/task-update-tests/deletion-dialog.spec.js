@@ -18,6 +18,7 @@ for (const kind of ["single", "duplicate", "group"]) {
                 artifactId: "artifact",
                 conditionId: "condition",
               },
+              ...(kind === "group" ? [{ taskId: "child" }] : []),
             ],
           },
         },
@@ -65,8 +66,8 @@ for (const kind of ["single", "duplicate", "group"]) {
       host.querySelector("#analysis-delete-dialog").showModal();
       await ready;
       return kind === "single"
-        ? t("analysis.deleteDialog.text")
-        : t(`analysis.deleteDialog.${kind}`, { count: 1 });
+        ? ""
+        : t(`analysis.deleteDialog.${kind}`, { count: 2 });
     }, kind);
     await expect(page.locator("#analysis-delete-copy")).toHaveText(expected);
     const confirm = page.locator("#analysis-delete-confirm");
@@ -103,9 +104,7 @@ for (const code of [
   "already_deleted",
   "verified_group",
 ]) {
-  test(`selected-card deletion remains available when group scope fails: ${code}`, async ({
-    page,
-  }) => {
+  test(`deletion respects the verified scope: ${code}`, async ({ page }) => {
     const writes = /** @type {any[]} */ ([]);
     await page.route("**/v1/**", async (route) => {
       if (route.request().method() === "POST") {
@@ -215,19 +214,26 @@ for (const code of [
       expect(writes).toHaveLength(0);
       return;
     }
-    if (code === "verified_group") await expect(confirm).toBeEnabled();
-    else await expect(confirm).toBeDisabled();
-    const fallback = page.locator("[data-delete-selected]");
-    await expect(fallback).toBeEnabled();
-    await fallback.focus();
-    await page.keyboard.press("Enter");
-    await expect(confirm).toBeFocused();
+    await expect(page.locator("[data-delete-selected]")).toHaveCount(0);
+    if (
+      !["verified_group", "matching_pending", "matching_unavailable"].includes(
+        code,
+      )
+    ) {
+      await expect(confirm).toBeDisabled();
+      expect(writes).toHaveLength(0);
+      return;
+    }
+    const group = code === "verified_group";
     await expect(confirm).toBeEnabled();
-    await expect(page.locator("#analysis-delete-copy")).toHaveText(
-      await page.evaluate(async () => {
+    await expect(confirm).toHaveText(
+      await page.evaluate(async (group) => {
         const path = "/src/i18n/i18n.js";
-        return (await import(path)).t("analysis.deleteDialog.selectedText");
-      }),
+        const { t } = await import(path);
+        return group
+          ? t("analysis.deleteDialog.deleteAll", { count: 2 })
+          : t("analysis.deleteDialog.selectedDelete");
+      }, group),
     );
     await expect(page.locator("#analysis-delete-dialog")).toHaveCSS(
       "opacity",
@@ -245,8 +251,8 @@ for (const code of [
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toMatchObject({
       taskId: "root",
-      deletionMode: "selected",
-      deletionTaskIds: ["root"],
+      deletionTaskIds: group ? ["root", "sibling"] : ["root"],
     });
+    expect(writes[0].deletionMode).toBe(group ? undefined : "selected");
   });
 }

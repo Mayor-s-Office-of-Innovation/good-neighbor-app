@@ -624,6 +624,34 @@ html.wa-dark .analysis-card__category--dark {
   gap: 0.25rem;
 }
 
+#analysis-delete-dialog:not([aria-busy]) .analysis-delete-loading,
+#analysis-delete-dialog[aria-busy] .analysis-dialog__copy,
+#analysis-delete-dialog[aria-busy]
+  .analysis-dialog__actions
+  > button:not([type="submit"]) {
+  display: none;
+}
+
+/* Fast previews go straight from the backdrop to the complete dialog. */
+#analysis-delete-dialog[aria-busy] > form {
+  animation: show-delete-loading 180ms step-end;
+}
+
+@keyframes show-delete-loading {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.analysis-delete-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 #analysis-delete-title {
   text-wrap: wrap;
   overflow-wrap: anywhere;
