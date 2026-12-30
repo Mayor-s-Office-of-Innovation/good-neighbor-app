@@ -14,7 +14,7 @@ export const LOOKBACK_MS = 72 * 60 * 60 * 1000;
 /** @typedef {{conditionId:string,status:string,possibleDuplicate:boolean|null,duplicateOf:{observationId:string,conditionId:string,revision:string}|null,matchStrength:string|null,originalIssue?:{observationId:string,conditionId:string,revision:string}|null,originalLookupState?:string,assessmentOutcome?:string,failedCandidateCount?:number}} ConditionOutcome */
 /** @typedef {{status?:"partial",failed_candidates?:{candidate_id:string,reason:string,attempts:number}[],comparisons:Comparison[],comparison_version:string,model:{model_id:string}}} ComparisonResponse */
 /** @typedef {{id:string,image?:{content_type:string,base64:string},context?:{conditions:Condition[],description?:string,observedAt?:string,generatedAt?:string,capturedAt?:string,location?:object,visualAssessment?:Comparison}}} Evidence */
-/** @typedef {{mode:string,purpose?:"visual_verification",output?:"compact",source:Evidence,candidates:Evidence[]}} ComparisonRequest */
+/** @typedef {{mode:string,purpose?:"visual_verification"|"exception_verification",output?:"compact",source:Evidence,candidates:Evidence[]}} ComparisonRequest */
 /** @typedef {(request:ComparisonRequest)=>Promise<ComparisonResponse>} Compare */
 
 /**

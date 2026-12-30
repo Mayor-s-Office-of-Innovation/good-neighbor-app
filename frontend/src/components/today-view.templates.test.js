@@ -1,3 +1,4 @@
+import { setDuplicateUiSite } from "../services/feature-flags.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { t } from "../i18n/i18n.js";
@@ -28,6 +29,29 @@ describe("homeActions", () => {
 });
 
 describe("settingsMenu", () => {
+  it.each([true, false])(
+    "groups exceptions under Site management (admin %s)",
+    (adminAccess) => {
+      setDuplicateUiSite({ featureFlags: { issueExceptions: true } });
+      try {
+        const markup = settingsMenu({ open: true, adminAccess });
+        const start = markup.indexOf(
+          escapeHtml(t("today.settings.groupManagement")),
+        );
+        expect(start).toBeGreaterThan(-1);
+        const section = markup.slice(start, markup.indexOf("<hr", start));
+        expect(section).toContain('id="settings-exceptions"');
+        expect(section.includes('id="settings-site-admin"')).toBe(adminAccess);
+        expect(section.indexOf('id="settings-exceptions"')).toBeGreaterThan(
+          section.indexOf('id="settings-site-admin"'),
+        );
+        expect(section).not.toContain('id="settings-help"');
+      } finally {
+        setDuplicateUiSite(null);
+      }
+    },
+  );
+
   it("describes the menu with a non-interactive sibling release footer", () => {
     vi.stubEnv("VITE_RELEASE_VERSION", "v0.2.2");
     try {

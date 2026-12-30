@@ -75,8 +75,8 @@ module "app" {
   environment                              = var.environment
   data_classification                      = var.data_classification
   bedrock_model_id                         = var.bedrock_model_id
-  duplicate_comparison_requests_per_second = 3
-  # Measured saturation of the shared 3/s gate; production keeps the module default.
+  duplicate_comparison_requests_per_second = 5
+  # Worker sizing was measured with the previous 3/s gate.
   duplicate_worker_maximum_concurrency = 20
   enable_duplicate_detection           = var.enable_duplicate_detection
   enable_policy_editor                 = var.enable_policy_editor
@@ -85,6 +85,8 @@ module "app" {
   cloudwatch_omni_sso_permission_sets  = var.cloudwatch_omni_sso_permission_sets
   enable_auto_proof                    = var.enable_auto_proof
   auto_proof_site_ids                  = var.auto_proof_site_ids
+  exception_mode                       = var.exception_mode
+  exception_site_ids                   = var.exception_site_ids
   analyzer_base_url                    = "https://ipipaqh985.execute-api.us-east-1.amazonaws.com/dev"
   enable_311_submission                = true
   enable_311_async_filing              = true

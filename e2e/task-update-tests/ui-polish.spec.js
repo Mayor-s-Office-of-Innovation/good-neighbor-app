@@ -484,6 +484,7 @@ test("handoff has an app icon and enrollment errors stay centered without stale 
 }) => {
   await page.evaluate(async () => {
     const load = (/** @type {string} */ path) => import(path);
+    await load("/src/components/site-setup.js");
     const { handoffView } = await load("/src/components/app-root.templates.js");
     const { codeEntryView } = await load(
       "/src/components/site-setup.templates.js",

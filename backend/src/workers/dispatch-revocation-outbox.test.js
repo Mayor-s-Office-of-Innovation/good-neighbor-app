@@ -311,3 +311,56 @@ it("does not fail the shared stream when proof delivery fails", async () => {
     log.mockRestore();
   }
 });
+
+it("queues only identifiers for each new pending rule generation", async () => {
+  vi.stubEnv("SITE_RULES_QUEUE_URL", "https://sqs.example/rules");
+  const image = {
+    pk: { S: "SITE#demo" },
+    sk: { S: "CHECK#c#ANALYSIS#p" },
+    artifactId: { S: "p" },
+    checkId: { S: "c" },
+    analysisGeneration: { S: "g" },
+    siteRuleReview: { M: { note: { S: "synthetic" } } },
+  };
+  await handler(
+    /** @type {any} */ ({
+      Records: [
+        { eventName: "INSERT", dynamodb: { NewImage: image } },
+        { eventName: "MODIFY", dynamodb: { NewImage: image, OldImage: image } },
+      ],
+    }),
+    /** @type {any} */ ({}),
+    () => {},
+  );
+  expect(sqsSend).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sqsSend.mock.calls[0][0].input.MessageBody)).toEqual({
+    type: "apply_site_rules",
+    siteId: "demo",
+    checkId: "c",
+    artifactId: "p",
+    analysisGeneration: "g",
+  });
+});
+
+it("continues revocation delivery after a site rule queue failure", async () => {
+  vi.stubEnv("SITE_RULES_QUEUE_URL", "https://sqs.example/rules");
+  sqsSend.mockRejectedValueOnce(new Error("queue unavailable"));
+  ddbSend
+    .mockResolvedValueOnce({ Item: { status: "pending" } })
+    .mockResolvedValueOnce({});
+  const batch = event({
+    pk: "SITE#demo",
+    sk: "CHECK#c#ANALYSIS#p",
+    checkId: "c",
+    artifactId: "p",
+    analysisGeneration: "g",
+    siteRuleReview: {},
+  });
+  batch.Records.push(...event().Records);
+  await handler(batch, /** @type {any} */ ({}), () => {});
+  expect(sqsSend.mock.calls[0][1].abortSignal).toBeInstanceOf(AbortSignal);
+  expect(sqsSend.mock.calls[1][0].input.QueueUrl).toBe(
+    "https://sqs.example/revocations",
+  );
+  expect(ddbSend.mock.calls[1][0]).toBeInstanceOf(UpdateCommand);
+});

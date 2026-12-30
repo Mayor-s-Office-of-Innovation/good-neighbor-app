@@ -1,9 +1,17 @@
+import { createHash } from "node:crypto";
 import { sf311Job } from "../guidance/sf311-job.js";
 import { duplicateForTask, siteReader } from "./links.js";
 import { evidenceCondition } from "./evidence-check.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../../db.js";
-import { taskKey, taskWorklistDateGsi } from "../../handlers/keys.js";
+import {
+  analysisKey,
+  artifactKey,
+  assessmentKey,
+  conditionKey,
+  taskKey,
+  taskWorklistDateGsi,
+} from "../../handlers/keys.js";
 import { conditionDeletionKey } from "../guidance/guidance-store.js";
 import { groupForTask, readTask } from "./group.js";
 
@@ -82,6 +90,7 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
     if (!task.checkId || !artifactId || !task.conditionId)
       throw conflict("Issue group has incomplete evidence; refresh and retry");
     return {
+      ...(members.length > 1 ? { status: task.status } : {}),
       taskId: String(task.taskId),
       originalTaskId: rootTaskId,
       checkId: String(task.checkId),
@@ -90,6 +99,19 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
     };
   });
   return {
+    // Bind the displayed progress/history counts to the reviewed member versions.
+    groupVersion:
+      targets.length > 1
+        ? createHash("sha256")
+            .update(
+              JSON.stringify(
+                members
+                  .map((t) => [t.taskId, t.status, t.updatedAt])
+                  .sort(([a], [b]) => a.localeCompare(b)),
+              ),
+            )
+            .digest("hex")
+        : undefined,
     kind: duplicate ? "duplicate" : targets.length > 1 ? "group" : "single",
     targets,
     members,
@@ -97,6 +119,33 @@ export async function deletionScope(table, siteId, clicked, knownGroup) {
     rootTaskId,
     proof,
   };
+}
+
+/** Include tab classification inputs only in the preview, never in deletion receipts.
+ * Targets and members are built in the same order by deletionScope.
+ * @param {Awaited<ReturnType<typeof deletionScope>>} scope
+ */
+export function deletionPreviewTargets(scope) {
+  if (scope.targets.length <= 1) return scope.targets;
+  return scope.targets.map((target, index) => {
+    const task = scope.members[index];
+    return {
+      ...target,
+      createdAt: task.createdAt || task.created_at,
+      updatedAt: task.updatedAt || task.updated_at,
+      completedAt: task.completedAt || task.completed_at,
+      resolvedAt: task.resolvedAt || task.resolved_at,
+      completionMethod: task.completionMethod,
+      appActionResults: (task.appActionResults ?? [])
+        .filter(
+          (/** @type {any} */ action) => action?.code === "create_311_ticket",
+        )
+        .map((/** @type {any} */ action) => ({
+          code: action.code,
+          status: action.status,
+        })),
+    };
+  });
 }
 
 /** Selected-card deletion never depends on duplicate matching or group traversal.
@@ -114,6 +163,7 @@ export function selectedDeletionScope(clicked) {
   )
     throw conflict("Missing deletion identity", "identity_unavailable");
   return {
+    groupVersion: undefined,
     kind: "single",
     rootTaskId: clicked.taskId,
     members: [clicked],
@@ -156,12 +206,28 @@ export function checkDeletionSize(siteId, scope) {
       "Issue group is too large for one deletion",
       "group_too_large",
     );
+  if (scope.kind !== "group") return true;
+
+  // Saving adds three required records and four guards. The transaction merges
+  // guards already present in the duplicate proof, so count those only once.
+  const { checkId, artifactId, conditionId } = scope.targets[0];
+  const pointer = scope.proof.get(
+    "GUIDANCE_CURRENT#" + JSON.stringify([checkId, artifactId]),
+  );
+  const aid = pointer?.item?.assessmentId;
+  keys.add(artifactKey(siteId, checkId, artifactId).sk);
+  keys.add(analysisKey(siteId, checkId, artifactId).sk);
+  if (aid) {
+    keys.add(assessmentKey(siteId, aid).sk);
+    keys.add(conditionKey(siteId, aid, conditionId).sk);
+  }
+  return keys.size + 3 + (aid ? 0 : 2) <= 100;
 }
 
 /** Commit all cards and their durable dismissal receipts together. Analyzer
  * evidence is retained: this is an app-owned dismissal, not an upstream rejection.
  * @param {string} table @param {string} siteId
- * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],mode?:"selected"}} input
+ * @param {{taskId:string,checkId:string,artifactId:string,conditionId:string,expectedTaskIds?:string[],groupVersion?:string,mode?:"selected",exception?:{writes:any[],optionalCrop?:any,operationId:string,updatedAt:string}}} input
  */
 export async function deleteTaskGroup(table, siteId, input) {
   const clicked = await readTask(table, siteId, input.taskId);
@@ -183,6 +249,13 @@ export async function deleteTaskGroup(table, siteId, input) {
       }),
     )
   ).Item;
+  if (
+    input.exception &&
+    (receipt ||
+      clicked.status !== "open" ||
+      clicked.updatedAt !== input.exception.updatedAt)
+  )
+    throw conflict("Card changed");
   if (receipt?.deletionTargets) {
     const targets =
       input.mode === "selected"
@@ -224,6 +297,11 @@ export async function deleteTaskGroup(table, siteId, input) {
   )
     throw conflict("Issue group changed; reopen the deletion dialog");
   if (scope.kind === "group") {
+    if (
+      (input.exception || input.groupVersion !== undefined) &&
+      (!scope.groupVersion || input.groupVersion !== scope.groupVersion)
+    )
+      throw conflict("Issue group changed; reopen the deletion dialog");
     // Read membership again after member versions. An indirect link could join
     // before its intermediate parent's first read; later joins are caught by
     // that parent's transactional version guard.
@@ -236,7 +314,7 @@ export async function deleteTaskGroup(table, siteId, input) {
   }
   const now = new Date().toISOString();
   /** @type {any[]} */
-  const writes = [];
+  const writes = [...(input.exception?.writes ?? [])];
   const receipts = new Set();
   for (const member of scope.members) {
     const task = member.taskId === clicked.taskId ? clicked : member;
@@ -297,11 +375,17 @@ export async function deleteTaskGroup(table, siteId, input) {
       writes.push({
         Put: {
           TableName: table,
+          ...(input.exception
+            ? { ConditionExpression: "attribute_not_exists(sk)" }
+            : {}),
           Item: {
             ...key,
             state: "confirmed",
             deletedAt: now,
             deletionOrigin: "app",
+            ...(input.exception
+              ? { exceptionId: input.exception.operationId }
+              : {}),
             category: task.category || "unknown",
             deletionTargets: scope.targets,
           },
@@ -339,7 +423,10 @@ export async function deleteTaskGroup(table, siteId, input) {
     const condition = evidenceCondition(item);
     const existing = writes.find((entry) => {
       const target =
-        entry.Update?.Key || entry.Put?.Item || entry.ConditionCheck?.Key;
+        entry.Update?.Key ||
+        entry.Put?.Item ||
+        entry.ConditionCheck?.Key ||
+        entry.Delete?.Key;
       return target.pk === key.pk && target.sk === key.sk;
     });
     if (existing) {
@@ -364,6 +451,10 @@ export async function deleteTaskGroup(table, siteId, input) {
         ConditionCheck: { TableName: table, Key: key, ...condition },
       });
   }
+  // The crop is a cache. At the transaction limit the worker can still
+  // derive it from the encrypted reference and the saved rectangle.
+  if (input.exception?.optionalCrop && writes.length < 100)
+    writes.push(input.exception.optionalCrop);
   // DynamoDB's transaction limit: never partially delete a large group.
   if (writes.length > 100)
     throw conflict(

@@ -1,6 +1,6 @@
 import { peerFanout } from "../analysis/duplicates/peer-fanout.js";
 import { processingState } from "../analysis/duplicates/result-state.js";
-import { createComparisonPacer } from "../analysis/duplicates/request-pacing.js";
+import { configuredComparisonPacer } from "../analysis/duplicates/request-pacing.js";
 import { preparedRetention } from "../analysis/duplicates/prepared-retention.js";
 import { duplicateEvent } from "../analysis/duplicates/monitoring.js";
 import { ensureDuplicateHistory } from "../analysis/duplicates/history.js";
@@ -611,22 +611,11 @@ export const handler = async (event, context) => {
             analyzerApiKeySecretArn:
               process.env.DUPLICATE_ANALYZER_API_KEY_SECRET_ARN,
           });
+          const baseUrl = process.env.DUPLICATE_ANALYZER_BASE_URL ?? "";
           comparisonClient = createComparisonClient({
-            baseUrl: process.env.DUPLICATE_ANALYZER_BASE_URL ?? "",
+            baseUrl,
             apiKey: key,
-            pace:
-              Number(
-                process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND ?? 0,
-              ) === 0
-                ? undefined
-                : createComparisonPacer({
-                    ddb,
-                    table,
-                    baseUrl: process.env.DUPLICATE_ANALYZER_BASE_URL ?? "",
-                    requestsPerSecond: Number(
-                      process.env.DUPLICATE_COMPARISON_REQUESTS_PER_SECOND,
-                    ),
-                  }),
+            pace: configuredComparisonPacer(ddb, table, baseUrl),
           });
         }
         const response = await comparisonClient(request);

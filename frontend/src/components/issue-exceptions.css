@@ -1,0 +1,402 @@
+[data-exception-editor],
+.exception-stack:not([data-exceptions]),
+[data-exception-editor] [data-review]:not([hidden]) {
+  display: grid;
+  gap: var(--wa-space-m);
+  min-width: 0;
+}
+[data-exception-editor] p,
+.exception-stack p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.exception-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+}
+.exception-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: 36dvh;
+  border-radius: var(--wa-border-radius-m);
+}
+.area-editor .exception-frame {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  cursor: crosshair;
+  user-select: none;
+}
+.review:has([data-reset][aria-pressed="true"]) .area-preview img {
+  box-shadow:
+    0 0 0 2px var(--brand-blue),
+    0 0 0 5px white,
+    0 0 0 7px var(--brand-blue);
+}
+.exception-frame span {
+  box-sizing: border-box;
+  position: absolute;
+  border: 3px solid white;
+  box-shadow:
+    0 0 0 2px var(--brand-blue),
+    inset 0 0 0 2px var(--brand-blue);
+  cursor: move;
+}
+.area-editor .exception-frame img {
+  width: min(100cqw, calc(100cqh * var(--aspect, 1)));
+  max-height: 100cqh;
+  height: auto;
+  pointer-events: none;
+}
+.area-editor .exception-frame:has(span:not([hidden]))::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: rgb(0 0 0 / 40%);
+  pointer-events: none;
+  clip-path: polygon(
+    evenodd,
+    0 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 0,
+    var(--left) var(--top),
+    var(--right) var(--top),
+    var(--right) var(--bottom),
+    var(--left) var(--bottom),
+    var(--left) var(--top)
+  );
+}
+.exception-frame span > * {
+  display: none;
+}
+.area-editor .exception-frame.is-editing span {
+  cursor: grabbing;
+  border-color: var(--brand-blue);
+}
+.area-editor .exception-frame svg {
+  display: block;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(32px, 55%);
+  max-height: 55%;
+  padding: 5px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 55%);
+  fill: none;
+  stroke: white;
+  stroke-width: 2;
+  pointer-events: none;
+}
+/* Only the dots extend past the image. The editor measures larger hit areas inside it. */
+.area-editor .exception-frame i {
+  display: block;
+  position: absolute;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  top: -10px;
+  left: -10px;
+  border-radius: 50%;
+  background: var(--brand-blue);
+  border: 2px solid white;
+  cursor: nwse-resize;
+}
+.area-editor .exception-frame i[data-corner$="e"] {
+  left: auto;
+  right: -10px;
+  cursor: nesw-resize;
+}
+.area-editor .exception-frame i[data-corner^="s"] {
+  top: auto;
+  bottom: -10px;
+  cursor: nesw-resize;
+}
+.area-editor .exception-frame i[data-corner="se"] {
+  cursor: nwse-resize;
+}
+
+.area-preview {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+}
+.btn-area-launch {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.btn-area-launch strong {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: rgb(0 0 0 / 76%);
+  padding: 0.7rem 1rem;
+  border-radius: var(--radius-pill);
+}
+.area-preview:has(span:not([hidden])) strong,
+.review:has([data-reset][aria-pressed="true"]) .btn-area-launch strong {
+  align-self: end;
+  margin-bottom: 0.5rem;
+}
+.area-editor[open] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--surface);
+  color: var(--text);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: max(1rem, env(safe-area-inset-top))
+    max(1rem, env(safe-area-inset-right))
+    max(0.75rem, env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-left));
+}
+.area-editor [data-area-back] {
+  justify-self: start;
+}
+.area-content {
+  height: 100%;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  min-height: 0;
+}
+.area-content p {
+  max-width: 40rem;
+  text-align: center;
+}
+.area-stage {
+  /* Keep a touchable gutter beyond the image without shrinking it. */
+  container-type: size;
+  box-sizing: content-box;
+  background: #101010;
+  padding: 6px 16px;
+  margin-block: -6px;
+  flex-basis: calc(min(100cqw, 64rem) / var(--aspect, 1));
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  width: min(100%, 64rem);
+  margin-inline: -16px;
+}
+.area-editor [data-area-clear] {
+  flex: none;
+}
+.area-editor footer {
+  width: min(100%, 40rem);
+  margin-inline: auto;
+  text-align: center;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--c-line);
+}
+@media (max-height: 480px) {
+  .area-editor[open] {
+    gap: 0.4rem;
+    padding-block: 0.5rem max(0.5rem, env(safe-area-inset-bottom));
+  }
+  .area-content {
+    gap: 0.75rem;
+  }
+  .area-editor footer {
+    padding-top: 0.4rem;
+  }
+  .area-editor p {
+    font-size: 0.875rem;
+  }
+}
+.exception-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-s, 0.5rem);
+}
+.exception-selection-actions button {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding-inline: 0.75rem;
+  white-space: normal;
+}
+.exception-selection-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+[data-exception-editor] .area-preview {
+  margin-block: var(--wa-space-s, 0.5rem);
+}
+[data-exception-editor]:not(.review) .area-preview {
+  margin-block-start: var(--wa-space-m, 1rem);
+}
+.exception-stack .btn-exception-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--wa-space-m, 1rem);
+  width: 100%;
+  padding: 0.85rem 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.btn-exception-row:focus-visible,
+.area-editor .exception-frame:focus-visible {
+  outline: 2px solid var(--brand-blue);
+  outline-offset: 3px;
+}
+.btn-exception-row img {
+  flex: none;
+}
+.exception-stack:not([data-exceptions]) img:not(.exception-frame img) {
+  max-width: 6rem;
+  max-height: 5rem;
+  border-radius: var(--wa-border-radius-m);
+}
+.exception-stack button {
+  height: auto;
+  min-height: 3rem;
+  white-space: normal;
+}
+details[data-exceptions] > summary {
+  cursor: pointer;
+  padding-block: var(--wa-space-m, 1rem);
+}
+.analysis-dialog:has([data-exception-editor]) [hidden],
+.exception-stack [hidden] {
+  display: none;
+}
+.analysis-dialog:has([data-exception-editor]) .analysis-dialog__card {
+  gap: var(--wa-space-m);
+}
+
+issue-exceptions-view {
+  display: block;
+}
+.exception-intro {
+  display: grid;
+  gap: var(--wa-space-s, 0.5rem);
+  margin-block-end: 1.75rem;
+  color: var(--text-secondary);
+}
+.exception-intro p {
+  margin: 0;
+}
+issue-exceptions-view .exception-stack {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+}
+issue-exceptions-view .site-admin-section {
+  margin: 0;
+}
+.exception-stack .btn-exception-row + .btn-exception-row {
+  border-top: 1px solid var(--border);
+}
+.btn-exception-row > span {
+  min-width: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.btn-exception-row strong {
+  font-weight: var(--wa-font-weight-semibold);
+}
+.btn-exception-row wa-icon {
+  margin-inline-start: auto;
+  flex: none;
+  color: var(--text-secondary);
+}
+issue-exceptions-view .exception-usage {
+  color: var(--text-secondary);
+  font-size: var(--wa-font-size-s);
+}
+issue-exceptions-view [data-match] {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-m, 1rem);
+}
+
+/* Only the review body scrolls, leaving navigation and confirmation in view. */
+.analysis-dialog:has(.exception-review-header) {
+  max-height: calc(100dvh - 2rem);
+}
+.analysis-dialog__card:has(.exception-review-header) {
+  max-height: calc(100dvh - 2rem);
+  padding-block: var(--wa-space-m, 1rem);
+}
+.exception-review-header {
+  border-bottom: 1px solid var(--c-line);
+  padding-bottom: var(--wa-space-s, 0.5rem);
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s, 0.5rem);
+}
+.exception-review-header ~ .analysis-dialog__actions {
+  border-top: 1px solid var(--c-line);
+  padding-top: var(--wa-space-s, 0.5rem);
+}
+[data-exception-editor] [data-reset][aria-pressed="true"] {
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+}
+.exception-review-header + .analysis-dialog__copy {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: -0.5rem;
+  padding-inline: 0.5rem;
+}
+[data-exception-editor] [data-draw] {
+  display: grid;
+  gap: var(--wa-space-m, 1rem);
+}
+.exception-review-notice {
+  margin: 0 0 var(--wa-space-s, 0.5rem);
+  line-height: 1.4;
+}
+@media (max-height: 500px) {
+  .analysis-dialog__card:has(.exception-review-header) {
+    padding-block: 0.5rem;
+  }
+  .exception-review-notice {
+    font-size: 0.875rem;
+    margin: 0;
+  }
+}

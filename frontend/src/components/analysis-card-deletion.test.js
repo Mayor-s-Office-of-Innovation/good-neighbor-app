@@ -176,3 +176,17 @@ describe("deletion animation", () => {
     },
   );
 });
+
+it("immediately reconciles a server-confirmed exception without offering Undo", async () => {
+  const { host } = fixture();
+  const commit = vi.fn();
+  await deleteAnalysisCard(
+    host,
+    { ...problem, exceptionSaved: true },
+    commit,
+    () => {},
+  );
+  expect(commit).toHaveBeenCalledOnce();
+  expect(getToasts()[0].action).toBeUndefined();
+  expect(getToasts()[0].title).toBe(t("exceptions.saved"));
+});

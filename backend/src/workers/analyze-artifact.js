@@ -1,3 +1,8 @@
+import { stageReview } from "../analysis/site-rule-review.js";
+import {
+  candidatesForPhoto,
+  reviewTargets,
+} from "../analysis/site-exceptions.js";
 import { imageSourceFor } from "../lib/media-display.js";
 import {
   claimAnalysis,
@@ -21,7 +26,8 @@ import {
 //   - Idempotent: the ANALYSIS# write is conditional on the sort key, so a
 //     redelivered message can't create a second analysis or double-count.
 
-import { PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { bumpHeaderCounters } from "../analysis/analysis-publication.js";
+import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "../db.js";
 import { getConfig } from "../config.js";
 import { getObjectBytes, setObjectTags } from "../s3.js";
@@ -34,7 +40,7 @@ import {
 import { readCheckPolicy } from "../analysis/guidance/check-policy.js";
 import { adaptAssessment } from "../analysis/adapt-scorecard.js";
 import { getAnalyzerApiKey } from "../analysis/api-key.js";
-import { analysisKey, artifactKey, checkHeaderKey } from "../handlers/keys.js";
+import { analysisKey, artifactKey } from "../handlers/keys.js";
 import {
   enqueueTranslateArtifact,
   translateItemsFor,
@@ -117,65 +123,6 @@ function buildMetadata(msg) {
     latitude: hasCoordinates ? Number(msg.latitude) : 0,
     longitude: hasCoordinates ? Number(msg.longitude) : 0,
   };
-}
-
-/**
- * Nudge the CHECK header's in-progress counters after one artifact analyzes.
- * Best-effort only — `completeCheck` recomputes the authoritative roll-up from
- * every ANALYSIS# item — so a missing header (already completed/deleted) is
- * swallowed rather than dead-lettering an artifact that did analyze cleanly.
- * `issueCount` sums (the conditional ANALYSIS# write guarantees we reach here
- * at most once per artifact); `maxSeverity` is a running max, which DynamoDB
- * can't express in one update, so we raise it only when this photo exceeds the
- * current value and tolerate the no-op rejection.
- * @param {object} params
- * @param {string} params.dynamoTable
- * @param {string} params.siteId
- * @param {string} params.checkId
- * @param {number} params.incIssues
- * @param {number} params.maxSeverity
- * @returns {Promise<void>}
- */
-async function bumpHeaderCounters({
-  dynamoTable,
-  siteId,
-  checkId,
-  incIssues,
-  maxSeverity,
-}) {
-  const key = checkHeaderKey(siteId, checkId);
-  try {
-    if (incIssues > 0) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: dynamoTable,
-          Key: key,
-          UpdateExpression: "ADD issueCount :inc",
-          ConditionExpression: "attribute_exists(sk)",
-          ExpressionAttributeValues: { ":inc": incIssues },
-        }),
-      );
-    }
-    if (maxSeverity > 0) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: dynamoTable,
-          Key: key,
-          UpdateExpression: "SET maxSeverity = :sev",
-          ConditionExpression: "attribute_exists(sk) AND maxSeverity < :sev",
-          ExpressionAttributeValues: { ":sev": maxSeverity },
-        }),
-      );
-    }
-  } catch (err) {
-    // maxSeverity already >= this photo's, or the header is gone. Either way the
-    // authoritative counts land at complete; nothing to retry here.
-    if (
-      !(err instanceof Error && err.name === "ConditionalCheckFailedException")
-    ) {
-      throw err;
-    }
-  }
 }
 
 /**
@@ -526,6 +473,14 @@ async function analyzeArtifact(
   const analyzerLatencyMs = elapsedMs(analyzeStartedAt);
 
   const adapted = adaptAssessment(response);
+  // Only findings eligible for automatic review need a site lookup.
+  const targets =
+    normalizedBytes && !msg.text && msg.analysisGeneration
+      ? reviewTargets(adapted.concerns)
+      : [];
+  const references = targets.length
+    ? candidatesForPhoto(dynamoTable, msg.siteId, true)
+    : null;
   // A missing or failed lookup is a normal fallback to the site's address.
   const georeferencedAddress = await georeferencedAddressPromise;
 
@@ -557,10 +512,14 @@ async function analyzeArtifact(
     maxSeverity: adapted.maxSeverity,
     analyzedAt: new Date().toISOString(),
   };
+  const staged =
+    references && (await references).length
+      ? stageReview(item, msg.siteId, targets)
+      : item;
   try {
-    if (msg.analysisGeneration)
-      await publishAnalysis(dynamoTable, msg, item, "succeeded");
-    else
+    if (msg.analysisGeneration) {
+      await publishAnalysis(dynamoTable, msg, staged, "succeeded");
+    } else
       await ddb.send(
         new PutCommand({
           TableName: dynamoTable,
@@ -604,6 +563,9 @@ async function analyzeArtifact(
   });
 
   await thumbnailPromise;
+
+  // The rule worker publishes the final counts and translations.
+  if (staged !== item) return;
 
   // 4. Hand the model-written text to the background translate worker so the
   //    locales the analyze call did not produce fill in (best-effort: a lost

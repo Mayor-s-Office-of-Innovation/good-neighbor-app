@@ -692,3 +692,22 @@ describe("duplicate UI display policy", () => {
     ).toBe(true);
   });
 });
+
+it("enables exceptions everywhere unless the current site is excluded", async () => {
+  vi.stubEnv("EXCEPTION_MODE", "active");
+  try {
+    send.mockResolvedValue({
+      Item: { featureFlags: { issueExceptions: true } },
+    });
+    for (const ids of [undefined, "", "site-1,site-2"]) {
+      vi.stubEnv("EXCEPTION_SITE_IDS", ids);
+      for (const id of ["site-1", "site-2", "site-10"]) {
+        const flags = body(await /** @type {any} */ (getSite)(event(id))).site
+          .featureFlags;
+        expect(flags.issueExceptions === true).toBe(!ids || id !== "site-10");
+      }
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

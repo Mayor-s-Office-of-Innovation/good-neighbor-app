@@ -407,7 +407,7 @@ describe("analyze-artifact worker", () => {
     const max = ddbSend.mock.calls[2][0];
     expect(max.input.UpdateExpression).toBe("SET maxSeverity = :sev");
     expect(max.input.ConditionExpression).toBe(
-      "attribute_exists(sk) AND maxSeverity < :sev",
+      "attribute_exists(sk) AND maxSeverity < :sev AND #status <> :completed",
     );
     expect(max.input.ExpressionAttributeValues[":sev"]).toBe(2);
 
@@ -998,4 +998,172 @@ it("never reads a display key that is not the original's own sibling", async () 
     bucket: "bucket",
     key: baseMsg.s3Key,
   });
+});
+
+it("publishes litter without looking up site rules at an enabled site", async () => {
+  vi.stubEnv("EXCEPTION_MODE", "active");
+  vi.stubEnv("EXCEPTION_SITE_IDS", "");
+  try {
+    getObjectBytes.mockResolvedValue({
+      bytes: Buffer.from("synthetic"),
+      contentType: "image/jpeg",
+    });
+    analyze.mockResolvedValue(singleLowConcernResponse);
+    ddbSend.mockResolvedValue({});
+    const result = await invoke({
+      ...baseMsg,
+      text: undefined,
+      analysisGeneration: "g",
+    });
+    expect(result.batchItemFailures).toEqual([]);
+    expect(
+      ddbSend.mock.calls.some(
+        ([command]) => command.input.KeyConditionExpression,
+      ),
+    ).toBe(false);
+    const tx = ddbSend.mock.calls.find(([cmd]) => cmd.input.TransactItems)?.[0]
+      .input.TransactItems;
+    expect(tx[1].Put.Item.concerns[0].category).toBe("Litter");
+    expect(tx[1].Put.Item.siteRuleReview).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(["active", "mixed", "shadow", "removed", "timeout", "empty"])(
+  "publishes the correct concerns for %s exception verification",
+  async (scenario) => {
+    const sharp = (await import("sharp")).default;
+    const bytes = await sharp({
+      create: { width: 48, height: 48, channels: 3, background: "blue" },
+    })
+      .jpeg()
+      .toBuffer();
+    vi.stubEnv("EXCEPTION_MODE", scenario === "shadow" ? "shadow" : "active");
+    vi.stubEnv("EXCEPTION_API_KEY", "synthetic");
+    vi.stubEnv("AWS_ENDPOINT_URL_DYNAMODB", "http://127.0.0.1:8000");
+    const compare = vi.fn(async () => {
+      if (scenario === "timeout") throw new Error("timeout");
+      return Response.json({
+        model: { model_id: "test" },
+        comparison_version: "1",
+        decisions: [
+          {
+            conditionId: "wall",
+            exceptionId: "ref",
+            confidence: "high",
+            materialChange: false,
+            verdict: "same_accepted_condition",
+            evidence: {
+              scope: "whole_photo",
+              additionalGraffiti: false,
+              artwork: "Blue bird with split wing",
+              landmark: "Red window with gold trim",
+            },
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", compare);
+    try {
+      getObjectBytes.mockResolvedValue({ bytes, contentType: "image/jpeg" });
+      const response = structuredClone(singleLowConcernResponse);
+      const list = response.assessment.identified_conditions_of_concern;
+      const graffiti = {
+        ...list[0],
+        condition_id: "wall",
+        category: "Graffiti",
+        description: "Blue bird mural",
+        severity: 3,
+      };
+      response.assessment.identified_conditions_of_concern =
+        scenario === "mixed" ? [graffiti, ...list] : [graffiti];
+      analyze.mockResolvedValue(response);
+      ddbSend.mockImplementation(async ({ input }) => {
+        if (input.KeyConditionExpression)
+          return {
+            Items:
+              scenario === "empty"
+                ? []
+                : [
+                    {
+                      exceptionId: "ref",
+                      status: "active",
+                      version: 1,
+                      originalDescription: "Bird",
+                    },
+                  ],
+          };
+        if (input.Key?.sk.startsWith("EXCEPTION_IMAGE#"))
+          return { Item: { jpeg: bytes } };
+        if (scenario === "removed" && input.TransactItems?.length > 2)
+          throw Object.assign(new Error("removed"), {
+            name: "TransactionCanceledException",
+          });
+        return {};
+      });
+      const result = await invoke({
+        ...baseMsg,
+        text: undefined,
+        analysisGeneration: "g",
+      });
+      expect(result.batchItemFailures).toEqual([]);
+      const tx = ddbSend.mock.calls
+        .map(([cmd]) => cmd.input.TransactItems)
+        .filter(Boolean)
+        .at(-1);
+      let published = tx.at(-1).Put.Item;
+      expect(compare).not.toHaveBeenCalled();
+      if (scenario !== "empty") {
+        expect(published.siteRuleReview.entries[0].concern.conditionId).toBe(
+          "wall",
+        );
+        expect(
+          published.concerns.map((/** @type {any} */ c) => c.category),
+        ).toEqual(scenario === "mixed" ? ["Litter"] : []);
+        const { applySiteRules } = await import("./site-rules.js");
+        const job = { ...baseMsg, analysisGeneration: "g" };
+        ddbSend
+          .mockResolvedValueOnce({ Item: published })
+          .mockResolvedValueOnce({ Item: job });
+        await applySiteRules(job);
+        const final = ddbSend.mock.calls
+          .map(([cmd]) => cmd.input.TransactItems)
+          .filter(Boolean)
+          .at(-1);
+        published = final[1].Put.Item;
+        expect(published.siteRuleReview).toBeUndefined();
+      }
+      expect(compare).toHaveBeenCalledTimes(scenario === "empty" ? 0 : 1);
+      expect(published.grade).toBe("Fair");
+      expect(
+        published.concerns.map((/** @type {any} */ c) => c.category),
+      ).toEqual(
+        scenario === "active"
+          ? []
+          : scenario === "mixed"
+            ? ["Litter"]
+            : ["Graffiti"],
+      );
+      expect(published.maxSeverity).toBe(
+        scenario === "active" ? 0 : scenario === "mixed" ? 2 : 3,
+      );
+      expect(published.issueCount).toBe(scenario === "active" ? 0 : 1);
+      expect(Boolean(published.appliedExceptions)).toBe(
+        ["active", "mixed"].includes(scenario),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("drops a delayed rule job after a new generation replaces the analysis", async () => {
+  const { applySiteRules } = await import("./site-rules.js");
+  ddbSend.mockClear().mockResolvedValueOnce({
+    Item: { analysisGeneration: "new", siteRuleReview: { entries: [] } },
+  });
+  await applySiteRules({ ...baseMsg, analysisGeneration: "old" });
+  expect(ddbSend).toHaveBeenCalledTimes(1);
 });

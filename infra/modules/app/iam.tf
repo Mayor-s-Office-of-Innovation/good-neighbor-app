@@ -542,7 +542,7 @@ data "aws_iam_policy_document" "worker" {
       "sqs:DeleteMessage",
       "sqs:GetQueueAttributes",
     ]
-    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.analysis.arn, aws_sqs_queue.analysis_dlq.arn]
+    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.analysis.arn, aws_sqs_queue.analysis_dlq.arn, aws_sqs_queue.site_rules.arn]
   }
 
   statement {
@@ -556,7 +556,7 @@ data "aws_iam_policy_document" "worker" {
     sid       = "EnqueueRevocationReconciliation"
     effect    = "Allow"
     actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.sf311.arn, aws_sqs_queue.auto_proof.arn]
+    resources = [aws_sqs_queue.submissions.arn, aws_sqs_queue.sf311.arn, aws_sqs_queue.auto_proof.arn, aws_sqs_queue.site_rules.arn]
   }
 
   statement {
@@ -575,14 +575,14 @@ data "aws_iam_policy_document" "worker" {
     sid       = "SendToDlq"
     effect    = "Allow"
     actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.submissions_dlq.arn, aws_sqs_queue.analysis_dlq.arn]
+    resources = [aws_sqs_queue.submissions_dlq.arn, aws_sqs_queue.analysis_dlq.arn, aws_sqs_queue.site_rules_dlq.arn]
   }
 
   statement {
     sid       = "ReadAnalyzerSecret"
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.analyzer_api_key.arn]
+    resources = concat([aws_secretsmanager_secret.analyzer_api_key.arn], contains(["active", "shadow"], var.exception_mode) ? [aws_secretsmanager_secret.duplicate_analyzer_key.arn] : [])
   }
 
   statement {
@@ -603,7 +603,7 @@ data "aws_iam_policy_document" "worker" {
     sid       = "Logs"
     effect    = "Allow"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.worker.arn}:*", "${aws_cloudwatch_log_group.analysis.arn}:*"]
+    resources = ["${aws_cloudwatch_log_group.worker.arn}:*", "${aws_cloudwatch_log_group.analysis.arn}:*", "${aws_cloudwatch_log_group.site_rules.arn}:*"]
   }
 
   statement {

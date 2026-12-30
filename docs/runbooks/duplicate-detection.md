@@ -377,10 +377,10 @@ back, so do not wait for automatic recovery.
 
 ## Shared comparison pacing and throttling recovery
 
-Dev configures `duplicate_comparison_requests_per_second = 3`, below its dedicated
-analyzer comparison usage-plan rate of 4/s (burst 8). This is an aggregate attempt
-rate across workers sharing the app table and normalized endpoint, not a per-worker
-rate. Every HTTP attempt, including retries, obtains a conditional DynamoDB permit.
+Dev and prod configure `duplicate_comparison_requests_per_second = 5`.
+Duplicate and site-rule workers share this aggregate attempt rate across the
+same app table and normalized comparison endpoint. Each stage's analyzer
+comparison usage plan allows 6/s (burst 8). Every HTTP attempt, including retries, obtains a conditional DynamoDB permit.
 Cache hits consume no permit. The gate serializes HTTP starts under a unique-owner
 lease, then records the cooldown after starting the fetch. The response remains
 concurrent with other requests. It does not reserve a long future queue or use
@@ -393,18 +393,24 @@ Other applications, tools and API keys are not coordinated by this table's gate;
 include their traffic when setting limits. Lambda clocks/network latency can also
 vary, so pacing does not replace retry handling or gateway enforcement.
 
-Only HTTP 429 responses retry: at most four total HTTP attempts, with exponential
+Deploy the analyzer capacity increase before raising the app rate in each stage.
+Verify dev first. At 15,500 tokens per attempt, both stages sustaining 5/s would
+consume about 9.3 million tokens per minute combined. Check shared Bedrock quota
+and live usage before load testing. Avoid dev stress tests during production peaks.
+If throttling persists, reduce the dev gate first. Roll back the app rate before
+reducing analyzer capacity.
+
+For duplicate comparisons, only HTTP 429 responses retry: at most four total HTTP attempts, with exponential
 250/500/1000ms backoff plus up to 250ms jitter. `Retry-After` seconds and HTTP dates
-are honored as a minimum delay. Every comparison has one 60-second deadline covering
+are honored as a minimum delay. Every duplicate comparison has one 60-second deadline covering
 pacing, backoff, fetch and response-body consumption; each HTTP attempt retains its
 27-second timeout. A long retry header expires the deadline instead of retrying early.
 Non-429 errors, exhausted retries, deadlines and invalid responses remain failures;
 they never become negative matches. The matcher still validates every success.
 
-The module's default pacing rate is zero to preserve existing production configuration;
-only dev opts in on this branch. Before production enablement, choose a measured rate
-below that stage's effective limit and configure it explicitly. Do not copy dev's 3/s
-setting into a production endpoint still limited to 1/s. Roll out through CI, then
+The module defaults to zero, which disables pacing for both workers.
+Verify each stage's effective gateway limit before increasing the shared rate.
+Roll out through CI, then
 verify queue age, comparison failures, gateway 429s and first-match/full-search latency.
 
 The [duplicate worker policy](../../infra/modules/app/duplicates.tf) grants
@@ -446,15 +452,15 @@ analyzer errors, gateway 429 recovery, and DLQ growth after deployment.
 The rollout planning range is 500 Sites × 3–5 checks/day × 3–5 photos/check, or
 4,500–12,500 source photos/day before separate issue reports. At 12,500 photos/day,
 25 requests/photo would require 312,500 successful comparisons/day before retries.
-A three-attempts/second gate permits at most 86,400 attempts over eight hours,
-or 259,200 over 24 hours. Over an eight-hour arrival window, the upper photo volume
-therefore needs an average below 6.9 attempts/photo even before allowing headroom.
+A five-attempts/second gate permits at most 144,000 attempts over eight hours,
+or 432,000 over 24 hours. Over an eight-hour arrival window, the upper photo volume
+therefore needs an average below 11.52 attempts/photo even before allowing headroom.
 These are scenarios, not measured arrival distributions or a rollout guarantee.
 Worker concurrency alone cannot remove a sustained request-rate deficit. Measure
 actual category-filtered fanout, first-match frequency, cache benefit and retry/token
 amplification before selecting production limits or enabling production detection.
 
-Dev selects `duplicate_worker_maximum_concurrency = 20` with the existing 3/s
+Dev selects `duplicate_worker_maximum_concurrency = 20` based on the previous 3/s
 attempt gate. A controlled deployed-worker comparison of 8, 16, 20 and 32 parallel
 workers found middle-80%-of-starts throughput of approximately 1.18, 2.43, 2.82 and
 2.83 attempts/second respectively. Twenty workers used the available gate about
@@ -522,7 +528,7 @@ Deployment and activation order:
    the dev comparison key. Terraform creates the encrypted secret container only;
    no secret value belongs in source, tfvars, state, logs or command-line arguments.
 3. Promote/deploy this app configuration with detection still disabled. Verify
-   the effective URL, secret access, cache namespace, 20-worker mapping and 3/s gate.
+   the effective URL, secret access, cache namespace, 20-worker mapping and 5/s gate.
    An inactive mapping cannot establish end-to-end readiness by itself.
 4. Before backend activation, decide which Sites need the optional history bootstrap
    and confirm same-site/category history coverage for the intended rollout. When
@@ -569,21 +575,24 @@ Duplicate-link writes advance `duplicateGroupVersion` on the original task.
 Deletion revalidates saved candidate links against the current analysis, matching
 results, guidance pointers, and separation records. A settled non-match is excluded;
 unsettled evidence blocks group confirmation rather than silently deleting part of
-it. The dialog also offers an explicit **Delete this card only** choice. It reads
+it. The dialog offers one deletion action. For an original with linked duplicates,
+it shows the total card count and explains how to separate cards first. Deleting a
+duplicate affects only that card. When matching is pending or unavailable,
+the dialog offers **Delete this card only** as a fallback. It reads
 and validates the selected task independently (`?view=selected`) and sends
 `deletionMode: "selected"` with exactly that task ID. This path never traverses
 links or waits for matching; it atomically retires only the selected task and
 writes its durable dismissal receipt. Remaining sightings become independently
 actionable if their original is removed. Matching retries cannot revive the
-dismissed card. Failed scope checks and oversized groups leave this choice
-available; already-deleted cards offer a list refresh instead.
+dismissed card. Other scope errors keep confirmation disabled. Already-deleted
+cards offer a list refresh.
 The transaction guards those evidence snapshots (including previously absent
 invalidation fields), member task versions, and link revisions. Traversal stays
 within the selected component, so an unrelated cyclic group does not block it.
 Task retirement and link-version writes use targeted updates to preserve concurrent
 311 results. Action adoption additionally guards the integration fields it copies.
 Groups exceeding DynamoDB's 100-operation transaction limit fail before any card
-is deleted; users can remove cards individually. Ordinary task-details reads do
+is deleted. Separate cards before retrying an oversized group. Ordinary task-details reads do
 not calculate deletion scope. Non-adopting link writes stamp membership without
 requiring the previous stamp or foreground timestamp to match, and retry transient
 transaction cancellations up to twice with fresh reads. Action adoption retains

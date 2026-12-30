@@ -50,6 +50,7 @@ describe("problemFromCard", () => {
     const attrs = { "data-item-id": "i", "data-condition-id": "c" };
     const card = { getAttribute: (name) => attrs[name] ?? null };
     expect(problemFromCard(/** @type {any} */ (card))).toEqual({
+      graffitiPhoto: false,
       itemId: "i",
       checkId: "",
       artifactId: "",

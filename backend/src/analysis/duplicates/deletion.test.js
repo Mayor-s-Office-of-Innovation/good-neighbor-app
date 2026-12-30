@@ -99,7 +99,12 @@ import {
   sharedActionTarget,
   reconcileObservation,
 } from "./links.js";
-import { deletionScope, deleteTaskGroup } from "./deletion.js";
+import {
+  deletionScope,
+  deletionPreviewTargets,
+  checkDeletionSize,
+  deleteTaskGroup,
+} from "./deletion.js";
 const task = (id, status = "open") => ({
   pk: "SITE#site",
   sk: `TASK#${id}`,
@@ -704,4 +709,111 @@ it("a selected-only replay of a prior group receipt reports only the selected ta
     ).map((target) => target.taskId),
   ).toEqual(["root"]);
   expect(state.writes).toHaveLength(1);
+});
+
+it("combines linked deletion with one exception and merges overlapping source guards", async () => {
+  put(task("root"));
+  linked("history", "completed");
+  const scope = await deletionScope("table", "site", task("root"));
+  expect(scope.targets.map((t) => t.status)).toEqual(["open", "completed"]);
+  const source = [...scope.proof.values()].find(({ key }) =>
+    key.sk.includes("#ANALYSIS#"),
+  );
+  const exception = {
+    operationId: "pilot",
+    updatedAt: task("root").updatedAt,
+    writes: [
+      {
+        Put: {
+          TableName: "table",
+          Item: { pk: "SITE#site", sk: "EXCEPTION#pilot" },
+          ConditionExpression: "attribute_not_exists(sk)",
+        },
+      },
+      {
+        ConditionCheck: {
+          TableName: "table",
+          Key: source.key,
+          ConditionExpression: "analysisId = :id",
+          ExpressionAttributeValues: { ":id": source.item.analysisId },
+        },
+      },
+    ],
+  };
+  await deleteTaskGroup("table", "site", {
+    ...input("root", ["root", "history"]),
+    groupVersion: scope.groupVersion,
+    exception,
+  });
+  expect(state.writes).toHaveLength(1);
+  expect(
+    state.writes[0].filter((w) => w.ConditionCheck?.Key.sk === source.key.sk),
+  ).toHaveLength(1);
+  expect(state.rows.get("TASK#history").status).toBe("superseded");
+  expect(state.rows.get("EXCEPTION#pilot")).toBeDefined();
+  expect(
+    state.writes[0].filter((w) => w.Put?.Item.exceptionId === "pilot"),
+  ).toHaveLength(2);
+});
+
+it.each(["in_progress", "completed"])(
+  "rejects a linked task moving to %s after review",
+  async (status) => {
+    put(task("root"));
+    linked("other");
+    const scope = await deletionScope("table", "site", task("root"));
+    state.rows.get("TASK#other").status = status;
+    await expect(
+      deleteTaskGroup("table", "site", {
+        ...input("root", ["root", "other"]),
+        groupVersion: scope.groupVersion,
+        exception: {
+          operationId: "pilot",
+          updatedAt: task("root").updatedAt,
+          writes: [],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "group_changed" });
+    expect(state.writes).toHaveLength(0);
+  },
+);
+
+it("previews linked task dates and 311 state without copying ticket details into receipts", async () => {
+  const root = put({ ...task("root"), created_at: "2026-10-01T00:00:00Z" });
+  linked("filed", "completed");
+  Object.assign(state.rows.get("TASK#filed"), {
+    completionMethod: "311_filed",
+    completedAt: "2026-11-01T10:00:00Z",
+    appActionResults: [
+      { code: "create_311_ticket", status: "submitted", ticketId: "synthetic" },
+      { code: "other" },
+    ],
+  });
+  const scope = await deletionScope("table", "site", root);
+  const [open, filed] = deletionPreviewTargets(scope);
+  expect(open).toMatchObject({ status: "open", createdAt: root.created_at });
+  expect(filed).toMatchObject({
+    status: "completed",
+    completionMethod: "311_filed",
+    completedAt: "2026-11-01T10:00:00Z",
+  });
+  expect(filed.appActionResults).toEqual([
+    { code: "create_311_ticket", status: "submitted" },
+  ]);
+  expect(scope.targets[1]).not.toHaveProperty("appActionResults");
+});
+
+it("distinguishes a linked deletion that fits from a combined mark that does not", async () => {
+  put(task("root"));
+  linked("one");
+  const scope = await deletionScope("table", "site", task("root"));
+  expect(scope.kind).toBe("group");
+  const addGuard = () => scope.proof.set("guard-" + scope.proof.size, {});
+  // Two task records already in proof, two receipts (root already in proof), one link.
+  while (scope.proof.size < 94) addGuard();
+  expect(checkDeletionSize("site", scope)).toBe(true);
+  addGuard();
+  expect(checkDeletionSize("site", scope)).toBe(false);
+  while (scope.proof.size < 99) addGuard();
+  expect(() => checkDeletionSize("site", scope)).toThrow(/too large/);
 });

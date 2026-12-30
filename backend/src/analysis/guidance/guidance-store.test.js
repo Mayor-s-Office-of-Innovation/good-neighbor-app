@@ -116,6 +116,33 @@ describe("storeEvaluatedAssessment", () => {
     send.mockResolvedValue({});
   });
 
+  it("does not read suppressed graffiti when evaluating unrelated findings", async () => {
+    vi.stubEnv("EXCEPTION_MODE", "active");
+    try {
+      mockTaskShortIdAllocation();
+      await storeEvaluatedAssessment(
+        {
+          siteId: "site-1",
+          assessmentId: "litter",
+          checkId: "check-1",
+          reportedAt: "2026-10-30T12:00:00Z",
+          rawAssessment: { artifactId: "a" },
+          conditions: [
+            { category: "Litter", severity: 1, sourceArtifactIds: ["a"] },
+          ],
+        },
+        { tableName: "table" },
+      );
+      expect(
+        send.mock.calls.some(([cmd]) =>
+          cmd.input.Key?.sk?.startsWith("EXCEPTION_ORIGINAL#"),
+        ),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps large release translations out of assessment transactions and shares text in the response", async () => {
     const base = activeCatalog();
     const rule = base.rules.find(

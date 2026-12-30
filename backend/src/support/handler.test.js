@@ -251,16 +251,21 @@ describe("support boundary", () => {
     expect(invoke.mock.calls[0][0].signal.aborted).toBe(true);
   });
 
-  it("has all 64 FAQ IDs and no internal URLs in model-visible material", () => {
+  it("has all 68 FAQ IDs and no internal URLs in model-visible material", () => {
     expect(faq.map((entry) => entry.id)).toEqual(
       Array.from(
-        { length: 64 },
+        { length: 68 },
         (_, i) => `FAQ-${String(i + 1).padStart(2, "0")}`,
       ),
     );
     expect(SYSTEM_PROMPT).not.toMatch(
       /execute-api|localhost|127\.0\.0\.1|arn:aws|\/Users\//,
     );
+    for (const entry of faq.slice(64)) {
+      expect(SYSTEM_PROMPT).toContain(JSON.stringify(entry));
+      const result = validateAnswer({ ...answered, sourceIds: [entry.id] });
+      expect(result?.sources).toEqual([entry]);
+    }
     expect(faq[12].text).toContain("one photo");
     expect(faq[24].text).toContain("duplicate");
     expect(faq[41].text).not.toContain("informational");

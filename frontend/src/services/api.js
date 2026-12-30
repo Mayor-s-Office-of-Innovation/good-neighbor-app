@@ -809,7 +809,7 @@ export function editAnalysisCondition(checkId, artifactId, conditionId, body) {
  * @param {string} checkId
  * @param {string} artifactId
  * @param {string} conditionId
- * @param {{ reason?: { key: "not_a_problem" | "other", note?: string }, taskId?: string, deletionMode?: "selected", deletionTaskIds?: (string | undefined)[], caller?: { request_id?: string } }} [body]
+ * @param {{ reason?: { key: "not_a_problem" | "other", note?: string }, taskId?: string, deletionMode?: "selected", groupVersion?: string, deletionTaskIds?: (string | undefined)[], caller?: { request_id?: string } }} [body]
  * @returns {Promise<{ analysis_id: string, rejected_condition_id: string, rejection: any, assessment: any, deleted?: any[] }>}
  */
 export function rejectAnalysisCondition(
@@ -852,7 +852,7 @@ export function getCaptureGuidance({ startedAt, checkId, signal, siteId }) {
  * base-table query. 404 → ApiError(status 404).
  * @param {string} checkId
  * @param {{signal?: AbortSignal, originSiteId?: string}} [options]
- * @returns {Promise<{ check: any, artifacts: any[], analyses: any[] }>}
+ * @returns {Promise<{ check: any, artifacts: any[], analyses: any[], pendingReviews?: any[] }>}
  */
 export function getCheck(checkId, options = {}) {
   return request("GET", `/v1/checks/${encodeURIComponent(checkId)}`, options);
@@ -2072,3 +2072,10 @@ export function getConditionDetails(problem) {
     `/v1/checks/${encodeURIComponent(problem.checkId)}/artifacts/${encodeURIComponent(problem.artifactId)}/conditions/${encodeURIComponent(problem.conditionId)}${query}`,
   );
 }
+
+/** @param {any} body @param {string} originSiteId */
+export const saveSiteException = (body, originSiteId) =>
+  request("POST", "/v1/exceptions", { body, originSiteId });
+/** @param {string} path @param {string} originSiteId @param {boolean} [remove] */
+export const readSiteExceptions = (path, originSiteId, remove = false) =>
+  request(remove ? "DELETE" : "GET", "/v1/exceptions" + path, { originSiteId });

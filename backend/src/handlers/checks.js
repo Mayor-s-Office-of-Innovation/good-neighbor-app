@@ -1,4 +1,8 @@
 import {
+  finishReview,
+  originalFindings,
+} from "../analysis/site-rule-review.js";
+import {
   PutCommand,
   GetCommand,
   QueryCommand,
@@ -279,7 +283,18 @@ export const completeCheck = async (event) => {
   const artifactPrefix = checkArtifactPrefix(checkId);
   const analysisPrefix = checkAnalysisPrefix(checkId);
   const artifacts = items.filter((it) => it.sk.startsWith(artifactPrefix));
-  const analyses = currentAnalyses(items, analysisPrefix, artifacts);
+  const analyses = [];
+  for (const item of currentAnalyses(items, analysisPrefix, artifacts)) {
+    if (!item.siteRuleReview) analyses.push(item);
+    else if (
+      header.status !== "completed" &&
+      Date.now() >= item.siteRuleReview.expiresAt &&
+      artifacts.some((a) => a.artifactId === item.artifactId)
+    ) {
+      const final = await finishReview(dynamoTable, siteId, item, []);
+      if (final) analyses.push(final);
+    }
+  }
 
   // Coverage: every registered artifact must have SOME ANALYSIS# item (analyzed
   // or failed marker). Skip when already completed so re-completion stays a
@@ -574,10 +589,39 @@ async function loadCheckDetail(dynamoTable, siteId, checkId, projection) {
   const artifacts = items
     .filter((it) => it.sk.startsWith(artifactPrefix))
     .map((it) => ({ ...it, ...mediaPathsFor(it, { siteId, checkId }) }));
+  const analyses = [];
+  const pendingReviews = [];
+  for (const item of currentAnalyses(
+    items,
+    checkAnalysisPrefix(checkId),
+    artifacts,
+  )) {
+    if (!item.siteRuleReview) {
+      analyses.push(item);
+      continue;
+    }
+    if (!artifacts.some((a) => a.artifactId === item.artifactId)) continue;
+    // A delayed stream, exhausted queue or lost worker must never strand a check.
+    if (Date.now() >= item.siteRuleReview.expiresAt) {
+      const final = await finishReview(dynamoTable, siteId, item, []);
+      if (final) analyses.push(final);
+      continue;
+    }
+    pendingReviews.push({
+      artifactId: item.artifactId,
+      analysisGeneration: item.analysisGeneration,
+      analysisId: item.analysisId,
+      concerns: originalFindings(item),
+      conditionIds: item.siteRuleReview.entries.map(
+        (/** @type {any} */ entry) => entry.concern.conditionId,
+      ),
+    });
+  }
   return {
     check,
     artifacts,
-    analyses: currentAnalyses(items, checkAnalysisPrefix(checkId), artifacts),
+    analyses,
+    ...(pendingReviews.length ? { pendingReviews } : {}),
   };
 }
 

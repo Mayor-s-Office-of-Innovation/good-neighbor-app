@@ -821,3 +821,52 @@ it("retains registration repair identity through an interrupted analysis retry",
   expect(item.analysis.sourceAnalysis.artifactId).toBe("artifact");
   expect(uploadArtifact).toHaveBeenCalledTimes(1);
 });
+
+it("previews findings while rules run, then shows removals before actionable guidance", async () => {
+  vi.useFakeTimers();
+  try {
+    const item = photo();
+    const review = {
+      artifactId: "artifact",
+      analysisGeneration: "g",
+      analysisId: "analysis",
+      conditionIds: ["wall"],
+      concerns: [{ conditionId: "wall", category: "Graffiti", rating: 2 }],
+    };
+    const artifacts = [{ artifactId: "artifact", analysisGeneration: "g" }];
+    vi.mocked(getCheck)
+      .mockResolvedValueOnce({
+        check: {},
+        artifacts,
+        analyses: [],
+        pendingReviews: [review],
+      })
+      .mockResolvedValueOnce({
+        check: {},
+        artifacts,
+        analyses: [
+          {
+            ...successful,
+            analysisId: "analysis",
+            analysisGeneration: "g",
+            appliedExceptions: [{ conditionId: "wall", exceptionId: "mural" }],
+          },
+        ],
+      });
+    analyzeEvidenceItem(item.id);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(item.analysis.ruleReview).toEqual(review);
+    expect(evaluateAssessment).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(item.analysis.ruleReview.removed).toEqual(["wall"]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(item.analysis.ruleReview).toBeUndefined();
+    expect(item.analysis.status).toBe("analyzed");
+    expect(evaluateAssessment).toHaveBeenCalledWith(
+      expect.objectContaining({ conditions: [] }),
+      expect.anything(),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -432,3 +432,73 @@ it("never fetches when a delayed claim acknowledgement exceeds the comparison de
   await pending;
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it("does not retry throttled foreground exception verification", async () => {
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValue(new Response(null, { status: 429 }));
+  const compare = createComparisonClient({
+    baseUrl: "https://example.test/",
+    apiKey: "synthetic",
+    fetchImpl,
+    maxAttempts: 1,
+  });
+  await expect(
+    compare({ ...request, purpose: "exception_verification" }),
+  ).rejects.toThrow("429");
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it("retries a transient gateway failure once for a background rule comparison", async () => {
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(body));
+  const pending = client(fetchImpl, { maxAttempts: 2 })({
+    ...request,
+    purpose: "exception_verification",
+  });
+  await vi.advanceTimersByTimeAsync(3000);
+  await expect(pending).resolves.toEqual(body);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+it("spaces nine site-rule batches, a retry and duplicate traffic under one budget", async () => {
+  const store = permitStore();
+  /** @type {number[]} */
+  const starts = [];
+  const duplicate = client(
+    async () => {
+      starts.push(Date.now());
+      return Response.json(body);
+    },
+    { pace: pacer(store, 3) },
+  );
+  const work = [duplicate(request)];
+  for (let photo = 0; photo < 3; photo++) {
+    let throttle = photo === 0;
+    const compare = client(
+      async () => {
+        starts.push(Date.now());
+        if (throttle) {
+          throttle = false;
+          return new Response(null, { status: 429 });
+        }
+        return Response.json(body);
+      },
+      {
+        deadlineSignal: AbortSignal.timeout(90000),
+        maxAttempts: 2,
+        pace: pacer(store, 3),
+      },
+    );
+    for (let batch = 0; batch < 3; batch++)
+      work.push(compare({ ...request, purpose: "exception_verification" }));
+  }
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(await Promise.all(work)).toHaveLength(10);
+  expect(starts).toHaveLength(11);
+  expect(starts.slice(1).every((start, i) => start - starts[i] >= 334)).toBe(
+    true,
+  );
+});

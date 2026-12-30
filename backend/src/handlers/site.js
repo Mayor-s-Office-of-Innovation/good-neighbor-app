@@ -1,3 +1,4 @@
+import { exceptionMode } from "../analysis/exception-rollout.js";
 import { autoProofEnabled } from "../task-updates/auto-proof-rollout.js";
 import { currentManagerOversight } from "../lib/site-manager-name.js";
 import { mediaCookiesEnabled } from "../lib/media-cookie.js";
@@ -97,6 +98,9 @@ export const getSite = async (event) => {
       ? /** @type {Record<string, unknown>} */ (site.featureFlags)
       : {};
   publicSite.featureFlags = {
+    ...(["active", "shadow", "manage"].includes(exceptionMode(siteId))
+      ? { issueExceptions: true }
+      : {}),
     autoProof: autoProofEnabled(siteId),
     // Presentation rollout is site-owned runtime configuration. Backend
     // matching remains independently controlled by the deployed

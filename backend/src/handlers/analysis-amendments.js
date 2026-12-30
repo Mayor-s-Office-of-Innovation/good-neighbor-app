@@ -441,7 +441,7 @@ export async function rejectAnalysisCondition(event) {
     }
   }
   const input =
-    /** @type {{ reason?: { key?: unknown, note?: unknown }, taskId?: unknown, deletionTaskIds?: string[], deletionMode?: "selected" }} */ (
+    /** @type {{ reason?: { key?: unknown, note?: unknown }, taskId?: unknown, deletionTaskIds?: string[], groupVersion?: string, deletionMode?: "selected" }} */ (
       body
     );
   /** @type {{ key: "not_a_problem" | "other", note?: string } | undefined} */
@@ -485,6 +485,7 @@ export async function rejectAnalysisCondition(event) {
         artifactId,
         conditionId,
         expectedTaskIds: input.deletionTaskIds,
+        groupVersion: input.groupVersion,
         mode: input.deletionMode,
       });
       return jsonResponse(200, { deleted });

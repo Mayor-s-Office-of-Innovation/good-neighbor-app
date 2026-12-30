@@ -320,4 +320,25 @@ export const faq = [
     title: "How do I get help?",
     text: "Use “Send feedback” for app feedback, accessible via the Settings button in top right. Check in with your site manager for enrollment and device issues, or your City compliance manager if you’re a site manager. For other app issues, email support.",
   },
+  {
+    id: "FAQ-65",
+    title: "What does “Mark as not an issue” mean?",
+    text: "At participating sites, a site manager or team member can mark graffiti the app flagged in a photo as acceptable for that site, such as an approved mural. This applies to everyone at the site. It is available only for graffiti in photos, not for text-only reports. Deleting a card alone does not mark it as “not an issue.”",
+  },
+  {
+    id: "FAQ-66",
+    title: "How do I mark something as not an issue?",
+    text: "Open the delete dialog on a graffiti task or follow-up question and choose “Mark as not an issue.” Choose “Tap to select” to open the full-screen photo with a box already in place. Drag anywhere inside the box to move it or drag a corner to resize it around the markings you accept. “Clear selection” resets the box to its original size and position. Choose “Done” to apply the box, or go back to discard your changes. On the form, “Clear selection” removes the selection without losing your note. Choose “Use whole photo” if all the graffiti shown is acceptable. You can add a note explaining why. Review any linked cards listed for deletion, then choose “Save.” If the group is too large to mark together, you can still mark the individual card. The app saves the reference photo, your selection and any note for the site. It also deletes the indicated cards. You cannot undo that deletion.",
+  },
+  {
+    id: "FAQ-67",
+    title: "Why did the app flag graffiti I marked as not an issue?",
+    text: "“Applying site-specific rules” means the app is checking a photo against items your team marked as not an issue. If it finds a match, the card briefly shows “Removed due to site rules” and disappears. In future photo checks at the same site, the app will try not to flag the same unchanged markings again. If you drew a box, only markings inside it count. The rest of the photo helps identify the location. Even with “Use whole photo,” the app still checks for new tags, additions and other issues such as litter. A different angle, an unclear match or a finding that combines old and new marks can cause the app to flag it again.",
+  },
+  {
+    id: "FAQ-68",
+    title:
+      "How do I review what my team marked as not an issue or change it back?",
+    text: "Open Settings and choose “Marked as not an issue” under Site management. Select an item to see the photo, original description, any explanation and how often it was skipped. You can also choose “View details” under skipped items in a check. Choose “Start flagging this again” and confirm to remove the item from the list for everyone at the site. Future checks may flag it again. Previous checks stay the same and deleted cards are not restored. If the option is missing, this feature may not be available at your site.",
+  },
 ];

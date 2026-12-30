@@ -1,7 +1,7 @@
 import { comparisonWait } from "./request-pacing.js";
 
 /**
- * @param {{baseUrl:string,apiKey:string,fetchImpl?:typeof fetch,pace?:(signal:globalThis.AbortSignal,start:()=>Promise<Response>)=>Promise<{pending:Promise<Response>}>,deadlineMs?:number,attemptTimeoutMs?:number}} options
+ * @param {{baseUrl:string,apiKey:string,fetchImpl?:typeof fetch,pace?:(signal:globalThis.AbortSignal,start:()=>Promise<Response>)=>Promise<{pending:Promise<Response>}>,deadlineMs?:number,deadlineSignal?:globalThis.AbortSignal,attemptTimeoutMs?:number,maxAttempts?:number}} options
  * @returns {import("./image-matcher.js").Compare}
  */
 export function createComparisonClient({
@@ -10,7 +10,9 @@ export function createComparisonClient({
   fetchImpl = fetch,
   pace = async (_signal, start) => ({ pending: start() }),
   deadlineMs = 60000,
+  deadlineSignal,
   attemptTimeoutMs = 27000,
+  maxAttempts = 4,
 }) {
   const endpoint = new URL(
     "v1/image-comparisons",
@@ -25,6 +27,9 @@ export function createComparisonClient({
   )
     throw new Error("Comparison endpoint must use TLS or loopback");
   if (
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < 1 ||
+    maxAttempts > 4 ||
     !Number.isFinite(deadlineMs) ||
     deadlineMs <= 0 ||
     !Number.isFinite(attemptTimeoutMs) ||
@@ -32,9 +37,10 @@ export function createComparisonClient({
   )
     throw new Error("Invalid comparison deadline");
   return async (request) => {
-    const deadline = globalThis.AbortSignal.timeout(deadlineMs);
+    const deadline =
+      deadlineSignal ?? globalThis.AbortSignal.timeout(deadlineMs);
     const body = JSON.stringify(request);
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       deadline.throwIfAborted();
       // Create each HTTP timeout at actual start, after any pacing wait.
       let signal = deadline;
@@ -61,7 +67,11 @@ export function createComparisonClient({
       const retryAfter = response.headers.get("retry-after");
       // Release rejected bodies/connections without parsing or logging narratives.
       await response.body?.cancel();
-      if (response.status !== 429 || attempt === 3)
+      const retryable =
+        response.status === 429 ||
+        (request.purpose === "exception_verification" &&
+          [502, 503, 504].includes(response.status));
+      if (!retryable || attempt === maxAttempts - 1)
         throw new Error(`Comparison HTTP ${response.status}`);
       let requestedDelay = 0;
       if (retryAfter) {

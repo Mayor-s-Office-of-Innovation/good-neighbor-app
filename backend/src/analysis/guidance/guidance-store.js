@@ -1,3 +1,4 @@
+import { isGraffiti } from "../exception-rollout.js";
 import {
   evidenceDeletionKey,
   evidencePublicationGuards,
@@ -16,6 +17,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { ddb } from "../../db.js";
 import {
+  analysisKey,
   assessmentKey,
   assessmentConditionPrefix,
   assessmentTimelineGsi,
@@ -237,7 +239,7 @@ function isExpiredLease(value, now) {
  * @param {string} opts.now
  * @returns {Record<string, unknown>}
  */
-function applyAssessmentConditionDelta({
+export function applyAssessmentConditionDelta({
   assessment,
   priorCondition,
   nextCondition,
@@ -607,6 +609,41 @@ export async function storeEvaluatedAssessment(input, options) {
       input.previousAssessmentId ??
       input.assessmentId,
   );
+  // Amendments can echo the analyzer's original findings. A changed description,
+  // severity or category is new evidence and must remain actionable.
+  if (
+    input.checkId &&
+    artifactId &&
+    input.conditions.some((c) => isGraffiti(c.category)) &&
+    process.env.EXCEPTION_MODE &&
+    (previous || ["active", "manage"].includes(process.env.EXCEPTION_MODE))
+  ) {
+    const key = analysisKey(input.siteId, input.checkId, artifactId);
+    const original = (
+      await ddb.send(
+        new GetCommand({
+          TableName: options.tableName,
+          Key: { pk: key.pk, sk: "EXCEPTION_ORIGINAL#" + key.sk },
+          ConsistentRead: true,
+        }),
+      )
+    ).Item;
+    if (original?.concerns?.length) {
+      const conditions = input.conditions.filter(
+        (c) =>
+          !original.concerns.some(
+            (/** @type {Record<string,unknown>} */ prior) =>
+              prior.conditionId === c.conditionId &&
+              prior.category === c.category &&
+              prior.rating === c.severity &&
+              prior.explanation === c.description &&
+              c.sourceArtifactIds?.length === 1 &&
+              c.sourceArtifactIds[0] === artifactId,
+          ),
+      );
+      input = { ...input, conditions };
+    }
+  }
   const retainedConditionIds = new Set();
   /** @type {Record<string, unknown>[]} */
   const retainedTasks = [];

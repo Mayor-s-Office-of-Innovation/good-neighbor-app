@@ -1,5 +1,6 @@
 import {
   deletionScope,
+  deletionPreviewTargets,
   selectedDeletionScope,
   checkDeletionSize,
 } from "../analysis/duplicates/deletion.js";
@@ -157,9 +158,14 @@ export const getTaskDetails = async (event) => {
         event.queryStringParameters.view === "selected"
           ? selectedDeletionScope(clicked)
           : await deletionScope(dynamoTable, siteId, clicked);
-      checkDeletionSize(siteId, scope);
+      const canMarkGroup = checkDeletionSize(siteId, scope);
       return jsonResponse(200, {
-        deletion: { kind: scope.kind, targets: scope.targets },
+        deletion: {
+          kind: scope.kind,
+          targets: deletionPreviewTargets(scope),
+          groupVersion: scope.groupVersion,
+          ...(!canMarkGroup ? { canMarkGroup: false } : {}),
+        },
       });
     } catch (error) {
       if (

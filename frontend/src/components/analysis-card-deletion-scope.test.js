@@ -21,7 +21,7 @@ function fixture(problem) {
   let fallback;
   const button = {
     disabled: false,
-    focus: vi.fn(),
+    textContent: "",
     before: (node) => {
       fallback = node;
       node.remove = () => {
@@ -41,18 +41,22 @@ function fixture(problem) {
   });
   return { host, button, copy, fallback: () => fallback };
 }
+it("omits body copy for ordinary question deletion", async () => {
+  const problem = {};
+  const { host, copy } = fixture(problem);
+  await prepareCardDeletion(host, problem);
+  expect(copy.textContent).toBe("");
+});
 it.each(["single", "duplicate", "group"])(
   "confirms the server's %s scope",
   async (kind) => {
     const problem = { taskId: "root" };
     const { host, button, copy } = fixture(problem);
-    const targets = [{ taskId: "root" }, { taskId: "child" }];
+    const targets = [{ taskId: "root" }];
+    if (kind === "group") targets.push({ taskId: "child" });
     let finish = (result) => {
       void result;
     };
-    api.getTaskDeletionScope.mockResolvedValueOnce({
-      deletion: { kind: "single", targets: [{ taskId: "root" }] },
-    });
     api.getTaskDeletionScope.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -66,10 +70,14 @@ it.each(["single", "duplicate", "group"])(
     await loading;
     expect(button.disabled).toBe(false);
     expect(copy.textContent).toBe(
-      t(`analysis.deleteDialog.${kind === "single" ? "text" : kind}`, {
-        count: 2,
-      }),
+      kind === "single" ? "" : t(`analysis.deleteDialog.${kind}`, { count: 2 }),
     );
+    expect(button["textContent"]).toBe(
+      kind === "group"
+        ? t("analysis.deleteDialog.deleteAll", { count: 2 })
+        : t("common.delete"),
+    );
+    expect(api.getTaskDeletionScope).toHaveBeenCalledTimes(1);
     expect(problem["deletionTargets"]).toEqual(targets);
   },
 );
@@ -101,33 +109,29 @@ it("ignores a late result for a previously selected card", async () => {
   expect(problem["deletionTargets"]).toBeUndefined();
 });
 
-it("does not expand a selected-only confirmation when a slow group response arrives", async () => {
-  const problem = { taskId: "root" };
-  const { host, button, fallback } = fixture(problem);
-  const selected = [{ taskId: "root" }];
-  api.getTaskDeletionScope.mockResolvedValueOnce({
-    deletion: { kind: "single", targets: selected },
-  });
-  let finish = (result) => {
-    void result;
-  };
-  api.getTaskDeletionScope.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const loading = prepareCardDeletion(host, problem);
-  await Promise.resolve();
-  fallback().click();
-  expect(button.disabled).toBe(false);
-  finish({
-    deletion: { kind: "group", targets: [...selected, { taskId: "other" }] },
-  });
-  await loading;
-  expect(problem["deletionMode"]).toBe("selected");
-  expect(problem["deletionTargets"]).toEqual(selected);
-});
+it.each(["matching_pending", "matching_unavailable"])(
+  "offers only the verified card for %s",
+  async (code) => {
+    const problem = { taskId: "root" };
+    const { host, button, copy, fallback } = fixture(problem);
+    const targets = [{ taskId: "root" }];
+    api.getTaskDeletionScope
+      .mockRejectedValueOnce({ body: { code } })
+      .mockResolvedValueOnce({ deletion: { kind: "single", targets } });
+    await prepareCardDeletion(host, problem);
+    expect(api.getTaskDeletionScope).toHaveBeenLastCalledWith("root", true);
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe(t("analysis.deleteDialog.selectedDelete"));
+    expect(copy.textContent).toBe(
+      t("analysis.deleteDialog.matchingUnavailable"),
+    );
+    expect(fallback()).toBeUndefined();
+    expect(problem).toMatchObject({
+      deletionMode: "selected",
+      deletionTargets: targets,
+    });
+  },
+);
 
 it.each([
   { targets: [{ taskId: "root" }, { taskId: "child" }] },
@@ -137,9 +141,11 @@ it.each([
   async ({ targets }) => {
     const problem = { taskId: "root" };
     const { host, button, fallback } = fixture(problem);
-    api.getTaskDeletionScope.mockResolvedValueOnce({
-      deletion: { kind: "group", targets },
-    });
+    api.getTaskDeletionScope
+      .mockRejectedValueOnce({ body: { code: "matching_pending" } })
+      .mockResolvedValueOnce({
+        deletion: { kind: "group", targets },
+      });
     await prepareCardDeletion(host, problem);
     expect(button.disabled).toBe(true);
     expect(fallback()).toBeUndefined();

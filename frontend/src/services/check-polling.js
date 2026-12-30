@@ -1,6 +1,6 @@
 import { getSite } from "../db.js";
 
-/** @typedef {{check: any, artifacts: any[], analyses: any[]}} CheckSnapshot */
+/** @typedef {{check: any, artifacts: any[], analyses: any[], pendingReviews?:any[]}} CheckSnapshot */
 /** @typedef {{inspect: (snapshot: CheckSnapshot) => any, resolve: (value: any) => void, reject: (error: unknown) => void, intervalMs: number}} Subscriber */
 /** @typedef {{checkId: string, controller: AbortController, subscribers: Set<Subscriber>, timer?: ReturnType<typeof setTimeout>}} Poll */
 /** @type {Map<string, Poll>} */

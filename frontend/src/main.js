@@ -81,7 +81,6 @@ import "@awesome.me/webawesome/dist/styles/themes/default.css";
 // frontend/dev/guidance-harness.html), so the prod bundle carries only
 // production components.
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
-import "@awesome.me/webawesome/dist/components/otp-input/otp-input.js";
 import "@awesome.me/webawesome/dist/components/textarea/textarea.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
@@ -96,7 +95,8 @@ import "./components/ticket-detail-dialog.js";
 import "./components/site-switcher.js";
 import "./components/location-dialog.js";
 import "./components/feedback-dialog.js";
-import "./components/site-setup.js";
+// The session handoff screen shares login styles before site setup loads.
+import "./components/site-setup.css";
 import "./components/app-toasts.js";
 import "./components/app-root.js";
 
@@ -117,3 +117,17 @@ startCareSubmissionRecovery();
 
 import { registerServiceWorker } from "./services/service-worker.js";
 registerServiceWorker();
+
+document.addEventListener(
+  "toggle",
+  async (event) => {
+    const details = event.target;
+    if (details?.matches?.("details[data-exceptions]") && details.open) {
+      const { appliedDetails } = await import(
+        "./components/issue-exceptions.js"
+      );
+      await appliedDetails(details);
+    }
+  },
+  true,
+);

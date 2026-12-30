@@ -10,6 +10,11 @@ import {
 
 import { t } from "../i18n/i18n.js";
 
+vi.mock(
+  "@awesome.me/webawesome/dist/components/otp-input/otp-input.js",
+  () => ({}),
+);
+
 const setup = vi.hoisted(() => ({
   requestSetupCode: vi.fn(),
   validateSetupCode: vi.fn(),

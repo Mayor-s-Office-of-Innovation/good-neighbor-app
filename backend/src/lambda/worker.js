@@ -1,3 +1,4 @@
+import { handler as applySiteRules } from "../workers/site-rules.js";
 import { sendRequirementReminders } from "../workers/requirement-reminders.js";
 import { handler as updateMediaThumbnail } from "../workers/update-media-thumbnail.js";
 import { handler as sf311Job } from "../workers/sf311-job.js";
@@ -32,6 +33,7 @@ import { logSf311JobError } from "../integrations/sf311-observability.js";
 function pickHandler(body) {
   try {
     const msg = JSON.parse(body ?? "");
+    if (msg?.type === "apply_site_rules") return applySiteRules;
     if (msg?.type === "update_media_thumbnail") return updateMediaThumbnail;
     if (msg?.type === "sf311_job") return sf311Job;
     if (msg?.type === "reconcile_site_revocation") {

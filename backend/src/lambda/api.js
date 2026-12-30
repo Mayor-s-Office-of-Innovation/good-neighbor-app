@@ -1,3 +1,4 @@
+import { siteExceptions, saveException } from "../handlers/site-exceptions.js";
 import { notifications } from "../handlers/admin-notifications.js";
 import { trainingSession, trainingSessions } from "../handlers/training.js";
 import {
@@ -328,6 +329,10 @@ const routes = /** @type {Record<string, (...args: any[]) => any>} */ ({
   "GET /v1/tasks": listTasks,
   // Home in one request: checks + the four worklists, per-section results
   "GET /v1/home": getHome,
+  "POST /v1/exceptions": saveException,
+  "GET /v1/exceptions": siteExceptions,
+  "GET /v1/exceptions/{exceptionId}": siteExceptions,
+  "DELETE /v1/exceptions/{exceptionId}": siteExceptions,
   "POST /v1/duplicates:batch": getDuplicateLinks,
   "POST /v1/tasks/{taskId}/duplicate:separate": separateDuplicate,
   "GET /v1/tasks/{taskId}/details": getTaskDetails,

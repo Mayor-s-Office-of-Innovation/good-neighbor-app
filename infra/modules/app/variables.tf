@@ -412,3 +412,23 @@ variable "enable_policy_editor" {
   type        = bool
   default     = false
 }
+
+variable "exception_mode" {
+  description = "Graffiti exceptions. Shadow records proposed decisions only."
+  type        = string
+  default     = "active"
+  validation {
+    condition     = contains(["off", "manage", "shadow", "active"], var.exception_mode)
+    error_message = "Use off, manage, shadow or active."
+  }
+}
+
+variable "exception_site_ids" {
+  type        = set(string)
+  default     = []
+  description = "Exact site IDs for graffiti exceptions. Empty enables all sites."
+  validation {
+    condition     = alltrue([for id in var.exception_site_ids : can(regex("^[a-zA-Z0-9_-]{1,256}$", id))]) && length(join(",", var.exception_site_ids)) <= 512
+    error_message = "Use comma-free site IDs (letters, digits, underscores, hyphens), at most 512 characters combined including separators."
+  }
+}

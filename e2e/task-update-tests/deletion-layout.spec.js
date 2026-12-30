@@ -24,10 +24,11 @@ for (const width of [320, 390, 1280])
         return route.fulfill({
           json: {
             deletion: {
-              kind: selected ? "single" : "group",
-              targets: selected
-                ? [{ taskId: "root" }]
-                : [{ taskId: "root" }, { taskId: "child" }],
+              kind: selected ? "single" : state,
+              targets:
+                selected || state === "duplicate"
+                  ? [{ taskId: "root" }]
+                  : [{ taskId: "root" }, { taskId: "child" }],
             },
           },
         });
@@ -42,7 +43,7 @@ for (const width of [320, 390, 1280])
       for (const mode of [
         "group",
         "unavailable",
-        "selected",
+        "duplicate",
         "deleted",
         "success",
       ]) {
@@ -79,8 +80,6 @@ for (const width of [320, 390, 1280])
             }
             host.querySelector("#analysis-delete-dialog").showModal();
             await prepareCardDeletion(host, host._activeProblem);
-            if (mode === "selected")
-              host.querySelector("[data-delete-selected]").click();
           },
           { locale, mode },
         );
@@ -139,7 +138,7 @@ for (const width of [320, 390, 1280])
         if (
           locale === "fil" &&
           width === 320 &&
-          ["group", "unavailable", "selected", "deleted"].includes(mode)
+          ["group", "unavailable", "duplicate", "deleted"].includes(mode)
         ) {
           await expect(dialog).toHaveCSS("opacity", "1");
           await dialog.screenshot({

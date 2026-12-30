@@ -60,11 +60,13 @@ export async function claimAnalysis(table, msg) {
 
 /** Publish a result and its lifecycle atomically, fenced against older generations.
  * @param {string} table @param {any} msg @param {any} item @param {string} status
+ * @param {any[]} [extra]
  */
-export async function publishAnalysis(table, msg, item, status) {
+export async function publishAnalysis(table, msg, item, status, extra = []) {
   await ddb.send(
     new TransactWriteCommand({
       TransactItems: [
+        ...extra,
         {
           Update: {
             TableName: table,

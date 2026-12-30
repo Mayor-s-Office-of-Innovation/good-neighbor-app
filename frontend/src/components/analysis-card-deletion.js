@@ -1,3 +1,5 @@
+import { openOverlayDialog } from "../dialog-history.js";
+import { exceptionsEnabled } from "../services/feature-flags.js";
 import { getTaskDeletionScope } from "../services/api.js";
 import { stageDeletion } from "../state/pending-deletions.js";
 import { showToast } from "../state/toasts.js";
@@ -77,7 +79,10 @@ export async function deleteAnalysisCard(
         }
       }
     }
-    if (pending) {
+    if (pending && problem.exceptionSaved) {
+      await pending.save();
+      showToast({ title: t("exceptions.saved"), message: "", tone: "success" });
+    } else if (pending) {
       showToast({
         title: t("card.deleteToast.title"),
         message: deletionSummary(problem.title, address),
@@ -138,16 +143,44 @@ export function collapseCard(card) {
   ).then(() => shell.remove());
 }
 
-/** Resolve the server-owned deletion scope before enabling confirmation.
- * @param {HTMLElement} host @param {any} problem
+/** System Back must respect the same in-flight save guard as Escape.
+ * @param {HTMLElement} host @param {any} problem @param {HTMLDialogElement} dialog
  */
-export async function prepareCardDeletion(host, problem) {
+export function openCardDeletion(host, problem, dialog) {
+  // A reused dialog must never reveal the ordinary actions before the
+  // graffiti preview and linked-card scope have both settled.
+  const needsPreview = problem.graffitiPhoto && exceptionsEnabled();
+  dialog.removeAttribute("aria-busy");
+  if (needsPreview) dialog.setAttribute("aria-busy", "true");
+  void prepareCardDeletion(host, problem, needsPreview).finally(() => {
+    if (host["_activeProblem"] === problem) dialog.removeAttribute("aria-busy");
+  });
+  openOverlayDialog(dialog, "analysis-delete", () => {
+    if (dialog.dispatchEvent(new Event("cancel", { cancelable: true })))
+      dialog.close();
+  });
+}
+
+/**
+ * Resolve the server-owned deletion scope before enabling confirmation.
+ * @param {HTMLElement} host
+ * @param {any} problem
+ * @param {boolean} [needsPreview]
+ */
+export async function prepareCardDeletion(
+  host,
+  problem,
+  needsPreview = problem.graffitiPhoto && exceptionsEnabled(),
+) {
   const button = /** @type {HTMLButtonElement | null} */ (
     host.querySelector("#analysis-delete-confirm")
   );
   const copy = host.querySelector("#analysis-delete-copy");
   copy?.setAttribute("aria-live", "polite");
   host.querySelector("[data-delete-selected]")?.remove();
+  delete problem.scopeKind;
+  delete problem.canMarkGroup;
+  delete problem.groupVersion;
   delete problem.deletionMode;
   delete problem.deletionTargets;
   if (button) {
@@ -156,78 +189,48 @@ export async function prepareCardDeletion(host, problem) {
     button.textContent = t("common.delete");
   }
   if (copy) copy.textContent = t("analysis.deleteDialog.loading");
-  let selected;
-  const chooseSelected = () => {
-    problem.deletionMode = "selected";
-    problem.deletionTargets = selected.targets;
-    if (copy) copy.textContent = t("analysis.deleteDialog.selectedText");
-    if (button) {
-      button.disabled = false;
-      button.textContent = t("analysis.deleteDialog.selectedDelete");
-    }
-    host.querySelector("[data-delete-selected]")?.remove();
-    button?.focus();
-  };
-  try {
-    if (problem.taskId) {
-      selected = (await getTaskDeletionScope(problem.taskId, true)).deletion;
-      if (host["_activeProblem"] !== problem) return;
-      if (
-        selected?.targets?.length !== 1 ||
-        selected.targets[0].taskId !== problem.taskId
-      )
-        throw new Error(
-          "Selected-card scope does not identify exactly the clicked card",
-        );
-      const fallback = document.createElement("button");
-      fallback.type = "button";
-      fallback.className =
-        "btn-outline analysis-dialog__button analysis-dialog__button--outline";
-      fallback.dataset.deleteSelected = "";
-      fallback.textContent = t("analysis.deleteDialog.selectedDelete");
-      fallback.addEventListener("click", chooseSelected);
-      button?.before(fallback);
-    }
-    const deletion = problem.taskId
-      ? (await getTaskDeletionScope(problem.taskId)).deletion
+  const dialog = button?.closest?.("dialog");
+  dialog?.querySelector("[data-exception-editor]")?.remove();
+  const preview =
+    dialog && needsPreview
+      ? import("./issue-exceptions.js")
+          .then((m) => m.previewException(problem))
+          .catch(() => null)
       : null;
-    if (
-      host["_activeProblem"] !== problem ||
-      problem.deletionMode === "selected"
-    )
-      return;
-    if (problem.taskId && !deletion?.targets?.length)
-      throw new Error("Missing deletion scope");
+  try {
+    const deletion = problem.taskId
+      ? await resolveDeletion(problem.taskId)
+      : null;
+    if (host["_activeProblem"] !== problem) return;
+    if (deletion?.selectedOnly) problem.deletionMode = "selected";
     problem.deletionTargets = deletion?.targets;
-    if (copy)
-      copy.textContent = t(
-        deletion?.kind === "group"
-          ? "analysis.deleteDialog.group"
-          : deletion?.kind === "duplicate"
-            ? "analysis.deleteDialog.duplicate"
-            : "analysis.deleteDialog.text",
-        { count: deletion?.targets?.length || 1 },
-      );
-    if (button) button.disabled = false;
+    problem.scopeKind = deletion?.kind;
+    problem.canMarkGroup = deletion?.canMarkGroup;
+    problem.groupVersion = deletion?.groupVersion;
+    const count = deletion?.targets.length;
+    if (copy) {
+      copy.textContent = deletion?.selectedOnly
+        ? t("analysis.deleteDialog.matchingUnavailable")
+        : deletion?.kind === "group" || deletion?.kind === "duplicate"
+          ? t(`analysis.deleteDialog.${deletion.kind}`, { count })
+          : "";
+    }
+    if (button) {
+      if (deletion?.selectedOnly)
+        button.textContent = t("analysis.deleteDialog.selectedDelete");
+      else if (deletion?.kind === "group")
+        button.textContent = t("analysis.deleteDialog.deleteAll", { count });
+      button.disabled = false;
+    }
   } catch (error) {
-    if (
-      host["_activeProblem"] !== problem ||
-      problem.deletionMode === "selected"
-    )
-      return;
+    if (host["_activeProblem"] !== problem) return;
     const code = error?.body?.code;
     const key =
       {
-        matching_pending: "matchingPending",
-        matching_unavailable: "matchingUnavailable",
         group_changed: "groupChanged",
         group_too_large: "groupTooLarge",
-        already_deleted: "alreadyDeleted",
       }[code] || "loadError";
-    if (copy)
-      copy.textContent =
-        t(`analysis.deleteDialog.${key}`) +
-        (selected ? " " + t("analysis.deleteDialog.selectedAvailable") : "");
+    if (copy) copy.textContent = t(`analysis.deleteDialog.${key}`);
     if (code === "already_deleted" || error?.status === 404) {
       if (button) button.hidden = true;
       host.querySelector("[data-delete-selected]")?.remove();
@@ -241,5 +244,48 @@ export async function prepareCardDeletion(host, problem) {
       refresh.addEventListener("click", () => window.location.reload());
       button?.before(refresh);
     }
+  } finally {
+    if (preview && dialog && button && copy) {
+      const result = await preview;
+      if (
+        result &&
+        !button.hidden &&
+        host["_activeProblem"] === problem &&
+        dialog.open &&
+        !button.disabled
+      ) {
+        const { bindException } = await import("./issue-exceptions.js");
+        if (host["_activeProblem"] === problem && dialog.open)
+          bindException(dialog, problem, result);
+      }
+    }
+  }
+}
+
+/** Only unavailable matching permits an independently verified single-card deletion.
+ * @param {string} taskId
+ */
+async function resolveDeletion(taskId) {
+  try {
+    const { deletion } = await getTaskDeletionScope(taskId);
+    const targets = deletion?.targets;
+    if (
+      !targets?.some((target) => target.taskId === taskId) ||
+      (deletion.kind === "group" ? targets.length < 2 : targets.length !== 1)
+    )
+      throw new Error("Invalid deletion scope");
+    return { ...deletion, selectedOnly: false };
+  } catch (error) {
+    if (
+      !["matching_pending", "matching_unavailable"].includes(error?.body?.code)
+    )
+      throw error;
+    const { deletion } = await getTaskDeletionScope(taskId, true);
+    if (
+      deletion?.targets?.length !== 1 ||
+      deletion.targets[0].taskId !== taskId
+    )
+      throw new Error("Invalid selected-card scope");
+    return { ...deletion, kind: "single", selectedOnly: true };
   }
 }

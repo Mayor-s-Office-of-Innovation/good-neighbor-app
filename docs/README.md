@@ -110,6 +110,8 @@ what it does not fix, who to tell, and the last drill.
 - **[Media safeguards](./runbooks/media-safeguards.md)** — upload validation, quota and
   rejection alarms, retention, and incident triage without inspecting private media.
 
+- **[Site graffiti exceptions](./runbooks/site-exceptions.md)** — rollout controls, reference retention, verification and rollback.
+
 - **[Duplicate detection](./runbooks/duplicate-detection.md)** — isolated matching, deployment order, reversible links, CloudWatch metrics, and media retention.
 
 ## Domain & policy reference

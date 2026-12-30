@@ -10,10 +10,16 @@ Canonical source entries are shown in English; model answers use the app locale.
 ## Content and grounding
 
 `backend/src/support/faq.js` contains the 64 approved FAQ v2 entries, identified
-by `FAQ-01` through `FAQ-64`. Preserve these IDs when revising an entry; allocate
+by `FAQ-01` through `FAQ-64`, plus guidance on marking graffiti as “not an issue”
+in `FAQ-65` through `FAQ-68`. Preserve these IDs when revising an entry; allocate
 a new ID for a new question. `knowledge.js` adds reviewed, public-safe behavior
 explanations. The Word source's checksum and code evidence are recorded in
 `knowledge-provenance.json`; that internal provenance is not imported at runtime.
+
+Help can explain “Mark as not an issue” at any site. Only participating sites
+offer it for graffiti in photos. The team marks an item and the app will try
+not to flag the same markings again. Use Settings → Site management →
+Marked as not an issue to review items or choose “Start flagging this again.”
 
 The product owner's clarifications govern this bundle: one photo or saved
 description permits completion (three photos recommended); duplicate detection

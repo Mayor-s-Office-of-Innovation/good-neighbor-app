@@ -187,3 +187,15 @@ variable "auto_proof_site_ids" {
   default     = []
   description = "Exact site IDs enabled independently of the global auto-proof switch."
 }
+
+variable "exception_mode" {
+  description = "Site graffiti exceptions rollout mode."
+  type        = string
+  default     = "active"
+}
+
+variable "exception_site_ids" {
+  description = "Only these sites use exceptions. Empty enables all sites."
+  type        = set(string)
+  default     = []
+}
